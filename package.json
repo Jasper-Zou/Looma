@@ -12,7 +12,8 @@
   },
   "scripts": {
     "dev": "node apps/desktop/scripts/run-desktop.mjs dev",
-    "build": "pnpm --filter @looma/desktop build",
+    "build:sdk": "pnpm --filter @looma/plugin-sdk build",
+    "build": "pnpm build:sdk && pnpm --filter @looma/desktop build",
     "start": "node apps/desktop/scripts/run-desktop.mjs preview",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",

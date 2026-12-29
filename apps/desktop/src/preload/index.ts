@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type {
   DraftSnapshot,
   ExternalPluginScanItem,
@@ -16,6 +16,8 @@ export interface LoomaDesktopPreloadApi {
     minimize(): Promise<void>;
     toggleMaximize(): Promise<boolean>;
     close(): Promise<void>;
+    ackClose(): Promise<void>;
+    cancelClose(): Promise<void>;
     confirmClose(): Promise<void>;
     isMaximized(): Promise<boolean>;
     toggleDevTools(): Promise<void>;
@@ -112,6 +114,10 @@ export interface LoomaDesktopPreloadApi {
   events: {
     onDeepLink(cb: (url: string) => void): () => void;
     onOpenFile(cb: (filePath: string) => void): () => void;
+    notifyReady(): Promise<void>;
+  };
+  files: {
+    getPathForFile(file: File): string;
   };
 }
 
@@ -127,6 +133,8 @@ const api: LoomaDesktopPreloadApi = {
     minimize: () => ipcRenderer.invoke('win:minimize'),
     toggleMaximize: () => ipcRenderer.invoke('win:toggle-maximize'),
     close: () => ipcRenderer.invoke('win:close'),
+    ackClose: () => ipcRenderer.invoke('win:ack-close'),
+    cancelClose: () => ipcRenderer.invoke('win:cancel-close'),
     confirmClose: () => ipcRenderer.invoke('win:confirm-close'),
     isMaximized: () => ipcRenderer.invoke('win:is-maximized'),
     toggleDevTools: () => ipcRenderer.invoke('win:toggle-devtools'),
@@ -192,6 +200,16 @@ const api: LoomaDesktopPreloadApi = {
   events: {
     onDeepLink: (cb) => listen<string>('looma:deep-link', cb),
     onOpenFile: (cb) => listen<string>('looma:open-file', cb),
+    notifyReady: () => ipcRenderer.invoke('app:renderer-ready'),
+  },
+  files: {
+    getPathForFile: (file: File) => {
+      try {
+        return webUtils.getPathForFile(file);
+      } catch {
+        return '';
+      }
+    },
   },
 };
 

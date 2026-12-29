@@ -66,6 +66,25 @@ test.describe('Looma V1.0 Real Electron E2E Suite (M3)', () => {
 
   test.afterAll(async () => {
     if (app) {
+      if (page && !page.isClosed()) {
+        await page
+          .evaluate(() => {
+            const k = (
+              window as unknown as {
+                __loomaKernel?: {
+                  documents: {
+                    listDocuments: () => Array<{ id: string }>;
+                    closeDocument: (id: string) => void;
+                  };
+                };
+              }
+            ).__loomaKernel;
+            for (const d of k?.documents.listDocuments() ?? []) {
+              k?.documents.closeDocument(d.id);
+            }
+          })
+          .catch(() => {});
+      }
       await app.close();
     }
     if (tmpRoot && fs.existsSync(tmpRoot)) {
@@ -461,9 +480,10 @@ test.describe('Looma V1.0 Real Electron E2E Suite (M3)', () => {
       await k.commands.execute('view.mode.reading');
     });
 
-    const preBlock = page.locator('[data-looma-preview-pane="true"] pre').first();
-    await expect(preBlock).toBeVisible();
-    const copyBtn = preBlock.locator('[data-looma-code-copy="true"]');
+    const preWrap = page.locator('[data-looma-preview-pane="true"] .looma-pre-wrap').first();
+    await expect(preWrap).toBeVisible();
+    const preBlock = preWrap.locator('pre').first();
+    const copyBtn = preWrap.locator('[data-looma-code-copy="true"]');
     await expect(copyBtn).toBeAttached();
     await copyBtn.click({ force: true });
     await expect(copyBtn).toHaveText('已复制 ✓');

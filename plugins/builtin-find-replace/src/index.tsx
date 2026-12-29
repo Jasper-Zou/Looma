@@ -21,6 +21,18 @@ interface FindMatch {
   readonly to: number;
 }
 
+export function buildSearchRegex(
+  query: string,
+  opts: { caseSensitive: boolean; wholeWord: boolean; regex: boolean },
+  globalFlag = true,
+): RegExp {
+  const body = opts.regex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Unicode-aware word boundaries so CJK & non-ASCII whole-word matching works cleanly (Fixes P2-2)
+  const pattern = opts.wholeWord ? `(?<![\\p{L}\\p{N}_])(?:${body})(?![\\p{L}\\p{N}_])` : body;
+  const flags = `${globalFlag ? 'g' : ''}${opts.caseSensitive ? '' : 'i'}u`;
+  return new RegExp(pattern, flags);
+}
+
 export function computeMatches(
   text: string,
   query: string,
@@ -28,9 +40,7 @@ export function computeMatches(
 ): { matches: FindMatch[]; error: string | null } {
   if (!query) return { matches: [], error: null };
   try {
-    const body = opts.regex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const pattern = opts.wholeWord ? `\\b${body}\\b` : body;
-    const re = new RegExp(pattern, opts.caseSensitive ? 'g' : 'gi');
+    const re = buildSearchRegex(query, opts, true);
     const matches: FindMatch[] = [];
     let m: RegExpExecArray | null;
     while ((m = re.exec(text)) !== null) {
@@ -44,6 +54,21 @@ export function computeMatches(
     return { matches, error: null };
   } catch (err) {
     return { matches: [], error: err instanceof Error ? err.message : '正则语法错误' };
+  }
+}
+
+export function computeReplacementText(
+  matchedSlice: string,
+  query: string,
+  replacement: string,
+  opts: { caseSensitive: boolean; wholeWord: boolean; regex: boolean },
+): string {
+  if (!opts.regex) return replacement;
+  try {
+    const single = buildSearchRegex(query, { ...opts, wholeWord: false }, false);
+    return matchedSlice.replace(single, replacement);
+  } catch {
+    return replacement;
   }
 }
 
@@ -132,9 +157,15 @@ function FindReplaceBar({
   const replaceCurrent = (): void => {
     const target = matches[safeIdx];
     if (!target) return;
+    const slice = doc.content.slice(target.from, target.to);
+    const insert = computeReplacementText(slice, query, replacement, {
+      caseSensitive,
+      wholeWord,
+      regex,
+    });
     ctx.docExtensions.dispatchTransaction({
       docId: doc.id,
-      changes: [{ from: target.from, to: target.to, insert: replacement }],
+      changes: [{ from: target.from, to: target.to, insert }],
       origin: 'plugin:builtin.find-replace',
       addToHistory: true,
     });
@@ -144,7 +175,15 @@ function FindReplaceBar({
     if (matches.length === 0) return;
     ctx.docExtensions.dispatchTransaction({
       docId: doc.id,
-      changes: matches.map((m) => ({ from: m.from, to: m.to, insert: replacement })),
+      changes: matches.map((m) => ({
+        from: m.from,
+        to: m.to,
+        insert: computeReplacementText(doc.content.slice(m.from, m.to), query, replacement, {
+          caseSensitive,
+          wholeWord,
+          regex,
+        }),
+      })),
       origin: 'plugin:builtin.find-replace',
       addToHistory: true,
     });

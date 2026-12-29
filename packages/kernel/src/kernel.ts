@@ -176,8 +176,10 @@ export class LoomaKernel {
 
     const syncDocumentContext = (): void => {
       const active = this.documents.getActiveDocument();
+      const mode = active?.viewMode ?? 'none';
       this.contextKeys.set('hasActiveDoc', Boolean(active));
-      this.contextKeys.set('activeViewMode', active?.viewMode ?? 'none');
+      this.contextKeys.set('viewMode', mode);
+      this.contextKeys.set('activeViewMode', mode);
     };
     syncDocumentContext();
     this.docContextSub = this.documents.onDidChange(syncDocumentContext);
@@ -217,6 +219,7 @@ export class LoomaKernel {
 
   dispose(): void {
     this.docContextSub.dispose();
+    this.slots.dispose();
     this.shellHost.dispose();
   }
 }

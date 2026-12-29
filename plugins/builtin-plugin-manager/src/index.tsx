@@ -55,7 +55,7 @@ async function loadExternalModuleFromCode(code: string): Promise<IPlugin> {
 
 function PluginManagerModal({ ctx }: { readonly ctx: PluginContext }): React.ReactElement {
   const pm = ctx.services.tryGet(PluginManagerToken);
-  useLoomaRevision((cb) => (pm ? pm.onDidChange(cb) : { dispose: () => {} }));
+  useLoomaRevision((cb) => (pm ? pm.onDidChange(cb) : { dispose: () => {} }), pm);
   useLoomaRevision((cb) => ctx.shellHost.onDidChange(cb));
 
   const [filter, setFilter] = useState('');
@@ -357,19 +357,29 @@ function PluginManagerModal({ ctx }: { readonly ctx: PluginContext }): React.Rea
 
 export const plugin: IPlugin = {
   activate(ctx: PluginContext): void {
-    const loadExternalFromDir = async (dir: string, persistDir = true): Promise<number> => {
+    const loadExternalFromDir = async (
+      dir: string,
+      options: { readonly persistDir?: boolean; readonly respectEnabledMap?: boolean } = {},
+    ): Promise<number> => {
+      const { persistDir = true, respectEnabledMap = false } = options;
       const desktop = ctx.services.tryGet(DesktopBridgeToken);
       const pm = ctx.services.tryGet(PluginManagerToken);
       if (!desktop || !pm) return 0;
 
+      const savedEnabled = ctx.config.get<Record<string, boolean>>('enabledMap');
       const scanned = await desktop.scanExternalPluginDir(dir);
       let loadedCount = 0;
 
       for (const item of scanned) {
-        const loader: ExternalPluginLoader = async () => {
-          const code = await desktop.readExternalPluginCode(item.entryPath);
+        // Re-scan disk on every hot-reload so manifest.json & styles edits take effect live (Fixes P2-5)
+        const loader: ExternalPluginLoader = async (_manifest, sourceDir) => {
+          const freshItems = await desktop.scanExternalPluginDir(sourceDir);
+          const fresh = freshItems.find((s) => s.manifest.id === item.manifest.id) ?? item;
+          const code = await desktop.readExternalPluginCode(fresh.entryPath);
           const rawPlugin = await loadExternalModuleFromCode(code);
-          const css = item.stylePath ? await desktop.readExternalPluginCode(item.stylePath) : null;
+          const css = fresh.stylePath
+            ? await desktop.readExternalPluginCode(fresh.stylePath)
+            : null;
           if (!css) return rawPlugin;
           return {
             async activate(pluginCtx) {
@@ -384,6 +394,9 @@ export const plugin: IPlugin = {
           };
         };
 
+        const shouldActivate =
+          !respectEnabledMap || !savedEnabled || savedEnabled[item.manifest.id] !== false;
+
         try {
           const existing = pm.getPluginInfo(item.manifest.id);
           if (existing) {
@@ -394,12 +407,30 @@ export const plugin: IPlugin = {
               sourceDir: item.sourceDir,
               loader,
             });
-            await pm.activate(item.manifest.id);
+            if (shouldActivate) {
+              await pm.activate(item.manifest.id);
+            } else {
+              await pm.deactivate(item.manifest.id);
+            }
           }
           loadedCount++;
         } catch (err) {
+          // Register broken external plugins as faulted so users can inspect error & click Hot-Reload after fixing!
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!pm.getPluginInfo(item.manifest.id)) {
+            pm.registerPlugin(
+              item.manifest,
+              {
+                activate() {
+                  throw new Error(msg);
+                },
+              },
+              { sourceDir: item.sourceDir, loader },
+            );
+            pm.reportPluginFault(item.manifest.id, err);
+          }
           ctx.notifications.notify('error', `加载外部插件 "${item.manifest.id}" 失败`, {
-            detail: err instanceof Error ? err.message : String(err),
+            detail: msg,
           });
         }
       }
@@ -412,18 +443,20 @@ export const plugin: IPlugin = {
       return loadedCount;
     };
 
-    // Auto-discover plugins in standard <UserData>/plugins/ directory (Marketplace V1.1 ready)
+    // Auto-discover plugins in standard <UserData>/plugins/ directory respecting saved enabledMap
     const desktopOnBoot = ctx.services.tryGet(DesktopBridgeToken);
     if (desktopOnBoot) {
       void desktopOnBoot.getDefaultPluginsDir().then((defaultDir) => {
-        if (defaultDir) void loadExternalFromDir(defaultDir, false);
+        if (defaultDir) {
+          void loadExternalFromDir(defaultDir, { persistDir: false, respectEnabledMap: true });
+        }
       });
     }
 
     // Auto-restore previously registered external development plugin directories
     const savedDirs = ctx.config.get<string[]>('externalDirs', []) ?? [];
     for (const dir of savedDirs) {
-      void loadExternalFromDir(dir, false);
+      void loadExternalFromDir(dir, { persistDir: false, respectEnabledMap: true });
     }
 
     // Persist final enabled map cleanly on close (skip when Safe Mode is active)

@@ -65,8 +65,11 @@ const vfs = new NodeVfsService({
 
 let mainWindow: BrowserWindow | null = null;
 let allowImmediateClose = false;
+let rendererReady = false;
+let closeAckTimer: ReturnType<typeof setTimeout> | null = null;
 const pendingDeepLinks: string[] = [];
 const pendingOpenFiles: string[] = [];
+const allowedPluginRoots = new Set<string>();
 
 interface WindowBoundsState {
   width: number;
@@ -111,12 +114,18 @@ function saveWindowState(): void {
 }
 
 function extractCliArgs(argv: ReadonlyArray<string>): void {
-  for (const arg of argv.slice(1)) {
+  // In dev/unpacked mode argv[1] is Electron's main entry script (e.g. out/main/index.js)
+  const startIdx = app.isPackaged ? 1 : 2;
+  const selfEntry = path.resolve(mainDir, 'index.js').toLowerCase();
+  for (const arg of argv.slice(startIdx)) {
+    if (!arg) continue;
     if (arg.startsWith('looma://')) {
       pendingDeepLinks.push(arg);
     } else if (!arg.startsWith('-') && fs.existsSync(arg)) {
       try {
-        if (fs.statSync(arg).isFile()) pendingOpenFiles.push(path.resolve(arg));
+        const resolved = path.resolve(arg);
+        if (resolved.toLowerCase() === selfEntry) continue;
+        if (fs.statSync(resolved).isFile()) pendingOpenFiles.push(resolved);
       } catch {
         // ignore
       }
@@ -125,7 +134,7 @@ function extractCliArgs(argv: ReadonlyArray<string>): void {
 }
 
 function flushPendingRequests(): void {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!rendererReady || !mainWindow || mainWindow.isDestroyed()) return;
   while (pendingDeepLinks.length > 0) {
     const url = pendingDeepLinks.shift();
     if (url) mainWindow.webContents.send('looma:deep-link', url);
@@ -190,20 +199,31 @@ function createMainWindow(): void {
     saveWindowState();
     if (allowImmediateClose) return;
     e.preventDefault();
+    if (closeAckTimer) {
+      clearTimeout(closeAckTimer);
+      closeAckTimer = null;
+    }
     mainWindow?.webContents.send('win:before-close');
-    // Safety fallback: never trap the user unable to close window if a plugin is disabled or renderer hangs
-    setTimeout(() => {
+    // Only force-close if the renderer fails to ACK within 1500ms (frozen/crashed).
+    // Once ACKed, renderer owns the unsaved confirmation modal lifecycle.
+    closeAckTimer = setTimeout(() => {
+      closeAckTimer = null;
       if (mainWindow && !mainWindow.isDestroyed() && !allowImmediateClose) {
         allowImmediateClose = true;
         mainWindow.close();
       }
-    }, 800);
+    }, 1500);
   });
 
   mainWindow.on('closed', () => {
+    if (closeAckTimer) {
+      clearTimeout(closeAckTimer);
+      closeAckTimer = null;
+    }
     vfs.clearAllWatchers();
     mainWindow = null;
     allowImmediateClose = false;
+    rendererReady = false;
   });
 
   // MarkPad Invariant #20: never let dropped files navigate the Electron webview away
@@ -263,9 +283,30 @@ function registerIpcHandlers(): void {
     return mainWindow.isMaximized();
   });
   ipcMain.handle('win:close', () => mainWindow?.close());
+  ipcMain.handle('win:ack-close', () => {
+    if (closeAckTimer) {
+      clearTimeout(closeAckTimer);
+      closeAckTimer = null;
+    }
+  });
+  ipcMain.handle('win:cancel-close', () => {
+    if (closeAckTimer) {
+      clearTimeout(closeAckTimer);
+      closeAckTimer = null;
+    }
+    allowImmediateClose = false;
+  });
   ipcMain.handle('win:confirm-close', () => {
+    if (closeAckTimer) {
+      clearTimeout(closeAckTimer);
+      closeAckTimer = null;
+    }
     allowImmediateClose = true;
     mainWindow?.close();
+  });
+  ipcMain.handle('app:renderer-ready', () => {
+    rendererReady = true;
+    flushPendingRequests();
   });
   ipcMain.handle('win:is-maximized', () => Boolean(mainWindow?.isMaximized()));
   ipcMain.handle('win:toggle-devtools', () => mainWindow?.webContents.toggleDevTools());
@@ -548,6 +589,7 @@ function registerIpcHandlers(): void {
         }
 
         const apiVersion = raw.apiVersion || raw.engines?.looma || '^1.0.0';
+        allowedPluginRoots.add(path.resolve(candidateDir));
         return {
           sourceDir: candidateDir,
           manifest: { ...raw, apiVersion, kind: 'external' },
@@ -572,7 +614,15 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('plugins:read-code', (_e, entryPath: string) => {
-    return fs.readFileSync(path.resolve(entryPath), 'utf8');
+    const absTarget = path.resolve(entryPath);
+    const allowed = Array.from(allowedPluginRoots).some((root) => {
+      const rel = path.relative(root, absTarget);
+      return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+    });
+    if (!allowed) {
+      throw new Error('Blocked reading external plugin file outside scanned plugin directories');
+    }
+    return fs.readFileSync(absTarget, 'utf8');
   });
 }
 

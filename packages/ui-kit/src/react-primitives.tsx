@@ -3,13 +3,21 @@ import type { Disposable, ISlotRegistry, SlotId } from '@looma/plugin-sdk';
 
 /**
  * Lightweight React hook subscribing to any Looma SDK `onDidChange` source.
+ * Keeps a stable subscription across re-renders unless `depKey` changes.
  */
-export function useLoomaRevision(subscribe: (listener: () => void) => Disposable): number {
+export function useLoomaRevision(
+  subscribe: (listener: () => void) => Disposable,
+  depKey?: unknown,
+): number {
   const [rev, setRev] = useState(0);
+  const subRef = useRef(subscribe);
+  subRef.current = subscribe;
+
   useEffect(() => {
-    const sub = subscribe(() => setRev((v) => v + 1));
+    const sub = subRef.current(() => setRev((v) => v + 1));
     return () => sub.dispose();
-  }, [subscribe]);
+  }, [depKey]);
+
   return rev;
 }
 
@@ -53,10 +61,12 @@ export function SlotOutlet({
   readonly ctx?: unknown;
   readonly className?: string;
 }): React.ReactElement | null {
-  useLoomaRevision((listener) =>
-    slots.onDidChange((changed) => {
-      if (!changed || changed === slot) listener();
-    }),
+  useLoomaRevision(
+    (listener) =>
+      slots.onDidChange((changed) => {
+        if (!changed || changed === slot) listener();
+      }),
+    slot,
   );
 
   const items = slots.getItems(slot);

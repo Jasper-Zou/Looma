@@ -82,7 +82,10 @@ export function detectPortableMode(appDir: string, systemUserDataDir: string): P
 
   try {
     fs.mkdirSync(portableDataDir, { recursive: true });
-    fs.accessSync(portableDataDir, fs.constants.W_OK);
+    // Real write probe is reliable under Windows ACLs where fs.accessSync(W_OK) can false-positive
+    const probeFile = path.join(portableDataDir, `.looma-write-probe-${process.pid}-${Date.now()}`);
+    fs.writeFileSync(probeFile, 'ok', 'utf8');
+    fs.unlinkSync(probeFile);
     return {
       isPortable: true,
       appDir: absAppDir,
@@ -463,8 +466,12 @@ export class NodeVfsService implements IVfsService {
             for (let i = 0; i < lines.length && hits.length < maxHits; i++) {
               const line = lines[i] ?? '';
               re.lastIndex = 0;
-              const m = re.exec(line);
-              if (m) {
+              let m: RegExpExecArray | null;
+              while ((m = re.exec(line)) !== null && hits.length < maxHits) {
+                if (m[0].length === 0) {
+                  re.lastIndex++;
+                  continue;
+                }
                 hits.push({
                   path: full,
                   name: ent.name,
@@ -578,7 +585,7 @@ export class NodeVfsService implements IVfsService {
   }
 
   private normKey(p: string): string {
-    return p.toLowerCase();
+    return process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p;
   }
 
   private emitExternal(event: VfsExternalChangeEvent): void {

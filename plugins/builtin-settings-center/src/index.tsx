@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Download, Keyboard, Layers, RotateCcw, Save, Trash2, Upload } from 'lucide-react';
 import {
+  DesktopBridgeToken,
   ModalHostToken,
   type IPlugin,
   type PluginContext,
@@ -275,6 +276,11 @@ function SettingsCenterModal({
 
     if (field.kind === 'select') {
       const val = String(rawValue ?? field.defaultValue ?? '');
+      // Dynamically aggregate third-party theme presets alongside the 18 built-in presets (Fixes P2-4)
+      const options =
+        field.key === 'activeThemeId'
+          ? ctx.styles.getThemePresets().map((p) => ({ value: p.id, label: p.name }))
+          : (field.options ?? []);
       return (
         <select
           value={val}
@@ -286,7 +292,7 @@ function SettingsCenterModal({
             color: 'var(--looma-fg-primary)',
           }}
         >
-          {(field.options ?? []).map((opt) => (
+          {options.map((opt) => (
             <option key={opt.value} value={opt.value}>
               {opt.label}
             </option>
@@ -296,6 +302,8 @@ function SettingsCenterModal({
     }
 
     if (field.kind === 'range') {
+      const min = field.min ?? 0;
+      const max = field.max ?? 100;
       const num = parseNumericToken(
         typeof rawValue === 'string' ? rawValue : String(rawValue ?? ''),
         Number(field.defaultValue ?? 0),
@@ -304,8 +312,8 @@ function SettingsCenterModal({
         <div className="flex items-center gap-3">
           <input
             type="range"
-            min={field.min ?? 0}
-            max={field.max ?? 100}
+            min={min}
+            max={max}
             step={field.step ?? 1}
             value={num}
             onChange={(e) => updateVal(Number(e.target.value))}
@@ -314,13 +322,17 @@ function SettingsCenterModal({
           <div className="flex items-center gap-1">
             <input
               type="number"
-              min={field.min ?? 0}
-              max={field.max ?? 100}
+              min={min}
+              max={max}
               step={field.step ?? 1}
               value={num}
               onChange={(e) => {
+                if (e.target.value.trim() === '') return;
                 const parsed = Number(e.target.value);
-                if (Number.isFinite(parsed) && parsed > 0) updateVal(parsed);
+                if (Number.isFinite(parsed)) {
+                  const clamped = Math.max(min, Math.min(max, parsed));
+                  updateVal(clamped);
+                }
               }}
               className="w-16 rounded-md px-2 py-1 text-right font-mono text-xs outline-none"
               style={{
@@ -444,6 +456,22 @@ function SettingsCenterModal({
             style={{ color: 'var(--looma-fg-secondary)' }}
           >
             <Keyboard size={13} /> 快捷键设置…
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              const cssText = ctx.styles.exportCssText();
+              const desktop = ctx.services.tryGet(DesktopBridgeToken);
+              if (desktop) await desktop.writeClipboardText(cssText);
+              else if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                await navigator.clipboard.writeText(cssText);
+              }
+              ctx.notifications.notify('success', '已复制当前主题 CSS Token 导出文本到剪贴板');
+            }}
+            className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-left text-xs hover:bg-[var(--looma-bg-hover)]"
+            style={{ color: 'var(--looma-fg-secondary)' }}
+          >
+            <Download size={13} /> 导出主题 CSS
           </button>
           <button
             type="button"

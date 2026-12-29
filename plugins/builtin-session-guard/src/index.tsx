@@ -215,24 +215,48 @@ export const plugin: IPlugin = {
           }
         }
 
-        // Recover unsaved crash drafts if any remain from an abnormal exit
+        // Recover unsaved crash drafts if any remain from an abnormal exit (fixes P0-1)
         if (desktop) {
           const drafts = await desktop.listDrafts();
+          let recoveredCount = 0;
           for (const draft of drafts) {
-            if (draft.filePath && ctx.documents.findByPath(draft.filePath)) continue;
-            ctx.documents.openDocument({
+            const existing = draft.filePath ? ctx.documents.findByPath(draft.filePath) : undefined;
+            if (existing) {
+              // Apply unsaved crash content on top of disk baseline so `dirty` accurately becomes true
+              if (draft.content !== existing.content) {
+                ctx.documents.applyTransaction({
+                  docId: existing.id,
+                  changes: [{ from: 0, to: existing.content.length, insert: draft.content }],
+                  origin: 'session-guard:draft-recovery',
+                  addToHistory: false,
+                });
+                recoveredCount++;
+              }
+              await desktop.removeDraft(draft.id);
+              continue;
+            }
+            const opened = ctx.documents.openDocument({
               filePath: draft.filePath,
-              name: `[恢复草稿] ${draft.name}`,
-              content: draft.content,
+              name: draft.filePath ? draft.name : `[恢复草稿] ${draft.name}`,
+              content: '',
               eol: draft.eol,
-              activate: false,
+              activate: recoveredCount === 0,
             });
+            if (draft.content.length > 0) {
+              ctx.documents.applyTransaction({
+                docId: opened.id,
+                changes: [{ from: 0, to: 0, insert: draft.content }],
+                origin: 'session-guard:draft-recovery',
+                addToHistory: false,
+              });
+            }
             await desktop.removeDraft(draft.id);
+            recoveredCount++;
           }
-          if (drafts.length > 0) {
+          if (recoveredCount > 0) {
             ctx.notifications.notify(
               'info',
-              `已从上次异常退出自动恢复 ${drafts.length} 份未保存草稿`,
+              `已从上次异常退出自动恢复 ${recoveredCount} 份未保存草稿`,
             );
           }
         }

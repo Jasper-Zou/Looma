@@ -1,10 +1,11 @@
-import type {
-  BlockWidgetMatch,
-  InlineWidgetMatch,
-  IPlugin,
-  PluginContext,
-  PluginManifest,
-  TextChange,
+import {
+  parseFenceTransition,
+  type BlockWidgetMatch,
+  type InlineWidgetMatch,
+  type IPlugin,
+  type PluginContext,
+  type PluginManifest,
+  type TextChange,
 } from '@looma/plugin-sdk';
 
 export const manifest: PluginManifest = {
@@ -88,40 +89,112 @@ export function parseActionsBlock(rawText: string): ParsedActionItem[] {
 
 export function matchActionsBlocks(docText: string): BlockWidgetMatch[] {
   const matches: BlockWidgetMatch[] = [];
-  const re = /(?:^|\n)(:::actions[ \t]*\n[\s\S]*?\n:::)(?=\n|$)/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(docText)) !== null) {
-    const full = m[1] ?? '';
-    const leadLen = m[0].startsWith('\n') ? 1 : 0;
-    const from = m.index + leadLen;
-    const to = from + full.length;
-    matches.push({
-      from,
-      to,
-      rawText: full,
-      language: 'actions',
-      data: parseActionsBlock(full),
-    });
+  const lines = docText.split('\n');
+  let fence: { char: string; len: number } | null = null;
+  let offset = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? '';
+    const transition = parseFenceTransition(line, fence);
+    if (transition !== 'unchanged') {
+      fence = transition;
+      offset += line.length + 1;
+      continue;
+    }
+    if (fence) {
+      offset += line.length + 1;
+      continue;
+    }
+
+    if (/^:::actions[ \t]*$/.test(line)) {
+      const startOffset = offset;
+      const collected: string[] = [line];
+      let endOffset = offset + line.length;
+      let closed = false;
+      for (let j = i + 1; j < lines.length; j++) {
+        const nextLine = lines[j] ?? '';
+        collected.push(nextLine);
+        endOffset += 1 + nextLine.length;
+        if (/^:::[ \t]*$/.test(nextLine)) {
+          closed = true;
+          i = j;
+          break;
+        }
+      }
+      if (closed) {
+        const full = collected.join('\n');
+        matches.push({
+          from: startOffset,
+          to: endOffset,
+          rawText: full,
+          language: 'actions',
+          data: parseActionsBlock(full),
+        });
+        offset = endOffset + 1;
+        continue;
+      }
+    }
+    offset += line.length + 1;
   }
   return matches;
 }
 
-function getInlineCodeRanges(lineText: string): Array<{ from: number; to: number }> {
+/**
+ * Compute excluded inline ranges (CommonMark multi-backtick code spans & Markdown links/images)
+ * so `[status:...]` inside `` `` `[status:DONE]` `` `` or `[status:TODO](url)` is NEVER hijacked (Fixes M6).
+ */
+function getExcludedInlineRanges(lineText: string): Array<{ from: number; to: number }> {
   const ranges: Array<{ from: number; to: number }> = [];
-  const re = /`[^`\n]+`/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(lineText)) !== null) {
-    ranges.push({ from: m.index, to: m.index + m[0].length });
+
+  // 1. CommonMark §6.1 backtick code spans of arbitrary backtick length (1, 2, 3...)
+  let i = 0;
+  while (i < lineText.length) {
+    if (lineText[i] === '`') {
+      let tickLen = 0;
+      while (i + tickLen < lineText.length && lineText[i + tickLen] === '`') tickLen++;
+      const openEnd = i + tickLen;
+      let j = openEnd;
+      let foundClose = -1;
+      while (j < lineText.length) {
+        if (lineText[j] === '`') {
+          let closeLen = 0;
+          while (j + closeLen < lineText.length && lineText[j + closeLen] === '`') closeLen++;
+          if (closeLen === tickLen) {
+            foundClose = j + closeLen;
+            break;
+          }
+          j += closeLen;
+          continue;
+        }
+        j++;
+      }
+      if (foundClose !== -1) {
+        ranges.push({ from: i, to: foundClose });
+        i = foundClose;
+        continue;
+      }
+      i = openEnd;
+      continue;
+    }
+    i++;
   }
+
+  // 2. Standard Markdown links & images `[...](...)`
+  const linkRe = /!?\[[^\]\n]+\]\([^)\n]+\)/g;
+  let lm: RegExpExecArray | null;
+  while ((lm = linkRe.exec(lineText)) !== null) {
+    ranges.push({ from: lm.index, to: lm.index + lm[0].length });
+  }
+
   return ranges;
 }
 
-function isInsideCode(
+function isInsideExcluded(
   start: number,
   end: number,
-  codeRanges: ReadonlyArray<{ from: number; to: number }>,
+  excluded: ReadonlyArray<{ from: number; to: number }>,
 ): boolean {
-  return codeRanges.some((r) => start >= r.from && end <= r.to);
+  return excluded.some((r) => start < r.to && end > r.from);
 }
 
 export function matchInlineStatusAndButtons(
@@ -129,14 +202,14 @@ export function matchInlineStatusAndButtons(
   lineFrom: number,
 ): InlineWidgetMatch[] {
   const matches: InlineWidgetMatch[] = [];
-  const codeRanges = getInlineCodeRanges(lineText);
+  const excluded = getExcludedInlineRanges(lineText);
 
   const statusRe = /\[status:(TODO|DOING|DONE|BLOCKED)\]/gi;
   let sm: RegExpExecArray | null;
   while ((sm = statusRe.exec(lineText)) !== null) {
     const start = sm.index;
     const end = start + sm[0].length;
-    if (isInsideCode(start, end, codeRanges)) continue;
+    if (isInsideExcluded(start, end, excluded)) continue;
     const status = (sm[1] ?? 'TODO').toUpperCase() as StatusKind;
     matches.push({
       from: lineFrom + start,
@@ -151,7 +224,7 @@ export function matchInlineStatusAndButtons(
   while ((bm = btnRe.exec(lineText)) !== null) {
     const start = bm.index;
     const end = start + bm[0].length;
-    if (isInsideCode(start, end, codeRanges)) continue;
+    if (isInsideExcluded(start, end, excluded)) continue;
     matches.push({
       from: lineFrom + start,
       to: lineFrom + end,

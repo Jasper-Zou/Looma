@@ -14,6 +14,8 @@
   "dependencies": {
     "@looma/kernel": "workspace:*",
     "@looma/plugin-sdk": "workspace:*",
-    "@looma/ui-kit": "workspace:*"
+    "@looma/ui-kit": "workspace:*",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
   }
 }

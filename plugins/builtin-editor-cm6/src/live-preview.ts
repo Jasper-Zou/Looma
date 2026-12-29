@@ -1,0 +1,662 @@
+import {
+  RangeSetBuilder,
+  StateEffect,
+  StateField,
+  type EditorState,
+  type Extension,
+} from '@codemirror/state';
+import {
+  Decoration,
+  type DecorationSet,
+  EditorView,
+  gutter,
+  GutterMarker,
+  ViewPlugin,
+  type ViewUpdate,
+  WidgetType,
+} from '@codemirror/view';
+import { HighlightStyle, syntaxTree } from '@codemirror/language';
+import { tags as t } from '@lezer/highlight';
+import type {
+  GutterAction,
+  PluginContext,
+  ResolvedBlockWidget,
+  ResolvedInlineWidget,
+} from '@looma/plugin-sdk';
+
+/**
+ * Theme-adaptive CodeMirror 6 syntax highlighting driven by `--looma-*` CSS variables.
+ */
+export const loomaHighlightStyle = HighlightStyle.define([
+  {
+    tag: t.heading,
+    fontWeight: '700',
+    textDecoration: 'none',
+    color: 'var(--looma-syntax-heading)',
+  },
+  { tag: t.strong, fontWeight: '700' },
+  { tag: t.emphasis, fontStyle: 'italic' },
+  { tag: t.strikethrough, textDecoration: 'line-through', opacity: '0.65' },
+  { tag: t.link, color: 'var(--looma-syntax-link)', textDecoration: 'underline' },
+  { tag: t.url, color: 'var(--looma-fg-muted)' },
+  {
+    tag: [t.keyword, t.operatorKeyword, t.modifier],
+    color: 'var(--looma-accent)',
+    fontWeight: '500',
+  },
+  { tag: [t.string, t.special(t.string)], color: '#10B981' },
+  { tag: [t.number, t.bool, t.atom], color: '#F59E0B' },
+  { tag: [t.comment, t.meta], color: 'var(--looma-fg-muted)', fontStyle: 'italic' },
+  { tag: [t.function(t.variableName), t.className, t.typeName], color: '#38BDF8' },
+  { tag: t.monospace, fontFamily: 'var(--looma-font-mono)', color: 'var(--looma-syntax-code-fg)' },
+  { tag: t.processingInstruction, color: 'var(--looma-fg-muted)' },
+]);
+
+export const setSearchHighlightsEffect =
+  StateEffect.define<ReadonlyArray<{ from: number; to: number; active: boolean }>>();
+export const refreshLiveEffect = StateEffect.define<null>();
+
+export const searchHighlightField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(decos, tr) {
+    let next = decos.map(tr.changes);
+    for (const eff of tr.effects) {
+      if (eff.is(setSearchHighlightsEffect)) {
+        const builder = new RangeSetBuilder<Decoration>();
+        const sorted = [...eff.value].sort((a, b) => a.from - b.from);
+        for (const r of sorted) {
+          if (r.to > r.from) {
+            builder.add(
+              r.from,
+              r.to,
+              Decoration.mark({
+                class: r.active ? 'cm-lp-find-current' : 'cm-lp-find-match',
+              }),
+            );
+          }
+        }
+        next = builder.finish();
+      }
+    }
+    return next;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+/**
+ * Check whether a document position lies inside a Lezer code node (FencedCode / CodeBlock / InlineCode).
+ */
+export function isPosInsideCode(state: EditorState, pos: number): boolean {
+  let cur: ReturnType<ReturnType<typeof syntaxTree>['resolveInner']> | null = syntaxTree(
+    state,
+  ).resolveInner(pos, -1);
+  while (cur) {
+    if (cur.name === 'FencedCode' || cur.name === 'CodeBlock' || cur.name === 'InlineCode') {
+      return true;
+    }
+    cur = cur.parent;
+  }
+  return false;
+}
+
+class CheckboxWidget extends WidgetType {
+  constructor(
+    private readonly checked: boolean,
+    private readonly pos: number,
+  ) {
+    super();
+  }
+
+  override eq(other: CheckboxWidget): boolean {
+    return other.checked === this.checked && other.pos === this.pos;
+  }
+
+  toDOM(view: EditorView): HTMLElement {
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = this.checked;
+    input.className = 'mr-1.5 align-middle cursor-pointer accent-[var(--looma-accent)]';
+    input.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      const nextMark = this.checked ? '[ ]' : '[x]';
+      view.dispatch({
+        changes: { from: this.pos, to: this.pos + 3, insert: nextMark },
+      });
+    });
+    return input;
+  }
+}
+
+class PluginBlockWidget extends WidgetType {
+  constructor(
+    private readonly resolved: ResolvedBlockWidget,
+    private readonly ctx: PluginContext,
+    private readonly docId: string,
+    private readonly docPath: string | null,
+    private readonly onToggleSource: (from: number) => void,
+  ) {
+    super();
+  }
+
+  override eq(other: PluginBlockWidget): boolean {
+    return (
+      other.resolved.provider.id === this.resolved.provider.id &&
+      other.resolved.match.from === this.resolved.match.from &&
+      other.resolved.match.rawText === this.resolved.match.rawText
+    );
+  }
+
+  toDOM(): HTMLElement {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'relative my-2 rounded-lg border transition-colors';
+    wrapper.style.borderColor = 'var(--looma-border-subtle)';
+    wrapper.style.background = 'var(--looma-bg-elevated)';
+    wrapper.setAttribute('data-looma-block-widget', this.resolved.provider.id);
+
+    const sourceBtn = document.createElement('button');
+    sourceBtn.type = 'button';
+    sourceBtn.textContent = '源码';
+    sourceBtn.className =
+      'absolute top-2 right-2 z-10 rounded px-1.5 py-0.5 text-[10px] opacity-60 hover:opacity-100';
+    sourceBtn.style.background = 'var(--looma-bg-sidebar)';
+    sourceBtn.style.color = 'var(--looma-fg-secondary)';
+    sourceBtn.style.border = '1px solid var(--looma-border-subtle)';
+    sourceBtn.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.onToggleSource(this.resolved.match.from);
+    });
+    wrapper.appendChild(sourceBtn);
+
+    const rendered = this.resolved.provider.render({
+      match: this.resolved.match,
+      docId: this.docId,
+      docPath: this.docPath,
+      commit: (changes) => {
+        this.ctx.docExtensions.dispatchTransaction({
+          docId: this.docId,
+          changes,
+          origin: `plugin:${this.resolved.provider.pluginId}`,
+          addToHistory: true,
+        });
+      },
+      executeCommand: (cmdId, ...args) => this.ctx.commands.execute(cmdId, ...args),
+      toggleSource: () => this.onToggleSource(this.resolved.match.from),
+    });
+
+    if (rendered instanceof HTMLElement) {
+      wrapper.appendChild(rendered);
+    }
+    return wrapper;
+  }
+
+  override destroy(dom: HTMLElement): void {
+    const child = dom.lastElementChild as (HTMLElement & { __loomaDispose?: () => void }) | null;
+    child?.__loomaDispose?.();
+  }
+
+  override ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+class PluginInlineWidget extends WidgetType {
+  constructor(
+    private readonly resolved: ResolvedInlineWidget,
+    private readonly ctx: PluginContext,
+    private readonly docId: string,
+  ) {
+    super();
+  }
+
+  override eq(other: PluginInlineWidget): boolean {
+    return (
+      other.resolved.provider.id === this.resolved.provider.id &&
+      other.resolved.match.from === this.resolved.match.from &&
+      other.resolved.match.rawText === this.resolved.match.rawText
+    );
+  }
+
+  toDOM(): HTMLElement {
+    const span = document.createElement('span');
+    span.className = 'inline-flex align-middle';
+    span.setAttribute('data-looma-inline-widget', this.resolved.provider.id);
+    const rendered = this.resolved.provider.render({
+      match: this.resolved.match,
+      docId: this.docId,
+      commit: (changes) => {
+        this.ctx.docExtensions.dispatchTransaction({
+          docId: this.docId,
+          changes,
+          origin: `plugin:${this.resolved.provider.pluginId}`,
+          addToHistory: true,
+        });
+      },
+      executeCommand: (cmdId, ...args) => this.ctx.commands.execute(cmdId, ...args),
+    });
+    if (rendered instanceof HTMLElement) {
+      span.appendChild(rendered);
+    }
+    return span;
+  }
+
+  override ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+/**
+ * CodeMirror 6 requires multi-line `Decoration.replace({ block: true })` to come from a StateField.
+ * Tracks `expandedBlocks` so clicking "源码" or moving into a block allows pressing Home/End
+ * on the opening/closing delimiter lines without snapping back to widget prematurely (fixes M12).
+ */
+export function createBlockWidgetsField(
+  ctx: PluginContext,
+  docId: string,
+  getDocPath: () => string | null,
+  isLiveEnabled: () => boolean,
+  expandedBlocks: Set<number>,
+  onToggleSource: (from: number, to: number) => void,
+) {
+  const buildBlocks = (state: EditorState): DecorationSet => {
+    if (!isLiveEnabled()) return Decoration.none;
+    const docText = state.doc.toString();
+    const sel = state.selection.main;
+    const { widgets } = ctx.docExtensions.resolveBlockWidgets(docText, getDocPath());
+    if (widgets.length === 0) return Decoration.none;
+
+    // Collect code block ranges from Lezer AST so block widgets never hijack fenced code blocks (M6)
+    const codeRanges: Array<{ from: number; to: number }> = [];
+    syntaxTree(state).iterate({
+      enter(node) {
+        if (node.name === 'FencedCode' || node.name === 'CodeBlock') {
+          codeRanges.push({ from: node.from, to: node.to });
+          return false;
+        }
+        return undefined;
+      },
+    });
+    const inCode = (from: number, to: number): boolean =>
+      codeRanges.some((r) => from >= r.from && to <= r.to);
+
+    const sorted = [...widgets].sort((a, b) => a.match.from - b.match.from);
+    const builder = new RangeSetBuilder<Decoration>();
+    let lastTo = -1;
+
+    for (const w of sorted) {
+      if (w.match.from < lastTo) continue;
+      if (inCode(w.match.from, w.match.to)) continue;
+
+      const strictlyInside = sel.from > w.match.from && sel.to < w.match.to;
+      const touchingBounds = sel.from >= w.match.from && sel.to <= w.match.to;
+
+      if (strictlyInside) {
+        expandedBlocks.add(w.match.from);
+        continue;
+      }
+      if (expandedBlocks.has(w.match.from) && touchingBounds) {
+        // Keep raw source open while user edits boundary lines (e.g. pressing Home on `:::`)
+        continue;
+      }
+      expandedBlocks.delete(w.match.from);
+
+      builder.add(
+        w.match.from,
+        w.match.to,
+        Decoration.replace({
+          block: true,
+          widget: new PluginBlockWidget(w, ctx, docId, getDocPath(), (from) =>
+            onToggleSource(from, w.match.to),
+          ),
+        }),
+      );
+      lastTo = w.match.to;
+    }
+    return builder.finish();
+  };
+
+  return StateField.define<DecorationSet>({
+    create(state) {
+      return buildBlocks(state);
+    },
+    update(decos, tr) {
+      if (
+        tr.docChanged ||
+        tr.selection !== null ||
+        tr.reconfigured ||
+        tr.effects.some((e) => e.is(refreshLiveEffect))
+      ) {
+        return buildBlocks(tr.state);
+      }
+      return decos;
+    },
+    provide: (f) => EditorView.decorations.from(f),
+  });
+}
+
+/**
+ * Lezer AST-powered Live Preview & Plane C Inline Widget ViewPlugin.
+ * Eliminates regex-based nesting/escape/code-span collisions (fixes M1–M6, M9).
+ */
+export function buildLivePreviewPlugin(
+  ctx: PluginContext,
+  docId: string,
+  getDocPath: () => string | null,
+  isLiveEnabled: () => boolean,
+  expandedBlocks: Set<number>,
+): Extension {
+  return ViewPlugin.fromClass(
+    class {
+      decorations: DecorationSet;
+
+      constructor(view: EditorView) {
+        this.decorations = this.build(view);
+      }
+
+      update(update: ViewUpdate): void {
+        if (
+          update.docChanged ||
+          update.selectionSet ||
+          update.viewportChanged ||
+          update.transactions.some(
+            (t) => t.reconfigured || t.effects.some((e) => e.is(refreshLiveEffect)),
+          )
+        ) {
+          this.decorations = this.build(update.view);
+        }
+      }
+
+      private build(view: EditorView): DecorationSet {
+        if (!isLiveEnabled()) return Decoration.none;
+
+        const state = view.state;
+        const doc = state.doc;
+        const sel = state.selection.main;
+        const activeLineNum = doc.lineAt(sel.head).number;
+        const items: Array<{ from: number; to: number; deco: Decoration }> = [];
+
+        // Active block widget ranges (to avoid decorating lines owned by block widgets)
+        const blockRanges: Array<{ from: number; to: number }> = [];
+        const { widgets: blockWidgets } = ctx.docExtensions.resolveBlockWidgets(
+          doc.toString(),
+          getDocPath(),
+        );
+        for (const w of blockWidgets) {
+          const strictlyInside = sel.from > w.match.from && sel.to < w.match.to;
+          const touching = sel.from >= w.match.from && sel.to <= w.match.to;
+          if (strictlyInside || (expandedBlocks.has(w.match.from) && touching)) continue;
+          blockRanges.push({ from: w.match.from, to: w.match.to });
+        }
+        const insideBlockWidget = (pos: number): boolean =>
+          blockRanges.some((b) => pos >= b.from && pos <= b.to);
+
+        // Forbidden ranges for Plane C inline widgets (fenced/indented code, inline code, links, images)
+        const forbiddenInlineRanges: Array<{ from: number; to: number }> = [];
+
+        const isRangeOnCursorLine = (from: number, to: number): boolean => {
+          const startLine = doc.lineAt(from).number;
+          const endLine = doc.lineAt(Math.max(from, to - 1)).number;
+          return activeLineNum >= startLine && activeLineNum <= endLine;
+        };
+
+        const addMark = (from: number, to: number, cls: string): void => {
+          if (to > from && !insideBlockWidget(from)) {
+            items.push({ from, to, deco: Decoration.mark({ class: cls }) });
+          }
+        };
+
+        const headingClassMap: Record<string, string> = {
+          ATXHeading1: 'cm-lp-h1',
+          ATXHeading2: 'cm-lp-h2',
+          ATXHeading3: 'cm-lp-h3',
+          ATXHeading4: 'cm-lp-h4',
+          ATXHeading5: 'cm-lp-h5',
+          ATXHeading6: 'cm-lp-h6',
+          SetextHeading1: 'cm-lp-h1',
+          SetextHeading2: 'cm-lp-h2',
+        };
+
+        // Walk visible Lezer CommonMark/GFM AST
+        for (const { from: vpFrom, to: vpTo } of view.visibleRanges) {
+          syntaxTree(state).iterate({
+            from: vpFrom,
+            to: vpTo,
+            enter: (node) => {
+              const { name, from, to } = node;
+              if (insideBlockWidget(from)) return false;
+
+              if (name === 'FencedCode' || name === 'CodeBlock' || name === 'HTMLBlock') {
+                forbiddenInlineRanges.push({ from, to });
+                return false; // Never apply inline markdown styling inside code blocks! (Fixes M1/M2/M3)
+              }
+
+              if (name === 'InlineCode') {
+                forbiddenInlineRanges.push({ from, to });
+                addMark(from, to, 'cm-lp-code');
+                if (!isRangeOnCursorLine(from, to)) {
+                  const first = node.node.firstChild;
+                  const last = node.node.lastChild;
+                  if (first?.name === 'CodeMark')
+                    addMark(first.from, first.to, 'cm-lp-syntax-muted');
+                  if (last?.name === 'CodeMark' && last !== first) {
+                    addMark(last.from, last.to, 'cm-lp-syntax-muted');
+                  }
+                }
+                return false; // Never style markdown markers inside inline code! (Fixes M3)
+              }
+
+              if (name === 'Escape') {
+                forbiddenInlineRanges.push({ from, to });
+                if (!isRangeOnCursorLine(from, to) && to - from >= 2) {
+                  addMark(from, from + 1, 'cm-lp-syntax-muted');
+                }
+                return false;
+              }
+
+              const hCls = headingClassMap[name];
+              if (hCls) {
+                const startLine = doc.lineAt(from).number;
+                const endLine = doc.lineAt(Math.max(from, to - 1)).number;
+                for (let ln = startLine; ln <= endLine; ln++) {
+                  const l = doc.line(ln);
+                  items.push({ from: l.from, to: l.from, deco: Decoration.line({ class: hCls }) });
+                }
+                return undefined;
+              }
+
+              if (name === 'HeaderMark') {
+                if (!isRangeOnCursorLine(from, to)) {
+                  const nextChar = state.sliceDoc(to, Math.min(doc.length, to + 1));
+                  const muteTo = nextChar === ' ' || nextChar === '\t' ? to + 1 : to;
+                  addMark(from, muteTo, 'cm-lp-syntax-muted');
+                }
+                return false;
+              }
+
+              if (name === 'Blockquote') {
+                const startLine = doc.lineAt(from).number;
+                const endLine = doc.lineAt(Math.max(from, to - 1)).number;
+                for (let ln = startLine; ln <= endLine; ln++) {
+                  const l = doc.line(ln);
+                  items.push({
+                    from: l.from,
+                    to: l.from,
+                    deco: Decoration.line({ class: 'cm-lp-quote' }),
+                  });
+                }
+                return undefined;
+              }
+
+              if (name === 'HorizontalRule') {
+                if (!isRangeOnCursorLine(from, to)) {
+                  const l = doc.lineAt(from);
+                  items.push({
+                    from: l.from,
+                    to: l.from,
+                    deco: Decoration.line({ class: 'cm-lp-hr' }),
+                  });
+                  addMark(from, to, 'cm-lp-syntax-muted');
+                }
+                return false;
+              }
+
+              if (name === 'StrongEmphasis') {
+                addMark(from, to, 'cm-lp-bold');
+                return undefined; // Continue descending so nested Emphasis inside StrongEmphasis works! (M4)
+              }
+
+              if (name === 'Emphasis') {
+                addMark(from, to, 'cm-lp-italic');
+                return undefined;
+              }
+
+              if (name === 'Strikethrough') {
+                addMark(from, to, 'cm-lp-strike');
+                return undefined;
+              }
+
+              if (name === 'EmphasisMark' || name === 'StrikethroughMark') {
+                if (!isRangeOnCursorLine(from, to)) {
+                  addMark(from, to, 'cm-lp-syntax-muted');
+                }
+                return false;
+              }
+
+              if (name === 'TaskMarker') {
+                if (!isRangeOnCursorLine(from, to)) {
+                  const raw = state.sliceDoc(from, to);
+                  const checked = raw.toLowerCase() === '[x]';
+                  items.push({
+                    from,
+                    to,
+                    deco: Decoration.replace({ widget: new CheckboxWidget(checked, from) }),
+                  });
+                }
+                return false;
+              }
+
+              if (name === 'Image') {
+                // Never mis-highlight images as blue hyperlinks (Fixes M5)
+                forbiddenInlineRanges.push({ from, to });
+                if (!isRangeOnCursorLine(from, to)) {
+                  addMark(from, to, 'cm-lp-image-token');
+                }
+                return false;
+              }
+
+              if (name === 'Link') {
+                const text = state.sliceDoc(from, to);
+                const hasUrl = Boolean(node.node.getChild('URL')) || /\]\([^)\n]*\)$/.test(text);
+                // Ignore bare shortcut brackets like `[status:TODO]` or `[btn:...|...]` that have no URL target
+                if (!hasUrl) return false;
+                forbiddenInlineRanges.push({ from, to });
+                const onCursor = isRangeOnCursorLine(from, to);
+                const closeBracket = text.indexOf('](');
+                if (closeBracket > 1) {
+                  addMark(from + 1, from + closeBracket, 'cm-lp-link');
+                  if (!onCursor) {
+                    addMark(from, from + 1, 'cm-lp-syntax-muted');
+                    addMark(from + closeBracket, to, 'cm-lp-syntax-muted');
+                  }
+                } else {
+                  addMark(from, to, 'cm-lp-link');
+                }
+                return false;
+              }
+
+              return undefined;
+            },
+          });
+        }
+
+        // Plane C Inline Widgets on visible lines (strictly skipping code/link/image AST ranges)
+        const overlapsForbidden = (from: number, to: number): boolean =>
+          forbiddenInlineRanges.some((r) => from < r.to && to > r.from);
+
+        for (const { from: vpFrom, to: vpTo } of view.visibleRanges) {
+          const startLine = doc.lineAt(vpFrom).number;
+          const endLine = doc.lineAt(vpTo).number;
+          for (let ln = startLine; ln <= endLine; ln++) {
+            const line = doc.line(ln);
+            if (insideBlockWidget(line.from)) continue;
+            const isCursorLine = ln === activeLineNum;
+            const { widgets: inlineWidgets } = ctx.docExtensions.resolveInlineWidgets(
+              line.text,
+              line.from,
+            );
+            for (const iw of inlineWidgets) {
+              if (overlapsForbidden(iw.match.from, iw.match.to)) continue;
+              if (sel.from >= iw.match.from && sel.to <= iw.match.to && isCursorLine) continue;
+              items.push({
+                from: iw.match.from,
+                to: iw.match.to,
+                deco: Decoration.replace({
+                  widget: new PluginInlineWidget(iw, ctx, docId),
+                }),
+              });
+            }
+          }
+        }
+
+        // CM6 RangeSetBuilder requires sorted order (from asc, startSide asc, to asc)
+        items.sort((a, b) =>
+          a.from !== b.from ? a.from - b.from : a.deco.startSide - b.deco.startSide || a.to - b.to,
+        );
+        const builder = new RangeSetBuilder<Decoration>();
+        let lastReplaceTo = -1;
+        for (const it of items) {
+          if (it.from < lastReplaceTo) continue;
+          builder.add(it.from, it.to, it.deco);
+          if (it.deco.spec.widget && it.to > it.from) {
+            lastReplaceTo = it.to;
+          }
+        }
+        return builder.finish();
+      }
+    },
+    { decorations: (v) => v.decorations },
+  );
+}
+
+class PluginGutterMarker extends GutterMarker {
+  constructor(private readonly actions: ReadonlyArray<GutterAction>) {
+    super();
+  }
+
+  override toDOM(): HTMLElement {
+    const wrap = document.createElement('div');
+    wrap.className = 'flex items-center gap-0.5 px-0.5';
+    wrap.setAttribute('data-looma-gutter-actions', 'true');
+    for (const act of this.actions) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.title = act.label;
+      btn.textContent = act.icon ?? '•';
+      btn.className =
+        'rounded px-1 text-[11px] leading-none opacity-65 hover:opacity-100 hover:bg-[var(--looma-bg-hover)]';
+      btn.style.color = 'var(--looma-accent)';
+      btn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        void act.onClick();
+      });
+      wrap.appendChild(btn);
+    }
+    return wrap;
+  }
+}
+
+/**
+ * Plane C Gutter Action Extension: wires `ctx.docExtensions.getGutterActions(...)` into CM6.
+ */
+export function createPluginGutterExtension(ctx: PluginContext, docId: string) {
+  return gutter({
+    class: 'cm-looma-plugin-gutter',
+    lineMarker(view, line) {
+      const lineObj = view.state.doc.lineAt(line.from);
+      const actions = ctx.docExtensions.getGutterActions(lineObj.number, lineObj.text, docId);
+      if (actions.length === 0) return null;
+      return new PluginGutterMarker(actions);
+    },
+  });
+}

@@ -28,6 +28,13 @@ interface InternalDocState {
   redoStack: HistoryEntry[];
 }
 
+function normalizeDocPathKey(p: string): string {
+  const norm = p.replace(/[\\/]+/g, '/');
+  const caseInsensitive =
+    (typeof process !== 'undefined' && process.platform === 'win32') || /^[a-zA-Z]:\//.test(norm);
+  return caseInsensitive ? norm.toLowerCase() : norm;
+}
+
 function applyTextChanges(content: string, changes: ReadonlyArray<TextChange>): string {
   if (changes.length === 0) return content;
   // Apply from end to start so earlier offsets remain valid
@@ -117,12 +124,9 @@ export class DocumentService implements IDocumentService {
   }
 
   findByPath(filePath: string): DocumentRecord | undefined {
-    const key = filePath.replace(/[\\/]+/g, '/').toLowerCase();
+    const key = normalizeDocPathKey(filePath);
     for (const state of this.docs.values()) {
-      if (
-        state.record.filePath &&
-        state.record.filePath.replace(/[\\/]+/g, '/').toLowerCase() === key
-      ) {
+      if (state.record.filePath && normalizeDocPathKey(state.record.filePath) === key) {
         return state.record;
       }
     }
@@ -166,10 +170,12 @@ export class DocumentService implements IDocumentService {
 
     const prevContent = state.record.content;
     const nextContent = applyTextChanges(prevContent, tx.changes);
-    const nextAnchor = tx.selection ? tx.selection.anchor : state.record.selectionAnchor;
-    const nextHead = tx.selection
-      ? (tx.selection.head ?? tx.selection.anchor)
-      : state.record.selectionHead;
+    const maxLen = nextContent.length;
+    const clamp = (pos: number): number => Math.max(0, Math.min(maxLen, pos));
+    const nextAnchor = clamp(tx.selection ? tx.selection.anchor : state.record.selectionAnchor);
+    const nextHead = clamp(
+      tx.selection ? (tx.selection.head ?? tx.selection.anchor) : state.record.selectionHead,
+    );
 
     if (tx.addToHistory !== false && nextContent !== prevContent) {
       state.undoStack.push({

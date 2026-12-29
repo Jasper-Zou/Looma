@@ -190,6 +190,34 @@ export interface ExtractedFootnotes {
 }
 
 /**
+ * CommonMark §4.5 compliant fence line detector:
+ * - Opening backtick fences cannot contain backticks in their info string (guards ```inline```).
+ * - Closing fences must match fence char, have length >= opening length, and have only trailing spaces.
+ */
+export function parseFenceTransition(
+  line: string,
+  current: { char: string; len: number } | null,
+): { char: string; len: number } | null | 'unchanged' {
+  if (!current) {
+    const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!open) return 'unchanged';
+    const marker = open[1] ?? '';
+    const info = open[2] ?? '';
+    const ch = marker[0] ?? '';
+    if (ch === '`' && info.includes('`')) return 'unchanged';
+    return { char: ch, len: marker.length };
+  }
+  const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+  if (close) {
+    const marker = close[1] ?? '';
+    if (marker[0] === current.char && marker.length >= current.len) {
+      return null;
+    }
+  }
+  return 'unchanged';
+}
+
+/**
  * MarkPad Invariant #6:
  * Strip GFM footnote definitions outside code fences while preserving exact total line count.
  */
@@ -198,27 +226,18 @@ export function extractFootnotes(doc: string, lineOffset = 0): ExtractedFootnote
   const outLines: string[] = [];
   const defs = new Map<string, FootnoteDefinition>();
 
-  let fenceChar = '';
-  let fenceLen = 0;
+  let fence: { char: string; len: number } | null = null;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i] ?? '';
-    const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-    if (fenceMatch) {
-      const marker = fenceMatch[1] ?? '';
-      const ch = marker[0] ?? '';
-      if (!fenceChar) {
-        fenceChar = ch;
-        fenceLen = marker.length;
-      } else if (ch === fenceChar && marker.length >= fenceLen && line.trim() === marker) {
-        fenceChar = '';
-        fenceLen = 0;
-      }
+    const transition = parseFenceTransition(line, fence);
+    if (transition !== 'unchanged') {
+      fence = transition;
       outLines.push(line);
       continue;
     }
 
-    if (fenceChar) {
+    if (fence) {
       outLines.push(line);
       continue;
     }
@@ -251,7 +270,7 @@ export function extractFootnotes(doc: string, lineOffset = 0): ExtractedFootnote
 }
 
 /**
- * Extract ATX headings outside code fences and frontmatter with accurate 1-based line numbers.
+ * Extract ATX & Setext headings outside code fences and frontmatter with accurate 1-based line numbers.
  */
 export function extractHeadings(doc: string): ReadonlyArray<IndexHeading> {
   const text = normalizeLineEndings(doc);
@@ -260,25 +279,16 @@ export function extractHeadings(doc: string): ReadonlyArray<IndexHeading> {
   const lines = text.split('\n');
   const headings: IndexHeading[] = [];
 
-  let fenceChar = '';
-  let fenceLen = 0;
+  let fence: { char: string; len: number } | null = null;
 
   for (let i = startIdx; i < lines.length; i++) {
     const line = lines[i] ?? '';
-    const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-    if (fenceMatch) {
-      const marker = fenceMatch[1] ?? '';
-      const ch = marker[0] ?? '';
-      if (!fenceChar) {
-        fenceChar = ch;
-        fenceLen = marker.length;
-      } else if (ch === fenceChar && marker.length >= fenceLen && line.trim() === marker) {
-        fenceChar = '';
-        fenceLen = 0;
-      }
+    const transition = parseFenceTransition(line, fence);
+    if (transition !== 'unchanged') {
+      fence = transition;
       continue;
     }
-    if (fenceChar) continue;
+    if (fence) continue;
 
     const hMatch = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$/.exec(line);
     if (hMatch) {
@@ -287,6 +297,25 @@ export function extractHeadings(doc: string): ReadonlyArray<IndexHeading> {
         text: (hMatch[2] ?? '').trim(),
         line: i + 1,
       });
+      continue;
+    }
+
+    // CommonMark Setext headings (non-empty paragraph line followed by === or ---)
+    const nextLine = lines[i + 1];
+    if (
+      nextLine !== undefined &&
+      line.trim().length > 0 &&
+      !/^ {0,3}(?:>|[-*+] |\d+\. |`{3,}|~{3,})/.test(line)
+    ) {
+      const setext = /^ {0,3}(=+|-+)[ \t]*$/.exec(nextLine);
+      if (setext) {
+        headings.push({
+          level: (setext[1] ?? '')[0] === '=' ? 1 : 2,
+          text: line.trim(),
+          line: i + 1,
+        });
+        i++;
+      }
     }
   }
 

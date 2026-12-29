@@ -229,6 +229,8 @@ function SidebarExplorerView({
   useLoomaRevision((cb) => ctx.i18n.onDidChange(cb));
 
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const searchSeqRef = useRef(0);
+  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bp = ctx.layout.getBlueprint();
   const openCollapsed = bp.regions['sidebar.open']?.collapsed ?? false;
   const folderCollapsed = bp.regions['sidebar.folder']?.collapsed ?? false;
@@ -322,6 +324,12 @@ function SidebarExplorerView({
       setExpandedDirs(toExpand);
       setSelectedPath(targetPath);
       ctx.layout.updateRegion('sidebar.folder', { collapsed: false });
+      requestAnimationFrame(() => {
+        const el = containerRef.current?.querySelector<HTMLElement>(
+          `[data-looma-tree-path="${CSS.escape(targetPath)}"]`,
+        );
+        el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      });
     }
   };
 
@@ -446,14 +454,36 @@ function SidebarExplorerView({
     }
   };
 
-  const runFullTextSearch = async (query: string): Promise<void> => {
+  const runFullTextSearch = (query: string): void => {
+    if (searchTimerRef.current) {
+      clearTimeout(searchTimerRef.current);
+      searchTimerRef.current = null;
+    }
     const vfs = ctx.services.tryGet(VfsServiceToken);
     if (!rootDir || !vfs || !query.trim()) {
+      searchSeqRef.current++;
       setSearchHits([]);
       return;
     }
-    const hits = await vfs.searchInDirectory(rootDir, query.trim());
-    setSearchHits(hits);
+    const seq = ++searchSeqRef.current;
+    searchTimerRef.current = setTimeout(() => {
+      void (async () => {
+        try {
+          const hits = await vfs.searchInDirectory(rootDir, query.trim());
+          if (seq === searchSeqRef.current) {
+            setSearchHits(hits);
+          }
+        } catch (err) {
+          if (seq === searchSeqRef.current) {
+            setSearchHits([]);
+            ctx.notifications.notify(
+              'warning',
+              `全文搜索失败：${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
+      })();
+    }, 200);
   };
 
   const handleTreeKeyDown = (e: React.KeyboardEvent): void => {

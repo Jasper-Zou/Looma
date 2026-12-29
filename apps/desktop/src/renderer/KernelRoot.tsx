@@ -341,6 +341,10 @@ export function KernelRoot({ kernel }: { readonly kernel: LoomaKernel }): React.
   // Global keyboard shortcut router (F4 `when` aware + Invariant #21 unbind safe)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
+      // Yield immediately while Keybindings Recorder is capturing a new shortcut (fixes P2-1)
+      if (kernel.contextKeys.get('recordingKeybinding')) {
+        return;
+      }
       if (e.key === 'Escape' && kernel.contextMenu.getActiveSession()) {
         e.preventDefault();
         kernel.contextMenu.close();
@@ -387,10 +391,12 @@ export function KernelRoot({ kernel }: { readonly kernel: LoomaKernel }): React.
       const files = e.dataTransfer?.files;
       if (!files || files.length === 0) return;
       e.preventDefault();
+      const desktop = kernel.services.tryGet(DesktopBridgeToken);
       for (const file of Array.from(files)) {
-        const withPath = file as File & { path?: string };
-        if (withPath.path && kernel.commands.has('file.openPath')) {
-          void kernel.commands.execute('file.openPath', withPath.path);
+        const resolvedPath =
+          desktop?.getPathForFile?.(file) || (file as File & { path?: string }).path || '';
+        if (resolvedPath && kernel.commands.has('file.openPath')) {
+          void kernel.commands.execute('file.openPath', resolvedPath);
         }
       }
     };

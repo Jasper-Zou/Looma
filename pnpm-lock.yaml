@@ -116,6 +116,12 @@ importers:
       '@looma/ui-kit':
         specifier: workspace:*
         version: link:../../packages/ui-kit
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.1.0
+        version: 19.3.1(react@19.3.1)
 
   packages/kernel:
     dependencies:
@@ -130,6 +136,9 @@ importers:
       '@looma/plugin-sdk':
         specifier: workspace:*
         version: link:../plugin-sdk
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
 
   plugins/builtin-command-palette:
     dependencies:
@@ -139,15 +148,57 @@ importers:
       '@looma/ui-kit':
         specifier: workspace:*
         version: link:../../packages/ui-kit
+      lucide-react:
+        specifier: ^0.487.0
+        version: 0.487.0(react@19.3.1)
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
 
   plugins/builtin-editor-cm6:
     dependencies:
+      '@codemirror/commands':
+        specifier: ^6.8.0
+        version: 6.11.2
+      '@codemirror/lang-markdown':
+        specifier: ^6.3.2
+        version: 6.5.3
+      '@codemirror/language':
+        specifier: ^6.11.0
+        version: 6.13.1
+      '@codemirror/language-data':
+        specifier: ^6.5.1
+        version: 6.5.2
+      '@codemirror/state':
+        specifier: ^6.5.2
+        version: 6.7.6
+      '@codemirror/view':
+        specifier: ^6.36.4
+        version: 6.44.5
+      '@lezer/highlight':
+        specifier: ^1.2.1
+        version: 1.2.5
       '@looma/plugin-sdk':
         specifier: workspace:*
         version: link:../../packages/plugin-sdk
       '@looma/ui-kit':
         specifier: workspace:*
         version: link:../../packages/ui-kit
+      dompurify:
+        specifier: ^3.2.4
+        version: 3.5.2
+      lucide-react:
+        specifier: ^0.487.0
+        version: 0.487.0(react@19.3.1)
+      marked:
+        specifier: ^15.0.7
+        version: 15.0.12
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.0.0
+        version: 19.3.1(react@19.3.1)
 
   plugins/builtin-find-replace:
     dependencies:
@@ -157,6 +208,12 @@ importers:
       '@looma/ui-kit':
         specifier: workspace:*
         version: link:../../packages/ui-kit
+      lucide-react:
+        specifier: ^0.487.0
+        version: 0.487.0(react@19.3.1)
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
 
   plugins/builtin-i18n:
     dependencies:
@@ -172,6 +229,12 @@ importers:
       '@looma/ui-kit':
         specifier: workspace:*
         version: link:../../packages/ui-kit
+      lucide-react:
+        specifier: ^0.487.0
+        version: 0.487.0(react@19.3.1)
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
 
   plugins/builtin-plugin-manager:
     dependencies:
@@ -181,6 +244,12 @@ importers:
       '@looma/ui-kit':
         specifier: workspace:*
         version: link:../../packages/ui-kit
+      lucide-react:
+        specifier: ^0.487.0
+        version: 0.487.0(react@19.3.1)
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
 
   plugins/builtin-session-guard:
     dependencies:
@@ -190,6 +259,12 @@ importers:
       '@looma/ui-kit':
         specifier: workspace:*
         version: link:../../packages/ui-kit
+      lucide-react:
+        specifier: ^0.487.0
+        version: 0.487.0(react@19.3.1)
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
 
   plugins/builtin-settings-center:
     dependencies:
@@ -199,6 +274,12 @@ importers:
       '@looma/ui-kit':
         specifier: workspace:*
         version: link:../../packages/ui-kit
+      lucide-react:
+        specifier: ^0.487.0
+        version: 0.487.0(react@19.3.1)
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
 
   plugins/builtin-sidebar-explorer:
     dependencies:
@@ -208,6 +289,12 @@ importers:
       '@looma/ui-kit':
         specifier: workspace:*
         version: link:../../packages/ui-kit
+      lucide-react:
+        specifier: ^0.487.0
+        version: 0.487.0(react@19.3.1)
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
 
   plugins/builtin-theme-system:
     dependencies:
@@ -217,6 +304,12 @@ importers:
       '@looma/ui-kit':
         specifier: workspace:*
         version: link:../../packages/ui-kit
+      lucide-react:
+        specifier: ^0.487.0
+        version: 0.487.0(react@19.3.1)
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
 
   plugins/builtin-workbench-shell:
     dependencies:
@@ -226,6 +319,12 @@ importers:
       '@looma/ui-kit':
         specifier: workspace:*
         version: link:../../packages/ui-kit
+      lucide-react:
+        specifier: ^0.487.0
+        version: 0.487.0(react@19.3.1)
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
 
   plugins/example-inline-actions:
     dependencies:
@@ -247,6 +346,12 @@ importers:
       '@looma/ui-kit':
         specifier: workspace:*
         version: link:../../packages/ui-kit
+      lucide-react:
+        specifier: ^0.487.0
+        version: 0.487.0(react@19.3.1)
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
 
 packages:
   '@babel/code-frame@7.29.20':

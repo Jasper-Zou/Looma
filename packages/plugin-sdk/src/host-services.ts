@@ -60,7 +60,11 @@ export interface IDesktopHostBridge {
   onDeepLink(listener: (url: string) => void): Disposable;
   onOpenFileRequest(listener: (filePath: string) => void): Disposable;
   onWindowBeforeClose(listener: () => void): Disposable;
+  ackWindowClose(): Promise<void>;
+  cancelWindowClose(): Promise<void>;
   confirmWindowClose(): Promise<void>;
+  notifyRendererReady(): Promise<void>;
+  getPathForFile?(file: File): string;
 }
 
 /**

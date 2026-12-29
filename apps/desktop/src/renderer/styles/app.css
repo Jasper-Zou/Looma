@@ -218,6 +218,11 @@ input[type='range'].looma-slider::-webkit-slider-thumb:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+.cm-lp-image-token {
+  color: var(--looma-fg-secondary);
+  font-family: var(--looma-font-mono);
+  font-size: 0.9em;
+}
 .cm-lp-quote {
   border-left: 3px solid var(--looma-accent);
   padding-left: 14px;
@@ -276,6 +281,52 @@ input[type='range'].looma-slider::-webkit-slider-thumb:hover {
   font-size: calc(1em * var(--looma-heading-scale-h4, 1.12));
   font-weight: 600;
   margin: 1em 0 0.4em;
+  color: var(--looma-syntax-heading);
+}
+.looma-markdown h5 {
+  font-size: calc(1em * var(--looma-heading-scale-h5, 1.04));
+  font-weight: 600;
+  margin: 0.9em 0 0.35em;
+  color: var(--looma-syntax-heading);
+}
+.looma-markdown h6 {
+  font-size: calc(1em * var(--looma-heading-scale-h6, 0.96));
+  font-weight: 600;
+  margin: 0.85em 0 0.3em;
+  color: var(--looma-fg-secondary);
+}
+.looma-frontmatter-card {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 14px;
+  padding: 12px 16px;
+  margin: 0 0 1.4em;
+  border-radius: var(--looma-radius-md, 10px);
+  background: var(--looma-bg-sidebar);
+  border: 1px solid var(--looma-border-subtle);
+  font-size: 0.84em;
+}
+.looma-fm-row {
+  display: contents;
+}
+.looma-fm-key {
+  font-family: var(--looma-font-mono);
+  font-weight: 600;
+  color: var(--looma-fg-muted);
+}
+.looma-fm-val {
+  color: var(--looma-fg-primary);
+}
+.looma-footnotes {
+  margin-top: 2.2em;
+  font-size: 0.88em;
+  color: var(--looma-fg-secondary);
+}
+.looma-fn-ref,
+.looma-fn-back {
+  color: var(--looma-accent);
+  text-decoration: none;
+  font-weight: 500;
 }
 .looma-markdown p {
   margin: 0 0 var(--looma-paragraph-gap, 0.95em);
@@ -293,6 +344,13 @@ input[type='range'].looma-slider::-webkit-slider-thumb:hover {
   padding: 2px 6px;
   border-radius: var(--looma-radius-sm, 6px);
 }
+.looma-pre-wrap {
+  position: relative;
+  margin: 0 0 1.1em;
+}
+.looma-pre-wrap pre {
+  margin: 0;
+}
 .looma-markdown pre {
   position: relative;
   background: var(--looma-bg-sidebar);
@@ -306,6 +364,20 @@ input[type='range'].looma-slider::-webkit-slider-thumb:hover {
   background: transparent;
   color: var(--looma-fg-primary);
   padding: 0;
+}
+.looma-tok-keyword {
+  color: var(--looma-accent);
+  font-weight: 500;
+}
+.looma-tok-string {
+  color: #10b981;
+}
+.looma-tok-number {
+  color: #f59e0b;
+}
+.looma-tok-comment {
+  color: var(--looma-fg-muted);
+  font-style: italic;
 }
 .looma-code-copy-btn {
   position: absolute;
@@ -329,7 +401,7 @@ input[type='range'].looma-slider::-webkit-slider-thumb:hover {
     color 0.14s ease,
     border-color 0.14s ease;
 }
-.looma-markdown pre:hover .looma-code-copy-btn,
+.looma-pre-wrap:hover .looma-code-copy-btn,
 .looma-code-copy-btn:focus-visible,
 .looma-code-copy-btn.is-copied {
   opacity: 1;
@@ -364,6 +436,15 @@ input[type='range'].looma-slider::-webkit-slider-thumb:hover {
 .looma-markdown li {
   margin-bottom: 0.35em;
 }
+.looma-markdown li.looma-task-item {
+  list-style-type: none;
+  margin-left: -1.35em;
+}
+.looma-markdown li.looma-task-item input[type='checkbox'] {
+  margin-right: 0.45em;
+  vertical-align: middle;
+  accent-color: var(--looma-accent);
+}
 .looma-markdown hr {
   border: none;
   border-top: 1px solid var(--looma-border-strong);
@@ -379,7 +460,18 @@ input[type='range'].looma-slider::-webkit-slider-thumb:hover {
 .looma-markdown td {
   border: 1px solid var(--looma-border-subtle);
   padding: 9px 14px;
+}
+.looma-markdown th:not([align]),
+.looma-markdown td:not([align]) {
   text-align: left;
+}
+.looma-markdown th[align='center'],
+.looma-markdown td[align='center'] {
+  text-align: center;
+}
+.looma-markdown th[align='right'],
+.looma-markdown td[align='right'] {
+  text-align: right;
 }
 .looma-markdown th {
   background: var(--looma-bg-sidebar);

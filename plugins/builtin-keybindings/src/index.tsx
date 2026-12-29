@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Keyboard, RotateCcw, Unlink } from 'lucide-react';
 import {
   ModalHostToken,
@@ -27,6 +27,14 @@ function KeybindingsModal({ ctx }: { readonly ctx: PluginContext }): React.React
 
   const [filter, setFilter] = useState('');
   const [recordingId, setRecordingId] = useState<string | null>(null);
+
+  // Shield global KernelRoot capture listener while recording a new keybinding (Fixes P2-1)
+  useEffect(() => {
+    ctx.contextKeys.set('recordingKeybinding', recordingId !== null);
+    return () => {
+      ctx.contextKeys.set('recordingKeybinding', false);
+    };
+  }, [ctx, recordingId]);
 
   const entries = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -69,8 +77,16 @@ function KeybindingsModal({ ctx }: { readonly ctx: PluginContext }): React.React
     const parts: string[] = [];
     if (e.ctrlKey || e.metaKey) parts.push('ctrl');
     if (e.altKey) parts.push('alt');
-    if (e.shiftKey) parts.push('shift');
-    parts.push(e.key === ' ' ? 'space' : e.key.toLowerCase());
+    if (e.shiftKey && e.key !== '+') parts.push('shift');
+    const normKey =
+      e.key === ' '
+        ? 'space'
+        : e.key === '+'
+          ? '='
+          : e.key === 'Delete'
+            ? 'delete'
+            : e.key.toLowerCase();
+    parts.push(normKey);
     ctx.keybindings.setOverride(commandId, parts.join('+'));
     setRecordingId(null);
   };

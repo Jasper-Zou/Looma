@@ -6,6 +6,10 @@
   "main": "./src/index.tsx",
   "dependencies": {
     "@looma/plugin-sdk": "workspace:*",
-    "@looma/ui-kit": "workspace:*"
+    "@looma/ui-kit": "workspace:*",
+    "lucide-react": "^0.487.0"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0"
   }
 }

@@ -21,8 +21,17 @@ export class SlotRegistry implements ISlotRegistry {
   private readonly items = new Map<string, StoredContribution>();
   private readonly hidden = new Map<string, Set<string>>();
   private readonly listeners = new Set<(slot?: SlotId) => void>();
+  private readonly contextSub: Disposable;
 
-  constructor(private readonly contextKeys: IContextKeyService) {}
+  constructor(private readonly contextKeys: IContextKeyService) {
+    this.contextSub = this.contextKeys.onDidChange(() => {
+      this.notify();
+    });
+  }
+
+  dispose(): void {
+    this.contextSub.dispose();
+  }
 
   register(contribution: SlotContribution): Disposable {
     const stored: StoredContribution = { seq: ++this.seq, contribution };

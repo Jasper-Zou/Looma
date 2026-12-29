@@ -236,7 +236,7 @@ export const plugin: IPlugin = {
         { id: 'theme.resetAppearance', title: '重置所有外观与排版微调', category: '外观' },
         () => {
           ctx.styles.resetUserOverrides();
-          ctx.config.set('customCss', '');
+          ctx.settings.setValue(manifest.id, 'customCss', '');
           applyCustomCss('');
           ctx.notifications.notify('success', '已恢复主题默认外观与排版参数');
         },

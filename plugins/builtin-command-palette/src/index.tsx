@@ -111,6 +111,9 @@ function CommandPaletteModal({
             return (
               <button
                 key={item.descriptor.id}
+                ref={(el) => {
+                  if (active) el?.scrollIntoView({ block: 'nearest' });
+                }}
                 type="button"
                 onMouseEnter={() => setSelected(idx)}
                 onClick={() => run(item.descriptor.id)}
@@ -258,6 +261,9 @@ function QuickOpenModal({
             return (
               <button
                 key={item.key}
+                ref={(el) => {
+                  if (active) el?.scrollIntoView({ block: 'nearest' });
+                }}
                 type="button"
                 onMouseEnter={() => setSelected(idx)}
                 onClick={() => openSelected(item)}

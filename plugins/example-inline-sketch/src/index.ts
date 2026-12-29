@@ -1,5 +1,6 @@
 import {
   DesktopBridgeToken,
+  parseFenceTransition,
   toDisposable,
   VfsServiceToken,
   type BlockWidgetMatch,
@@ -39,23 +40,34 @@ export interface SketchMatchData {
 
 export function matchDrawSvgBlocks(docText: string): BlockWidgetMatch[] {
   const matches: BlockWidgetMatch[] = [];
-  const re = /(?:^|\n)(!\[([^\]\n]*)\]\(([^)\n]+\.draw\.svg)\)[ \t]*)(?=\n|$)/gi;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(docText)) !== null) {
-    const full = m[1] ?? '';
-    const leadLen = m[0].startsWith('\n') ? 1 : 0;
-    const from = m.index + leadLen;
-    const to = from + full.length;
-    matches.push({
-      from,
-      to,
-      rawText: full,
-      language: 'draw.svg',
-      data: {
-        alt: (m[2] ?? '').trim() || '矢量画板',
-        src: (m[3] ?? '').trim(),
-      } satisfies SketchMatchData,
-    });
+  const lines = docText.split('\n');
+  let fence: { char: string; len: number } | null = null;
+  let offset = 0;
+
+  for (const line of lines) {
+    const transition = parseFenceTransition(line, fence);
+    if (transition !== 'unchanged') {
+      fence = transition;
+      offset += line.length + 1;
+      continue;
+    }
+    if (!fence) {
+      const m = /^(!\[([^\]\n]*)\]\(([^)\n]+\.draw\.svg)\))[ \t]*$/i.exec(line);
+      if (m) {
+        const full = m[1] ?? '';
+        matches.push({
+          from: offset,
+          to: offset + full.length,
+          rawText: full,
+          language: 'draw.svg',
+          data: {
+            alt: (m[2] ?? '').trim() || '矢量画板',
+            src: (m[3] ?? '').trim(),
+          } satisfies SketchMatchData,
+        });
+      }
+    }
+    offset += line.length + 1;
   }
   return matches;
 }

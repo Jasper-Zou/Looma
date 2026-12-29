@@ -321,6 +321,12 @@ export class PluginManager implements IPluginManager {
     entry.faultCount++;
     entry.status = 'faulted';
     entry.error = error instanceof Error ? error.message : String(error);
+    try {
+      entry.subscriptions?.dispose();
+    } catch {
+      // Ignore cleanup failures while isolating a faulted plugin
+    }
+    entry.subscriptions = undefined;
     this.notify();
     void this.deps.onEvent?.('plugin:faulted', { pluginId, error: entry.error });
   }

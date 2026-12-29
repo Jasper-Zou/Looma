@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import {
   DesktopBridgeToken,
+  ModalHostToken,
   PluginManagerToken,
   VfsServiceToken,
   WorkbenchShellToken,
@@ -322,12 +323,18 @@ function DefaultWorkbenchShellView({
   useLoomaRevision((cb) => ctx.styles.onDidChange(cb));
 
   const workspace = props.services.tryGet(WorkspaceServiceToken);
-  useLoomaRevision((cb) => (workspace ? workspace.onDidChange(cb) : { dispose: () => {} }));
+  useLoomaRevision(
+    (cb) => (workspace ? workspace.onDidChange(cb) : { dispose: () => {} }),
+    workspace,
+  );
 
   const desktop = props.services.tryGet(DesktopBridgeToken);
   const vfs = props.services.tryGet(VfsServiceToken);
   const pluginManager = props.services.tryGet(PluginManagerToken);
-  useLoomaRevision((cb) => (pluginManager ? pluginManager.onDidChange(cb) : { dispose: () => {} }));
+  useLoomaRevision(
+    (cb) => (pluginManager ? pluginManager.onDidChange(cb) : { dispose: () => {} }),
+    pluginManager,
+  );
 
   const [isMaximized, setIsMaximized] = useState(false);
   useEffect(() => {
@@ -375,7 +382,13 @@ function DefaultWorkbenchShellView({
   ];
 
   const isMac = desktop?.platform === 'darwin';
-  const wordCount = activeDoc ? activeDoc.content.replace(/\s+/g, '').length : 0;
+  const wordCount = activeDoc
+    ? (activeDoc.content.match(/[\u4e00-\u9fa5]/g)?.length ?? 0) +
+      activeDoc.content
+        .replace(/[\u4e00-\u9fa5]/g, ' ')
+        .split(/\s+/)
+        .filter(Boolean).length
+    : 0;
   const lineCount = activeDoc ? activeDoc.content.split('\n').length : 0;
   const activePluginsCount = pluginManager
     ? pluginManager.listPlugins().filter((p) => p.status === 'active').length
@@ -789,14 +802,6 @@ function DefaultWorkbenchShellView({
 
 export const plugin: IPlugin = {
   activate(ctx: PluginContext): void {
-    const syncDocContext = (): void => {
-      const active = ctx.documents.getActiveDocument();
-      ctx.contextKeys.set('hasActiveDoc', Boolean(active));
-      ctx.contextKeys.set('viewMode', active?.viewMode ?? null);
-    };
-    syncDocContext();
-    ctx.subscriptions.add(ctx.documents.onDidChange(syncDocContext));
-
     const openFileByPath = async (filePath: string): Promise<void> => {
       const vfs = ctx.services.tryGet(VfsServiceToken);
       if (!vfs) return;
@@ -992,6 +997,141 @@ export const plugin: IPlugin = {
       }),
     );
 
+    const promptUnsavedDecision = (
+      title: string,
+      description: string,
+    ): Promise<'save' | 'discard' | 'cancel'> => {
+      const modalHost = ctx.services.tryGet(ModalHostToken);
+      if (!modalHost) return Promise.resolve('discard');
+      return new Promise((resolve) => {
+        let settled = false;
+        const finish = (choice: 'save' | 'discard' | 'cancel'): void => {
+          if (settled) return;
+          settled = true;
+          modalHost.close('modal.unsaved-confirm');
+          resolve(choice);
+        };
+        const sub = modalHost.onDidChange((active) => {
+          if (!active || active.id !== 'modal.unsaved-confirm') {
+            sub.dispose();
+            if (!settled) {
+              settled = true;
+              resolve('cancel');
+            }
+          }
+        });
+        modalHost.open({
+          id: 'modal.unsaved-confirm',
+          title,
+          width: 'sm',
+          render: () => (
+            <div className="flex flex-col gap-4 p-4 text-sm" data-looma-unsaved-dialog="true">
+              <p style={{ color: 'var(--looma-fg-secondary)' }}>{description}</p>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  data-looma-unsaved-cancel="true"
+                  onClick={() => finish('cancel')}
+                  className="rounded-lg px-3 py-1.5 text-xs font-medium hover:bg-[var(--looma-bg-hover)]"
+                  style={{
+                    border: '1px solid var(--looma-border-strong)',
+                    color: 'var(--looma-fg-secondary)',
+                  }}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  data-looma-unsaved-discard="true"
+                  onClick={() => finish('discard')}
+                  className="rounded-lg px-3 py-1.5 text-xs font-medium"
+                  style={{
+                    background: 'rgba(220, 38, 38, 0.12)',
+                    color: 'var(--looma-danger, #DC2626)',
+                    border: '1px solid rgba(220, 38, 38, 0.35)',
+                  }}
+                >
+                  不保存
+                </button>
+                <button
+                  type="button"
+                  data-looma-unsaved-save="true"
+                  onClick={() => finish('save')}
+                  className="rounded-lg px-3.5 py-1.5 text-xs font-medium"
+                  style={{
+                    background: 'var(--looma-accent)',
+                    color: 'var(--looma-accent-fg)',
+                  }}
+                >
+                  保存
+                </button>
+              </div>
+            </div>
+          ),
+        });
+      });
+    };
+
+    const closeDocumentSafe = async (docId?: string, force = false): Promise<boolean> => {
+      const doc =
+        typeof docId === 'string'
+          ? ctx.documents.getDocument(docId)
+          : ctx.documents.getActiveDocument();
+      if (!doc) return true;
+
+      if (doc.dirty && !force) {
+        const decision = await promptUnsavedDecision(
+          '保存未保存的修改？',
+          `文档「${doc.name}」包含尚未保存的更改。如果直接关闭，这些修改将会丢失。`,
+        );
+        if (decision === 'cancel') return false;
+        if (decision === 'save') {
+          const saved = await saveDocument(doc.id, false);
+          if (!saved) return false;
+        }
+      }
+
+      const vfs = ctx.services.tryGet(VfsServiceToken);
+      const desktop = ctx.services.tryGet(DesktopBridgeToken);
+      if (doc.filePath) vfs?.unwatchFile(doc.filePath);
+      void desktop?.removeDraft(doc.id);
+      ctx.documents.closeDocument(doc.id);
+      return true;
+    };
+
+    ctx.subscriptions.add(
+      ctx.commands.register(
+        {
+          id: 'app.confirmCloseDirtyDocs',
+          title: '关闭窗口前确认未保存文档',
+          category: '文件',
+        },
+        async () => {
+          const dirtyDocs = ctx.documents.listDocuments().filter((d) => d.dirty);
+          if (dirtyDocs.length === 0) return true;
+          const names = dirtyDocs.map((d) => `「${d.name}」`).join('、');
+          const decision = await promptUnsavedDecision(
+            '退出前保存修改？',
+            `共有 ${dirtyDocs.length} 份文档有未保存修改（${names}）。是否在退出前保存？`,
+          );
+          if (decision === 'cancel') return false;
+          if (decision === 'save') {
+            for (const d of dirtyDocs) {
+              const saved = await saveDocument(d.id, false);
+              if (!saved) return false;
+            }
+          } else {
+            const desktop = ctx.services.tryGet(DesktopBridgeToken);
+            for (const d of dirtyDocs) {
+              await desktop?.removeDraft(d.id);
+            }
+          }
+          return true;
+        },
+        manifest.id,
+      ),
+    );
+
     ctx.subscriptions.add(
       ctx.commands.register(
         {
@@ -1001,17 +1141,11 @@ export const plugin: IPlugin = {
           when: 'hasActiveDoc',
           defaultKeybinding: 'CmdOrCtrl+W',
         },
-        (docId?: unknown) => {
-          const doc =
-            typeof docId === 'string'
-              ? ctx.documents.getDocument(docId)
-              : ctx.documents.getActiveDocument();
-          if (!doc) return;
-          const vfs = ctx.services.tryGet(VfsServiceToken);
-          const desktop = ctx.services.tryGet(DesktopBridgeToken);
-          if (doc.filePath) vfs?.unwatchFile(doc.filePath);
-          void desktop?.removeDraft(doc.id);
-          ctx.documents.closeDocument(doc.id);
+        (docId?: unknown, opts?: unknown) => {
+          const force = Boolean(
+            opts && typeof opts === 'object' && (opts as { force?: boolean }).force,
+          );
+          return closeDocumentSafe(typeof docId === 'string' ? docId : undefined, force);
         },
         manifest.id,
       ),

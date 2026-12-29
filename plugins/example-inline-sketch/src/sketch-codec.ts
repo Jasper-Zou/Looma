@@ -157,7 +157,9 @@ export function parseSketchFromSvg(svgText: string): SketchDocument {
   const m = metaRe.exec(svgText);
   if (m && m[1]) {
     try {
-      const parsed = JSON.parse(m[1].trim()) as Partial<SketchDocument>;
+      // Restore escaped CDATA close sequences `]]]]><![CDATA[>` -> `]]>` (Fixes M12)
+      const unescaped = m[1].replace(/\]\]\]\]><!\[CDATA\[>/g, ']]>').trim();
+      const parsed = JSON.parse(unescaped) as Partial<SketchDocument>;
       if (parsed && Array.isArray(parsed.elements)) {
         return {
           version: 1,

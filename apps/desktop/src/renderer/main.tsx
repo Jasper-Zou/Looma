@@ -3,10 +3,11 @@ import {
   DesktopBridgeToken,
   VfsServiceToken,
   type IPlugin,
+  type LayoutBlueprint,
   type PluginManifest,
   type PortableModeInfo,
 } from '@looma/plugin-sdk';
-import { createKernel } from '@looma/kernel';
+import { createKernel, DEFAULT_LAYOUT_BLUEPRINT } from '@looma/kernel';
 import { createDesktopHostBridge, createIpcVfsProxy } from './ipc-bridges.ts';
 import { KernelRoot } from './KernelRoot.tsx';
 import './styles/app.css';
@@ -49,27 +50,59 @@ const BUILTIN_PLUGINS: ReadonlyArray<{
   exampleInlineSketch,
 ];
 
+function mergeInitialLayout(saved: unknown): LayoutBlueprint {
+  if (!saved || typeof saved !== 'object') return DEFAULT_LAYOUT_BLUEPRINT;
+  const candidate = saved as Partial<LayoutBlueprint>;
+  if (!candidate.regions || typeof candidate.regions !== 'object') {
+    return DEFAULT_LAYOUT_BLUEPRINT;
+  }
+  return {
+    id: typeof candidate.id === 'string' ? candidate.id : DEFAULT_LAYOUT_BLUEPRINT.id,
+    version:
+      typeof candidate.version === 'number' ? candidate.version : DEFAULT_LAYOUT_BLUEPRINT.version,
+    regions: {
+      ...DEFAULT_LAYOUT_BLUEPRINT.regions,
+      ...candidate.regions,
+    },
+  };
+}
+
 async function bootstrap(): Promise<void> {
   const api = window.loomaDesktop;
   const persistedRaw = api ? await api.storage.load() : {};
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
-  let pendingConfigData: Record<string, Record<string, unknown>> | null = null;
+  let dirtyState = false;
+  let latestConfig: Record<string, Record<string, unknown>> = (persistedRaw.config as
+    Record<string, Record<string, unknown>> | undefined) ?? {};
+  let latestLayout: LayoutBlueprint = mergeInitialLayout(persistedRaw.layout);
+  let latestDocMeta: Record<string, Record<string, unknown>> = (persistedRaw.docMeta as
+    Record<string, Record<string, unknown>> | undefined) ?? {};
 
-  const flushConfigSave = async (): Promise<void> => {
+  const flushPersistedState = async (): Promise<void> => {
     if (!api) return;
     if (saveTimer) {
       clearTimeout(saveTimer);
       saveTimer = null;
     }
-    if (pendingConfigData) {
-      const payload = pendingConfigData;
-      pendingConfigData = null;
-      await api.storage.save({ ...persistedRaw, config: payload });
+    if (dirtyState) {
+      dirtyState = false;
+      await api.storage.save({
+        ...persistedRaw,
+        config: latestConfig,
+        layout: latestLayout,
+        docMeta: latestDocMeta,
+      });
     }
   };
 
-  const configSnapshot =
-    (persistedRaw.config as Record<string, Record<string, unknown>> | undefined) ?? {};
+  const schedulePersist = (): void => {
+    if (!api) return;
+    dirtyState = true;
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      void flushPersistedState();
+    }, 200);
+  };
 
   const portableInfo: PortableModeInfo = api
     ? await api.vfs.portableInfo()
@@ -84,21 +117,30 @@ async function bootstrap(): Promise<void> {
 
   const kernel = createKernel({
     vfs,
+    initialLayout: latestLayout,
     configAdapter: {
-      load: () => configSnapshot,
+      load: () => latestConfig,
       save: (data) => {
-        if (!api) return;
-        pendingConfigData = data;
-        if (saveTimer) clearTimeout(saveTimer);
-        saveTimer = setTimeout(() => {
-          void flushConfigSave();
-        }, 200);
+        latestConfig = data;
+        schedulePersist();
       },
     },
   });
 
+  // Restore & persist F7 Sidecar DocumentMetaStore and Layout Blueprint across restarts
+  kernel.docMeta.loadSnapshot(latestDocMeta);
+  kernel.docMeta.onDidChange(() => {
+    latestDocMeta = kernel.docMeta.exportSnapshot();
+    schedulePersist();
+  });
+  kernel.layout.onDidChange((bp) => {
+    latestLayout = bp;
+    schedulePersist();
+  });
+
+  let bridge: ReturnType<typeof createDesktopHostBridge> | null = null;
   if (api) {
-    const bridge = createDesktopHostBridge(api);
+    bridge = createDesktopHostBridge(api);
     kernel.services.register(DesktopBridgeToken, bridge, {
       pluginId: 'desktop-host',
       priority: 0,
@@ -110,12 +152,28 @@ async function bootstrap(): Promise<void> {
       });
     }
 
-    // Guarantee session & config flush completes cleanly even if session-guard is disabled
+    // Coordinated window close handshake: ACK immediately -> confirm unsaved docs -> flush -> close
+    let closingInProgress = false;
     bridge.onWindowBeforeClose(() => {
       void (async () => {
-        await kernel.events.emit('app:before-close', {});
-        await flushConfigSave();
-        await bridge.confirmWindowClose();
+        if (!bridge) return;
+        await bridge.ackWindowClose();
+        if (closingInProgress) return;
+        closingInProgress = true;
+        try {
+          if (kernel.commands.has('app.confirmCloseDirtyDocs')) {
+            const okToClose = await kernel.commands.execute<boolean>('app.confirmCloseDirtyDocs');
+            if (okToClose === false) {
+              await bridge.cancelWindowClose();
+              return;
+            }
+          }
+          await kernel.events.emit('app:before-close', {});
+          await flushPersistedState();
+          await bridge.confirmWindowClose();
+        } finally {
+          closingInProgress = false;
+        }
       })();
     });
 
@@ -150,6 +208,11 @@ async function bootstrap(): Promise<void> {
   const rootEl = document.getElementById('root');
   if (!rootEl) throw new Error('Missing #root mount element');
   createRoot(rootEl).render(<KernelRoot kernel={kernel} />);
+
+  // Notify Main ONLY after plugins, commands & event listeners are 100% live (fixes P0-5 CLI/DeepLink race)
+  if (bridge) {
+    await bridge.notifyRendererReady();
+  }
 }
 
 void bootstrap();

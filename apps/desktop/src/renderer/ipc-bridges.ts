@@ -85,6 +85,10 @@ export function createDesktopHostBridge(api: LoomaDesktopPreloadApi): IDesktopHo
     onDeepLink: (listener) => toDisposable(api.events.onDeepLink(listener)),
     onOpenFileRequest: (listener) => toDisposable(api.events.onOpenFile(listener)),
     onWindowBeforeClose: (listener) => toDisposable(api.win.onBeforeClose(listener)),
+    ackWindowClose: () => api.win.ackClose(),
+    cancelWindowClose: () => api.win.cancelClose(),
     confirmWindowClose: () => api.win.confirmClose(),
+    notifyRendererReady: () => api.events.notifyReady(),
+    getPathForFile: (file) => api.files.getPathForFile(file),
   };
 }
