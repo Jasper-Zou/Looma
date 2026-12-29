@@ -15,16 +15,6 @@ files:
   - package.json
   - '!node_modules/**/*'
 
-extraResources:
-  - from: ../../assets/icons
-    to: icons
-    filter:
-      - icon.ico
-      - icon.icns
-      - icon.png
-      - icon-256.png
-      - icon-512.png
-
 protocols:
   - name: Looma Protocol
     schemes:
@@ -43,6 +33,12 @@ fileAssociations:
 
 win:
   icon: ../../assets/icons/icon.ico
+  extraResources:
+    - from: ../../assets/icons
+      to: icons
+      filter:
+        - icon.ico
+        - icon.png
   target:
     - target: nsis
       arch:
@@ -63,6 +59,12 @@ nsis:
 
 mac:
   icon: ../../assets/icons/icon.icns
+  extraResources:
+    - from: ../../assets/icons
+      to: icons
+      filter:
+        - icon.icns
+        - icon.png
   category: public.app-category.productivity
   hardenedRuntime: false
   gatekeeperAssess: false
@@ -88,6 +90,13 @@ dmg:
 
 linux:
   icon: ../../assets/icons/icon-512.png
+  extraResources:
+    - from: ../../assets/icons
+      to: icons
+      filter:
+        - icon.png
+        - icon-256.png
+        - icon-512.png
   category: Office;TextEditor;
   maintainer: Looma Contributors
   synopsis: Minimalist, strictly plugin-first cross-platform Markdown editor

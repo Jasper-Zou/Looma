@@ -93,8 +93,8 @@ export default {
 ### 3.2 上下文条件键（`when` 表达式）与事件总线
 
 - `ctx.contextKeys.set(key, value)` / `get(key)` / `evaluate(expr)`
-  - 内置键：`hasActiveDoc`、`editorFocus`、`hasSelection`、`viewMode`（`'live'|'split'|'source'|'reading'|'none'`）、`modalOpen`、`contextMenuOpen`、`activeShell`
-  - 支持表达式：`hasActiveDoc && !modalOpen`、`viewMode == 'live'`
+  - 内置键：`hasActiveDoc`、`editorFocus`、`hasSelection`、`viewMode`（`'live'|'split'|'source'|'reading'|'none'`）、`modalOpen`、`activeModalId`、`contextMenuOpen`、`shellId`、`shellPluginId`
+  - 支持表达式：`hasActiveDoc && !modalOpen`、`viewMode == 'live'`、`shellId == 'zen'`、`shellPluginId == 'example.shell-zen'`
 - `ctx.events.onBefore(eventName, ({ payload, cancel, mutate }) => ...)` / `onAfter(eventName, (payload) => ...)` / `emit(eventName, payload)`
   - 常用内置事件：`app:before-close`、`plugin:activated`、`plugin:deactivated`、`plugin:faulted`
 
@@ -245,12 +245,22 @@ export default {
             '--looma-bg-titlebar': '#0D1310',
             '--looma-bg-statusbar': '#0D1310',
             '--looma-bg-elevated': '#18231E',
+            '--looma-bg-hover': '#1F2E27',
+            '--looma-bg-active': 'rgba(52, 211, 153, 0.16)',
+            '--looma-border-subtle': '#24352D',
+            '--looma-border-strong': '#334C41',
             '--looma-fg-primary': '#E6F0EB',
             '--looma-fg-secondary': '#A7BEB3',
+            '--looma-fg-muted': '#708A7E',
             '--looma-accent': '#34D399',
             '--looma-accent-fg': '#072219',
             '--looma-accent-soft': 'rgba(52, 211, 153, 0.16)',
             '--looma-syntax-heading': '#6EE7B7',
+            '--looma-syntax-link': '#34D399',
+            '--looma-syntax-code-fg': '#6EE7B7',
+            '--looma-syntax-code-bg': '#192620',
+            '--looma-syntax-quote': '#9BB5A8',
+            '--looma-selection-bg': 'rgba(52, 211, 153, 0.24)',
           },
         },
         ctx.manifest.id,

@@ -96,7 +96,7 @@ Any plugin can register a higher-priority `IWorkbenchShell` to replace the entir
 
 ## Installation & Portable Mode
 
-Download pre-built binaries from the [GitHub Releases](../../releases) page:
+Download pre-built binaries from the repository's **Releases** page (published automatically on every `v*` tag):
 
 - **Windows**: `Looma-Setup-<version>-win-x64.exe` (NSIS installer) or `Looma-<version>-win-x64-portable.zip` (**Green Portable Edition** — unzip anywhere and run `Looma.exe`, zero registry writes, all data saved in `./UserData/`).
 - **macOS**: `Looma-<version>-mac-arm64.dmg` (Apple Silicon) / `Looma-<version>-mac-x64.dmg` (Intel).

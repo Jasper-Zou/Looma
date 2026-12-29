@@ -4,11 +4,8 @@ on:
   push:
     tags:
       - 'v*'
+  # Manual dry-run trigger: runs verify + cross-platform packaging without publishing a Release.
   workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Release tag override (optional)'
-        required: false
 
 permissions:
   contents: write

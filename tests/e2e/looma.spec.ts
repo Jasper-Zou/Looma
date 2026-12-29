@@ -13,6 +13,15 @@ const ROOT_DIR = process.cwd();
 const MAIN_ENTRY = path.resolve(ROOT_DIR, 'apps/desktop/out/main/index.js');
 const STARTER_DIR = path.resolve(ROOT_DIR, 'templates/plugin-starter');
 
+function buildElectronArgs(...extraArgs: string[]): string[] {
+  const args: string[] = [];
+  if (process.platform === 'linux' && process.env.CI) {
+    args.push('--no-sandbox');
+  }
+  args.push(MAIN_ENTRY, ...extraArgs);
+  return args;
+}
+
 function buildCleanElectronEnv(userDataDir: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
@@ -51,7 +60,7 @@ test.describe('Looma V1.0 Real Electron E2E Suite (M3)', () => {
     fs.cpSync(STARTER_DIR, externalPluginDir, { recursive: true });
 
     app = await electron.launch({
-      args: [MAIN_ENTRY],
+      args: buildElectronArgs(),
       env: buildCleanElectronEnv(userDataDir),
     });
 

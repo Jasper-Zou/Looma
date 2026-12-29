@@ -9,15 +9,15 @@ Thank you for your interest in contributing to **Looma**! Whether you are fixing
 Before submitting code changes, please make sure your contribution respects Looma's foundational invariants:
 
 1. **Zero Business Logic in the Microkernel (`packages/kernel`)**
-   - `packages/kernel` provides generic registries (`ServiceRegistry`, `PluginManager`, `CommandRegistry`, `EventBus`, `SlotRegistry`, `ContextMenuService`, `StyleTokenService`, `DocumentFlowService`, `WorkspaceIndexService`, `ProfileService`, and cross-platform `VfsService`).
+   - `packages/kernel` provides generic registries (`ServiceRegistry`, `PluginManager`, `CommandRegistry`, `EventBus`, `SlotRegistry`, `ContextMenuService`, `StyleTokenService`, `DocumentService`, `DocExtensionBridge`, `MarkdownPipeline`, `WorkspaceIndexService`, `ProfileService`, and cross-platform `VfsService`).
    - Do **not** hardcode UI panels, Markdown rendering rules, themes, or feature buttons inside `packages/kernel` or `apps/desktop`. Put them in a plugin consuming only `@looma/plugin-sdk`.
 2. **Public SDK Parity (No Backdoor APIs)**
    - Built-in plugins (`plugins/builtin-*`), example plugins (`plugins/example-*`), and external third-party plugins must import only from `@looma/plugin-sdk` (and shared dumb components from `@looma/ui-kit` where appropriate).
 3. **Standard Markdown First & Living Markdown Graceful Degradation**
    - Standard CommonMark / GFM documents must stay clean and lossless (preserve original `CRLF`/`LF` line endings, UTF-8 BOM stripping without corrupting content, and trailing two-space hard breaks).
    - Interactive plugins should degrade gracefully when opened in external viewers (e.g. `.draw.svg` files embedded via standard `![](...)`).
-4. **RAII Resource Discipline (`ctx.track(...)`)**
-   - Every service registration, command, event listener, slot, context menu entry, widget provider, or DOM listener registered in `activate(ctx)` **must** be tracked via `ctx.track(...)` so deactivating or hot-reloading the plugin leaves zero leaks.
+4. **RAII Resource Discipline (`ctx.subscriptions.add(...)`)**
+   - Every service registration, command, event listener, slot, context menu entry, widget provider, or DOM listener registered in `activate(ctx)` **must** be tracked via `ctx.subscriptions.add(...)` so deactivating or hot-reloading the plugin leaves zero leaks.
 5. **Cross-Platform VFS Safety**
    - Always release recursive `fs.watch` handles before renaming, moving, or trashing directories to prevent Windows `EBUSY` locks. Never silently delete files permanently—always route deletes through the OS trash.
 

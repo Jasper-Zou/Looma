@@ -12,6 +12,15 @@ import {
 const ROOT_DIR = process.cwd();
 const MAIN_ENTRY = path.resolve(ROOT_DIR, 'apps/desktop/out/main/index.js');
 
+function buildElectronArgs(...extraArgs: string[]): string[] {
+  const args: string[] = [];
+  if (process.platform === 'linux' && process.env.CI) {
+    args.push('--no-sandbox');
+  }
+  args.push(MAIN_ENTRY, ...extraArgs);
+  return args;
+}
+
 function buildCleanElectronEnv(userDataDir: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
@@ -82,7 +91,7 @@ test.describe('Audit Regression E2E Suite — Real Electron P0/P1/P2 Verificatio
     );
 
     const app = await electron.launch({
-      args: [MAIN_ENTRY, cliFile, 'looma://cmd/file.new'],
+      args: buildElectronArgs(cliFile, 'looma://cmd/file.new'),
       env: buildCleanElectronEnv(userDataDir),
     });
 
@@ -145,7 +154,7 @@ test.describe('Audit Regression E2E Suite — Real Electron P0/P1/P2 Verificatio
       tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'looma-audit-'));
       const userDataDir = path.join(tmpRoot, 'user-data');
       app = await electron.launch({
-        args: [MAIN_ENTRY],
+        args: buildElectronArgs(),
         env: buildCleanElectronEnv(userDataDir),
       });
       page = await app.firstWindow();

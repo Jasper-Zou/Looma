@@ -72,7 +72,7 @@
 
 ## 下载安装与绿色便携版
 
-前往 [GitHub Releases](../../releases) 下载对应平台产物：
+前往本仓库的 **Releases** 页面下载对应平台产物（每次推送 `v*` 标签由 GitHub Actions 自动构建发布）：
 
 - **Windows**：
   - 安装版：`Looma-Setup-<version>-win-x64.exe`（NSIS 向导安装，支持自定义安装路径与 `.md` / `.draw.svg` 关联）
