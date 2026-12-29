@@ -113,7 +113,7 @@
 | **M0** | 工程底座、Monorepo、TS/Lint/Vitest 门禁、SVG Logo 与三端图标                                        | ✅ 已验收           | `pnpm typecheck` + `pnpm lint` + `pnpm test` + 图标校验 |
 | **M1** | L0 微内核 `@looma/kernel` + L1 `@looma/plugin-sdk`（含 F1–F11 全契约）                              | ✅ 已验收           | 严格类型检查 + Lint + 35 项核心单元测试全绿             |
 | **M2** | 11 个基础工作台内置插件 + Electron 桌面宿主机 + 6 色系×3 模式                                       | ✅ 已验收           | `pnpm verify` + `pnpm build` + 真机 Electron 窗口实测   |
-| **M3** | 3 大灵活度实证插件 + 市场就绪外部插件热加载 + 可插拔右键菜单 + 全面体检清零 + E2E                   | ✅ 已完成（待验收） | 50 项单元测试 + 11 项 Playwright 真机 E2E 全绿          |
+| **M3** | 3 大灵活度实证插件 + 市场就绪外部插件热加载 + 可插拔右键菜单 + 两轮体检清零 + E2E                   | ✅ 已完成（待验收） | 51 项单元测试 + 12 项 Playwright 真机 E2E 全绿          |
 | **M4** | 建仓推 GitHub、三端打包（Win 安装/便携、Mac DMG、Linux AppImage/deb）、CI/Release、`PLUGIN_AI_SPEC` | ⏳ 待启动           | 打包产物验证 + CI 工作流校验                            |
 
 ---

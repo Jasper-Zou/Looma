@@ -27,8 +27,13 @@ export function buildSearchRegex(
   globalFlag = true,
 ): RegExp {
   const body = opts.regex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  // Unicode-aware word boundaries so CJK & non-ASCII whole-word matching works cleanly (Fixes P2-2)
-  const pattern = opts.wholeWord ? `(?<![\\p{L}\\p{N}_])(?:${body})(?![\\p{L}\\p{N}_])` : body;
+  // Apply ASCII word boundaries when query edge is ASCII word char; keep CJK continuous sentences matchable (Fixes L4-3)
+  let pattern = body;
+  if (opts.wholeWord) {
+    const left = /^[A-Za-z0-9_]/.test(query) ? '(?<![A-Za-z0-9_])' : '';
+    const right = /[A-Za-z0-9_]$/.test(query) ? '(?![A-Za-z0-9_])' : '';
+    pattern = `${left}(?:${body})${right}`;
+  }
   const flags = `${globalFlag ? 'g' : ''}${opts.caseSensitive ? '' : 'i'}u`;
   return new RegExp(pattern, flags);
 }

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, keymap, lineNumbers } from '@codemirror/view';
@@ -96,6 +96,13 @@ export function buildInlineCodeWrap(selected: string): {
   return { insert, selStart: start, selEnd: start + inner.length };
 }
 
+const wrapComp = new Compartment();
+const lineNumComp = new Compartment();
+const liveComp = new Compartment();
+const blockComp = new Compartment();
+const gutterComp = new Compartment();
+const listenersComp = new Compartment();
+
 function CodeMirrorWorkspaceView({
   ctx,
   docId,
@@ -143,13 +150,7 @@ function CodeMirrorWorkspaceView({
   const showLineNumbers = Boolean(ctx.config.get('showLineNumbers', false));
   const viewMode: DocumentViewMode = doc?.viewMode ?? 'live';
 
-  const wrapComp = useMemo(() => new Compartment(), []);
-  const lineNumComp = useMemo(() => new Compartment(), []);
-  const liveComp = useMemo(() => new Compartment(), []);
-  const blockComp = useMemo(() => new Compartment(), []);
-  const gutterComp = useMemo(() => new Compartment(), []);
-
-  // Create & tear down CodeMirror 6 instance while preserving EditorState + undo history in `stateCache` (Fixes P0-2)
+  // Create & tear down CodeMirror 6 instance while preserving EditorState + undo history in `stateCache` (Fixes P0-2 & R1)
   useEffect(() => {
     const host = cmHostRef.current;
     const currentDoc = ctx.documents.getDocument(docId);
@@ -181,24 +182,9 @@ function CodeMirrorWorkspaceView({
         },
       );
 
-    const runtimeExtensions = [
-      history(),
-      bracketMatching(),
-      markdown({ base: markdownLanguage, codeLanguages: languages }),
-      syntaxHighlighting(loomaHighlightStyle, { fallback: true }),
-      searchHighlightField,
-      blockComp.of(makeBlockField()),
-      gutterComp.of(createPluginGutterExtension(ctx, docId)),
-      wrapComp.of(lineWrap ? EditorView.lineWrapping : []),
-      lineNumComp.of(showLineNumbers ? lineNumbers() : []),
-      liveComp.of(makeLiveExt()),
-      // MarkPad Invariant #9: block Insert key overwrite toggle
-      keymap.of([
-        { key: 'Insert', run: () => true },
-        indentWithTab,
-        ...defaultKeymap,
-        ...historyKeymap,
-      ]),
+    // Re-bindable listeners wrapped in a module-level Compartment so restored cached EditorStates
+    // ALWAYS talk to the active React component instance (fixes R1 stale closure regression!).
+    const makeListenersExt = () => [
       EditorView.domEventHandlers({
         focus: () => {
           ctx.contextKeys.set('editorFocus', true);
@@ -309,6 +295,27 @@ function CodeMirrorWorkspaceView({
       }),
     ];
 
+    const runtimeExtensions = [
+      history(),
+      bracketMatching(),
+      markdown({ base: markdownLanguage, codeLanguages: languages }),
+      syntaxHighlighting(loomaHighlightStyle, { fallback: true }),
+      searchHighlightField,
+      blockComp.of(makeBlockField()),
+      gutterComp.of(createPluginGutterExtension(ctx, docId)),
+      wrapComp.of(lineWrap ? EditorView.lineWrapping : []),
+      lineNumComp.of(showLineNumbers ? lineNumbers() : []),
+      liveComp.of(makeLiveExt()),
+      listenersComp.of(makeListenersExt()),
+      // MarkPad Invariant #9: block Insert key overwrite toggle
+      keymap.of([
+        { key: 'Insert', run: () => true },
+        indentWithTab,
+        ...defaultKeymap,
+        ...historyKeymap,
+      ]),
+    ];
+
     // Restore cached EditorState (including full Ctrl+Z undo/redo stack!) or create fresh state
     const cached = stateCache.get(docId);
     let initialState: EditorState;
@@ -328,9 +335,10 @@ function CodeMirrorWorkspaceView({
     const view = new EditorView({ state: initialState, parent: host });
     viewRef.current = view;
 
-    // If restored from cache, refresh active closures & reconcile any external changes made while unmounted
+    // If restored from cache, rebind ALL active closures & compartments via shared module-level Compartments!
     if (cached) {
       const effects = [
+        listenersComp.reconfigure(makeListenersExt()),
         blockComp.reconfigure(makeBlockField()),
         gutterComp.reconfigure(createPluginGutterExtension(ctx, docId)),
         wrapComp.reconfigure(lineWrap ? EditorView.lineWrapping : []),
@@ -543,10 +551,22 @@ function CodeMirrorWorkspaceView({
         const sel = view.state.selection.main;
         const startLine = view.state.doc.lineAt(sel.from).number;
         const endLine = view.state.doc.lineAt(sel.to).number;
-        const changes: Array<{ from: number; to: number; insert: string }> = [];
+        const lines: Array<{ from: number; text: string }> = [];
         for (let ln = startLine; ln <= endLine; ln++) {
           const l = view.state.doc.line(ln);
-          changes.push({ from: l.from, to: l.from, insert: prefix });
+          lines.push({ from: l.from, text: l.text });
+        }
+        const nonEmpty = lines.filter((l) => l.text.trim().length > 0);
+        const allPrefixed = nonEmpty.length > 0 && nonEmpty.every((l) => l.text.startsWith(prefix));
+        const changes: Array<{ from: number; to: number; insert: string }> = [];
+        for (const l of lines) {
+          if (allPrefixed) {
+            if (l.text.startsWith(prefix)) {
+              changes.push({ from: l.from, to: l.from + prefix.length, insert: '' });
+            }
+          } else {
+            changes.push({ from: l.from, to: l.from, insert: prefix });
+          }
         }
         view.dispatch({ changes });
         view.focus();

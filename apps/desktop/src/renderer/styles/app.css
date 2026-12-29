@@ -223,6 +223,11 @@ input[type='range'].looma-slider::-webkit-slider-thumb:hover {
   font-family: var(--looma-font-mono);
   font-size: 0.9em;
 }
+.cm-lp-frontmatter {
+  font-family: var(--looma-font-mono);
+  font-size: 0.88em;
+  color: var(--looma-fg-muted);
+}
 .cm-lp-quote {
   border-left: 3px solid var(--looma-accent);
   padding-left: 14px;

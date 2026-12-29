@@ -1,12 +1,14 @@
 import React, { useEffect, useMemo, useRef } from 'react';
-import { marked } from 'marked';
+import { marked, type Token } from 'marked';
 import DOMPurify from 'dompurify';
 import {
   DesktopBridgeToken,
   extractFootnotes,
   extractFrontmatter,
   extractHeadings,
+  parseFenceTransition,
   type DocumentViewMode,
+  type FootnoteDefinition,
   type PluginContext,
 } from '@looma/plugin-sdk';
 import { useLoomaRevision } from '@looma/ui-kit';
@@ -35,30 +37,179 @@ export function slugifyHeading(text: string): string {
   return clean || 'section';
 }
 
-/**
- * Lightweight, zero-dependency syntax tokenizer for preview fenced code blocks.
- * Driven purely by `--looma-*` / semantic classes so it adapts to Light/Dark/Eye-Care.
- */
-function highlightCodeHtml(rawCode: string, lang: string): string {
-  const escaped = escapeHtml(rawCode);
-  if (!lang || lang === 'text' || lang === 'txt' || lang === 'plain') {
-    return escaped;
-  }
-  const tokenRe =
-    /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b(?:const|let|var|function|return|if|else|for|while|class|struct|enum|interface|type|import|export|from|async|await|try|catch|throw|new|public|private|protected|virtual|override|template|typename|namespace|using|auto|void|int|float|double|bool|char|string|true|false|null|nullptr|undefined|def|elif|pass|with|as|in|not|and|or|yield|lambda)\b|\b\d+(?:\.\d+)?\b)/g;
+const HASH_COMMENT_LANGS = new Set([
+  'py',
+  'python',
+  'sh',
+  'bash',
+  'zsh',
+  'shell',
+  'yaml',
+  'yml',
+  'toml',
+  'rb',
+  'ruby',
+  'pl',
+  'perl',
+  'r',
+  'makefile',
+  'cmake',
+  'dockerfile',
+  'conf',
+  'ini',
+  'powershell',
+  'ps1',
+]);
 
-  return escaped.replace(tokenRe, (tok) => {
+/**
+ * Lightweight, entity-safe syntax tokenizer for preview fenced code blocks (Fixes R2).
+ * Tokenizes RAW unescaped code first, then HTML-escapes every slice individually so
+ * single/double quotes and `<>&` are NEVER corrupted or mistaken for `#` comments.
+ */
+export function highlightCodeHtml(rawCode: string, lang: string): string {
+  const normLang = lang.trim().toLowerCase();
+  if (!normLang || normLang === 'text' || normLang === 'txt' || normLang === 'plain') {
+    return escapeHtml(rawCode);
+  }
+
+  const hashComment = HASH_COMMENT_LANGS.has(normLang) ? '|#[^\\n]*' : '';
+  const tokenRe = new RegExp(
+    `(\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/${hashComment}|"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|\`(?:\\\\.|[^\`\\\\])*\`|\\b(?:const|let|var|function|return|if|else|for|while|class|struct|enum|interface|type|import|export|from|async|await|try|catch|throw|new|public|private|protected|virtual|override|template|typename|namespace|using|auto|void|int|float|double|bool|char|string|true|false|null|nullptr|undefined|def|elif|pass|with|as|in|not|and|or|yield|lambda)\\b|\\b\\d+(?:\\.\\d+)?\\b)`,
+    'g',
+  );
+
+  let out = '';
+  let lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = tokenRe.exec(rawCode)) !== null) {
+    if (m.index > lastIndex) {
+      out += escapeHtml(rawCode.slice(lastIndex, m.index));
+    }
+    const tok = m[0];
+    const escapedTok = escapeHtml(tok);
+    let cls = 'looma-tok-keyword';
     if (tok.startsWith('//') || tok.startsWith('/*') || tok.startsWith('#')) {
-      return `<span class="looma-tok-comment">${tok}</span>`;
+      cls = 'looma-tok-comment';
+    } else if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith('`')) {
+      cls = 'looma-tok-string';
+    } else if (/^\d/.test(tok)) {
+      cls = 'looma-tok-number';
     }
-    if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith('`')) {
-      return `<span class="looma-tok-string">${tok}</span>`;
+    out += `<span class="${cls}">${escapedTok}</span>`;
+    lastIndex = m.index + tok.length;
+  }
+  if (lastIndex < rawCode.length) {
+    out += escapeHtml(rawCode.slice(lastIndex));
+  }
+  return out;
+}
+
+/**
+ * Replace inline GFM footnote references `[^id]` strictly outside fenced code blocks,
+ * indented code blocks, multi-backtick inline code spans, and backslash escapes (Fixes R3).
+ */
+export function replaceFootnotesOutsideCode(
+  markdown: string,
+  fnDefs: ReadonlyMap<string, FootnoteDefinition>,
+): { readonly text: string; readonly usedOrder: ReadonlyArray<string> } {
+  if (fnDefs.size === 0) return { text: markdown, usedOrder: [] };
+
+  const lines = markdown.split('\n');
+  const outLines: string[] = [];
+  const usedOrder: string[] = [];
+  const citeCounts = new Map<string, number>();
+
+  let fence: { char: string; len: number } | null = null;
+  let prevBlank = true;
+
+  const replaceInLine = (line: string): string => {
+    let out = '';
+    let i = 0;
+    while (i < line.length) {
+      // Skip backslash escapes
+      if (line[i] === '\\' && i + 1 < line.length) {
+        out += line.slice(i, i + 2);
+        i += 2;
+        continue;
+      }
+      // Skip CommonMark §6.1 backtick code spans of arbitrary backtick count
+      if (line[i] === '`') {
+        let tickLen = 0;
+        while (i + tickLen < line.length && line[i + tickLen] === '`') tickLen++;
+        const openEnd = i + tickLen;
+        let j = openEnd;
+        let foundClose = -1;
+        while (j < line.length) {
+          if (line[j] === '`') {
+            let closeLen = 0;
+            while (j + closeLen < line.length && line[j + closeLen] === '`') closeLen++;
+            if (closeLen === tickLen) {
+              foundClose = j + closeLen;
+              break;
+            }
+            j += closeLen;
+            continue;
+          }
+          j++;
+        }
+        if (foundClose !== -1) {
+          out += line.slice(i, foundClose);
+          i = foundClose;
+          continue;
+        }
+        out += line.slice(i, openEnd);
+        i = openEnd;
+        continue;
+      }
+
+      if (line[i] === '[' && line[i + 1] === '^') {
+        const rest = line.slice(i);
+        const fnMatch = /^\[\^([^\]\s]+)\]/.exec(rest);
+        if (fnMatch) {
+          const id = fnMatch[1] ?? '';
+          if (fnDefs.has(id)) {
+            if (!usedOrder.includes(id)) usedOrder.push(id);
+            const num = usedOrder.indexOf(id) + 1;
+            const citeIdx = (citeCounts.get(id) ?? 0) + 1;
+            citeCounts.set(id, citeIdx);
+            const safeId = escapeHtml(id);
+            const refId = citeIdx === 1 ? `fnref-${safeId}` : `fnref-${safeId}-${citeIdx}`;
+            out += `<sup class="looma-fn-sup" id="${refId}"><a href="#fn-${safeId}" class="looma-fn-ref">[${num}]</a></sup>`;
+            i += fnMatch[0].length;
+            continue;
+          }
+        }
+      }
+
+      out += line[i]!;
+      i++;
     }
-    if (/^\d/.test(tok)) {
-      return `<span class="looma-tok-number">${tok}</span>`;
+    return out;
+  };
+
+  for (const line of lines) {
+    const transition = parseFenceTransition(line, fence);
+    if (transition !== 'unchanged') {
+      fence = transition;
+      outLines.push(line);
+      prevBlank = false;
+      continue;
     }
-    return `<span class="looma-tok-keyword">${tok}</span>`;
-  });
+    if (fence) {
+      outLines.push(line);
+      continue;
+    }
+    // Preserve indented code blocks (4+ spaces or tab after a blank line)
+    if (prevBlank && /^(?: {4}|\t)/.test(line)) {
+      outLines.push(line);
+      continue;
+    }
+    const isBlank = line.trim().length === 0;
+    outLines.push(isBlank ? line : replaceInLine(line));
+    prevBlank = isBlank;
+  }
+
+  return { text: outLines.join('\n'), usedOrder };
 }
 
 function resolveLocalAssetPath(rawSrc: string, docPath: string | null): string | null {
@@ -113,7 +264,7 @@ export function MarkdownPreviewPane({
   const articleRef = useRef<HTMLElement | null>(null);
   useLoomaRevision((cb) => ctx.markdownPipeline.onDidChange(cb));
 
-  // Build pure HTML through ALL 4 MarkdownPipeline stages + Frontmatter + Footnotes + Heading IDs
+  // Build pure HTML through ALL 4 MarkdownPipeline stages + Frontmatter + Footnotes + Top-level Heading Line IDs
   const safeHtml = useMemo(() => {
     const pipelineCtx = { docId, docPath };
     const pre = ctx.markdownPipeline.runStage('pre-parse', content, pipelineCtx);
@@ -127,23 +278,36 @@ export function MarkdownPreviewPane({
     const { text: bodyNoFnDefs, defs: fnDefs } = extractFootnotes(bodyAfterFm, fmLineOffset);
     const afterAst = ctx.markdownPipeline.runStage('ast-transform', bodyNoFnDefs, pipelineCtx);
 
-    // Pre-compute heading line numbers so Reading Mode outline click scrolls cleanly (Fixes P2-3)
-    const extractedHeadings = extractHeadings(pre);
-    let headingCursor = 0;
-    const slugCounts = new Map<string, number>();
+    // 3. Safe footnote reference replacement strictly outside fenced & inline code (Fixes R3)
+    const { text: bodyWithFnRefs, usedOrder: usedFnOrder } = replaceFootnotesOutsideCode(
+      afterAst,
+      fnDefs,
+    );
 
+    // 4. Stamp `loomaLine` ONLY on top-level heading tokens from `marked.lexer` (Fixes L2 quoted heading drift!)
+    const extractedHeadings = extractHeadings(pre);
+    const tokens = marked.lexer(bodyWithFnRefs);
+    let topHeadingIdx = 0;
+    for (const tok of tokens) {
+      if (tok.type === 'heading' && topHeadingIdx < extractedHeadings.length) {
+        (tok as Token & { loomaLine?: number }).loomaLine = extractedHeadings[topHeadingIdx]?.line;
+        topHeadingIdx++;
+      }
+    }
+
+    const slugCounts = new Map<string, number>();
     const renderer = new marked.Renderer();
-    renderer.heading = function ({ tokens, depth }) {
-      const inner = this.parser.parseInline(tokens);
+
+    renderer.heading = function (headingToken) {
+      const inner = this.parser.parseInline(headingToken.tokens);
       const plain = inner.replace(/<[^>]+>/g, '');
       const baseSlug = slugifyHeading(plain);
       const count = slugCounts.get(baseSlug) ?? 0;
       slugCounts.set(baseSlug, count + 1);
       const slug = count === 0 ? baseSlug : `${baseSlug}-${count}`;
-      const matchedLine = extractedHeadings[headingCursor]?.line;
-      headingCursor++;
-      const lineAttr = matchedLine ? ` data-looma-line="${matchedLine}"` : '';
-      return `<h${depth} id="${escapeHtml(slug)}"${lineAttr}>${inner}</h${depth}>\n`;
+      const loomaLine = (headingToken as Token & { loomaLine?: number }).loomaLine;
+      const lineAttr = typeof loomaLine === 'number' ? ` data-looma-line="${loomaLine}"` : '';
+      return `<h${headingToken.depth} id="${escapeHtml(slug)}"${lineAttr}>${inner}</h${headingToken.depth}>\n`;
     };
 
     renderer.code = function ({ text, lang }) {
@@ -153,20 +317,18 @@ export function MarkdownPreviewPane({
       return `<pre><code${langClass}>${highlighted}</code></pre>\n`;
     };
 
-    // Replace inline footnote refs [^id] outside code spans before/after marked
-    let bodyWithFnRefs = afterAst;
-    const usedFnOrder: string[] = [];
-    if (fnDefs.size > 0) {
-      bodyWithFnRefs = afterAst.replace(/\[\^([^\]\s]+)\]/g, (full, id: string) => {
-        if (!fnDefs.has(id)) return full;
-        if (!usedFnOrder.includes(id)) usedFnOrder.push(id);
-        const num = usedFnOrder.indexOf(id) + 1;
-        const safeId = escapeHtml(id);
-        return `<sup class="looma-fn-sup" id="fnref-${safeId}"><a href="#fn-${safeId}" class="looma-fn-ref">[${num}]</a></sup>`;
-      });
-    }
+    // Preserve local paths (including Windows `C:/...`) via `data-looma-src` so DOMPurify never strips them (Fixes L1)
+    renderer.image = function ({ href, title, text }) {
+      const rawHref = href ?? '';
+      const altAttr = ` alt="${escapeHtml(text ?? '')}"`;
+      const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
+      if (/^(https?:|data:|blob:)/i.test(rawHref)) {
+        return `<img src="${escapeHtml(rawHref)}"${altAttr}${titleAttr} />`;
+      }
+      return `<img data-looma-src="${escapeHtml(rawHref)}"${altAttr}${titleAttr} />`;
+    };
 
-    const rawBodyHtml = marked.parse(bodyWithFnRefs, { async: false, renderer }) as string;
+    const rawBodyHtml = marked.parser(tokens, { renderer });
 
     // Frontmatter metadata card HTML
     let fmHtml = '';
@@ -208,6 +370,7 @@ export function MarkdownPreviewPane({
         'id',
         'align',
         'data-looma-line',
+        'data-looma-src',
         'data-looma-frontmatter',
         'data-looma-footnotes',
       ],
@@ -257,11 +420,11 @@ export function MarkdownPreviewPane({
 
     const desktop = ctx.services.tryGet(DesktopBridgeToken);
 
-    // 1. Resolve local relative, %20-encoded, absolute & file:/// images via main-process data URL (Fixes M10)
+    // 1. Resolve local relative, %20-encoded, Windows C:/... absolute & file:/// images via data URL (Fixes M10 & L1)
     if (desktop) {
-      const imgs = el.querySelectorAll<HTMLImageElement>('img[src]');
+      const imgs = el.querySelectorAll<HTMLImageElement>('img[data-looma-src], img[src]');
       imgs.forEach((img) => {
-        const src = img.getAttribute('src') ?? '';
+        const src = img.getAttribute('data-looma-src') || img.getAttribute('src') || '';
         const resolved = resolveLocalAssetPath(src, docPath);
         if (!resolved) return;
         void desktop.readImageAsDataUrl(resolved).then((dataUrl) => {
@@ -283,7 +446,12 @@ export function MarkdownPreviewPane({
         const esc = findQuery.regex
           ? findQuery.query
           : findQuery.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const pat = findQuery.wholeWord ? `(?<![\\p{L}\\p{N}_])${esc}(?![\\p{L}\\p{N}_])` : esc;
+        let pat = esc;
+        if (findQuery.wholeWord) {
+          const left = /^[A-Za-z0-9_]/.test(findQuery.query) ? '(?<![A-Za-z0-9_])' : '';
+          const right = /[A-Za-z0-9_]$/.test(findQuery.query) ? '(?![A-Za-z0-9_])' : '';
+          pat = `${left}(?:${esc})${right}`;
+        }
         const re = new RegExp(pat, findQuery.caseSensitive ? 'gu' : 'giu');
         const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
         const nodes: Text[] = [];
@@ -363,7 +531,7 @@ export function MarkdownPreviewPane({
     });
   }, [safeHtml, docPath, findQuery, findActiveIdx, ctx]);
 
-  // Intercept all link clicks inside preview (External URLs, In-Page #Anchors, Relative Local Files — Fixes P0-6)
+  // Intercept all link clicks inside preview (External URLs, mailto:, In-Page #Anchors, Relative Local Files)
   const handlePreviewClick = (e: React.MouseEvent<HTMLDivElement>): void => {
     const target = e.target as HTMLElement | null;
     const anchor = target?.closest('a[href]') as HTMLAnchorElement | null;

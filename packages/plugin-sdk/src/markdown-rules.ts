@@ -300,12 +300,13 @@ export function extractHeadings(doc: string): ReadonlyArray<IndexHeading> {
       continue;
     }
 
-    // CommonMark Setext headings (non-empty paragraph line followed by === or ---)
+    // CommonMark Setext headings (non-empty paragraph line followed by === or ---; exclude thematic breaks like `---`)
     const nextLine = lines[i + 1];
     if (
       nextLine !== undefined &&
       line.trim().length > 0 &&
-      !/^ {0,3}(?:>|[-*+] |\d+\. |`{3,}|~{3,})/.test(line)
+      !/^ {0,3}(?:>|[-*+] |\d+\. |`{3,}|~{3,})/.test(line) &&
+      !/^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(line)
     ) {
       const setext = /^ {0,3}(=+|-+)[ \t]*$/.exec(nextLine);
       if (setext) {

@@ -259,10 +259,20 @@ export class PluginManager implements IPluginManager {
     }
 
     try {
-      const nextPlugin = await entry.loader(entry.manifest, entry.sourceDir);
+      const loaded = await entry.loader(entry.manifest, entry.sourceDir);
+      const nextPlugin = 'plugin' in loaded ? loaded.plugin : loaded;
+      const nextManifest = 'plugin' in loaded && loaded.manifest ? loaded.manifest : entry.manifest;
       entry.plugin = nextPlugin;
+      entry.manifest = nextManifest;
       entry.error = undefined;
-      entry.status = 'registered';
+      const requiredApi = nextManifest.engines?.looma ?? nextManifest.apiVersion;
+      const compatible = isApiVersionCompatible(requiredApi, this.deps.sdkVersion);
+      entry.status = compatible ? 'registered' : 'incompatible';
+      if (!compatible) {
+        entry.error = `Incompatible apiVersion "${requiredApi}" (SDK is ${this.deps.sdkVersion ?? LOOMA_SDK_API_VERSION})`;
+        this.notify();
+        return false;
+      }
       this.notify();
       return await this.activate(pluginId);
     } catch (err) {

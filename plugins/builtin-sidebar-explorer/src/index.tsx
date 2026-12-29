@@ -121,9 +121,11 @@ class WorkspaceServiceImpl implements IWorkspaceService {
     };
     walk(nodes);
     for (const file of files.slice(0, 200)) {
-      if (this.ctx.workspaceIndex.getEntry(file.path)) continue;
       try {
         const loaded = await vfs.readFile(file.path);
+        const existing = this.ctx.workspaceIndex.getEntry(file.path);
+        // Re-index whenever file is new or modified on disk (mtime changed) (Fixes L4-4)
+        if (existing && existing.mtime === loaded.mtime) continue;
         this.ctx.workspaceIndex.indexDocument(file.path, file.name, loaded.content, loaded.mtime);
       } catch {
         // Ignore unreadable or binary files
@@ -1111,6 +1113,21 @@ export const plugin: IPlugin = {
       }),
     );
 
+    // Keep workspace index fresh whenever an open workspace document is saved cleanly
+    ctx.subscriptions.add(
+      ctx.documents.onDidChange(() => {
+        const root = workspace.getRootDir();
+        if (!root) return;
+        for (const doc of ctx.documents.listDocuments()) {
+          if (!doc.filePath || doc.dirty) continue;
+          const existing = ctx.workspaceIndex.getEntry(doc.filePath);
+          if (existing && existing.mtime !== doc.mtime) {
+            ctx.workspaceIndex.indexDocument(doc.filePath, doc.name, doc.content, doc.mtime);
+          }
+        }
+      }),
+    );
+
     ctx.subscriptions.add(
       ctx.commands.register(
         {
@@ -1385,7 +1402,10 @@ export const plugin: IPlugin = {
         action: async (t) => {
           const keepId = String(t.docId ?? '');
           for (const d of ctx.documents.listDocuments()) {
-            if (d.id !== keepId) await ctx.commands.execute('file.close', d.id);
+            if (d.id !== keepId) {
+              const closed = await ctx.commands.execute<boolean>('file.close', d.id);
+              if (closed === false) break;
+            }
           }
         },
       }),
@@ -1402,7 +1422,8 @@ export const plugin: IPlugin = {
         isVisible: (t) => Number(t.totalOpen ?? 0) > 1,
         action: async () => {
           for (const d of ctx.documents.listDocuments()) {
-            await ctx.commands.execute('file.close', d.id);
+            const closed = await ctx.commands.execute<boolean>('file.close', d.id);
+            if (closed === false) break;
           }
         },
       }),

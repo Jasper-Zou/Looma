@@ -3,6 +3,10 @@ import { createKernel } from '@looma/kernel';
 import { extractFootnotes, extractHeadings, parseFenceTransition } from '@looma/plugin-sdk';
 import { buildInlineCodeWrap } from '../../plugins/builtin-editor-cm6/src/index.tsx';
 import {
+  highlightCodeHtml,
+  replaceFootnotesOutsideCode,
+} from '../../plugins/builtin-editor-cm6/src/preview-pane.tsx';
+import {
   computeMatches,
   computeReplacementText,
 } from '../../plugins/builtin-find-replace/src/index.tsx';
@@ -124,6 +128,9 @@ describe('Audit Regression Suite — Kernel, Markdown Rules, Living Widgets & Se
       [2, 'Setext Sub'],
     ]);
 
+    // L3-3: Consecutive horizontal rules `---\n---` MUST NOT parse as Setext H2
+    expect(extractHeadings('---\n---\n\n# Real')).toEqual([{ level: 1, text: 'Real', line: 4 }]);
+
     const fnDoc = ['```inline```', 'Body[^1]', '[^1]: Note text'].join('\n');
     const extracted = extractFootnotes(fnDoc);
     expect(extracted.defs.get('1')?.text).toBe('Note text');
@@ -176,13 +183,20 @@ describe('Audit Regression Suite — Kernel, Markdown Rules, Living Widgets & Se
     expect(parsed.elements[0]?.text).toBe('a ]]> b');
   });
 
-  it('Find/Replace supports Unicode CJK whole-word and regex capture groups; inline code upgrades backticks (M11, P2-2)', () => {
-    const cjk = computeMatches('这是一份 文档 和 文档系统 的测试', '文档', {
+  it('Find/Replace supports CJK continuous-sentence whole-word, ASCII strict whole-word, and regex capture groups (M11, P2-2, L4-3)', () => {
+    const cjkContinuous = computeMatches('这是测试文档内容', '文档', {
       caseSensitive: false,
       wholeWord: true,
       regex: false,
     });
-    expect(cjk.matches).toHaveLength(1);
+    expect(cjkContinuous.matches).toHaveLength(1);
+
+    const asciiStrict = computeMatches('foobar foo barfoo', 'foo', {
+      caseSensitive: false,
+      wholeWord: true,
+      regex: false,
+    });
+    expect(asciiStrict.matches).toHaveLength(1);
 
     const replaced = computeReplacementText('foo123', '([a-z]+)(\\d+)', '[$2:$1]', {
       caseSensitive: false,
@@ -193,5 +207,63 @@ describe('Audit Regression Suite — Kernel, Markdown Rules, Living Widgets & Se
 
     const wrapped = buildInlineCodeWrap('a ` b');
     expect(wrapped.insert).toBe('``a ` b``');
+  });
+
+  it('R2, R3 & L4-4: Code highlighting preserves quotes/C++ directives, footnotes skip code, and hot-reload refreshes manifest', async () => {
+    // R2: Single quotes must NOT break into `&#39;` comments, double quotes highlight cleanly
+    const jsHtml = highlightCodeHtml(
+      `const msg = 'hello world';\nconst other = "const return 123";`,
+      'js',
+    );
+    expect(jsHtml).not.toContain('looma-tok-comment');
+    expect(jsHtml).toContain(`<span class="looma-tok-string">&#39;hello world&#39;</span>`);
+    expect(jsHtml).toContain(`<span class="looma-tok-string">&quot;const return 123&quot;</span>`);
+
+    // R2: C++ preprocessor `#include` must NOT be colored as a `#` comment
+    const cppHtml = highlightCodeHtml(`#include <iostream>\n// real comment`, 'cpp');
+    expect(cppHtml).not.toContain('<span class="looma-tok-comment">#include');
+    expect(cppHtml).toContain('<span class="looma-tok-comment">// real comment</span>');
+
+    // R3: Footnotes skip inline code & fenced code, and produce unique IDs for duplicate citations
+    const defs = new Map([['1', { id: '1', line: 10, text: 'Real note' }]]);
+    const fnRes = replaceFootnotesOutsideCode(
+      ['Inline `[^1]` stays raw.', '```md', 'Code[^1]', '```', 'First[^1] and second[^1].'].join(
+        '\n',
+      ),
+      defs,
+    );
+    expect(fnRes.text).toContain('Inline `[^1]` stays raw.');
+    expect(fnRes.text).toContain('Code[^1]');
+    expect(fnRes.text).toContain('id="fnref-1"');
+    expect(fnRes.text).toContain('id="fnref-1-2"');
+
+    // L4-4: External hot-reload updates manifest metadata in PluginManager
+    const kernel = createKernel();
+    let ver = '1.0.0';
+    const baseManifest = {
+      id: 'ext.manifest-refresh',
+      name: 'Old Name',
+      version: '1.0.0',
+      apiVersion: '^1.0.0',
+      kind: 'external' as const,
+      main: 'index.js',
+    };
+    kernel.plugins.registerPlugin(
+      baseManifest,
+      { activate() {} },
+      {
+        sourceDir: '/fake',
+        loader: async () => ({
+          plugin: { activate() {} },
+          manifest: { ...baseManifest, name: 'New Name', version: ver },
+        }),
+      },
+    );
+    await kernel.plugins.activate(baseManifest.id);
+    ver = '1.2.0';
+    const ok = await kernel.plugins.reloadExternalPlugin(baseManifest.id);
+    expect(ok).toBe(true);
+    expect(kernel.plugins.getPluginInfo(baseManifest.id)?.manifest.version).toBe('1.2.0');
+    expect(kernel.plugins.getPluginInfo(baseManifest.id)?.manifest.name).toBe('New Name');
   });
 });

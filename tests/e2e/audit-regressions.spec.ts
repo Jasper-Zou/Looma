@@ -513,5 +513,270 @@ test.describe('Audit Regression E2E Suite — Real Electron P0/P1/P2 Verificatio
       expect(docsAfter).toBe(docsBefore);
       await page.keyboard.press('Escape');
     });
+
+    test('R1, R2, R3, L1-L4: Tab-switch EditorStateCache rebinding, code quotes, footnotes, abs image, quoted headings & actions fence guard', async () => {
+      // Create a tiny valid 1x1 PNG at a real absolute path on disk (Tests L1 Windows C:/... absolute image)
+      const absPng = path.join(tmpRoot, 'abs-pic.png');
+      const png1x1 = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=',
+        'base64',
+      );
+      fs.writeFileSync(absPng, png1x1);
+      const absPngForward = absPng.replace(/\\/g, '/');
+
+      // --- R1 [P0]: Open Doc A -> Switch to Doc B -> Switch BACK to Doc A ---
+      const docAContent = [
+        '---',
+        'title: Frontmatter Check',
+        '---',
+        '',
+        'Badge: [![Badge](pic.png)](https://example.com)',
+        '',
+        '- [ ] real task',
+        '',
+        '```markdown',
+        '- [ ] task inside code fence',
+        '```',
+        '',
+        ':::actions',
+        '- 完成任务 | replace:- [ ]=>- [x]',
+        ':::',
+        '',
+        'SelectMeLine',
+        '',
+      ].join('\n');
+
+      await page.evaluate((contentA) => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              documents: {
+                openDocument: (i: {
+                  filePath: null;
+                  name: string;
+                  content: string;
+                  activate: true;
+                }) => { id: string };
+                setActiveDocument: (id: string) => void;
+              };
+            };
+          }
+        ).__loomaKernel;
+        const a = k.documents.openDocument({
+          filePath: null,
+          name: 'doc-a.md',
+          content: contentA,
+          activate: true,
+        });
+        const b = k.documents.openDocument({
+          filePath: null,
+          name: 'doc-b.md',
+          content: '# Doc B',
+          activate: true,
+        });
+        // Switch back to Doc A -> restores from EditorStateCache!
+        k.documents.setActiveDocument(a.id);
+        void b;
+      }, docAContent);
+
+      await expect(page.locator('[data-looma-editor="cm6"]')).toBeVisible();
+
+      // L3-1 & L3-2: Frontmatter is NOT styled as H2; badge link keeps full `![Badge](pic.png)`
+      const l3Checks = await page.evaluate(() => {
+        const editor = document.querySelector('[data-looma-editor="cm6"]')!;
+        const fmHasH2 = Array.from(editor.querySelectorAll('.cm-lp-h2')).some((el) =>
+          el.textContent?.includes('Frontmatter Check'),
+        );
+        const linkTexts = Array.from(editor.querySelectorAll('.cm-lp-link')).map(
+          (el) => el.textContent,
+        );
+        return { fmHasH2, linkTexts };
+      });
+      expect(l3Checks.fmHasH2).toBe(false);
+      expect(l3Checks.linkTexts.some((t) => t === '![Badge](pic.png)')).toBe(true);
+
+      // L4-1: Clicking actions `replace:- [ ]=>- [x]` updates real task ONLY and preserves code fence!
+      await page
+        .locator('[data-looma-actions-block="true"] button', { hasText: '完成任务' })
+        .click();
+      const afterReplace = await page.evaluate(() => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              documents: { getActiveDocument: () => { content: string } | undefined };
+            };
+          }
+        ).__loomaKernel;
+        return k.documents.getActiveDocument()?.content ?? '';
+      });
+      expect(afterReplace).toContain('- [x] real task');
+      expect(afterReplace).toContain('- [ ] task inside code fence');
+
+      // R1-a: Line numbers toggle works AFTER tab switch
+      await page.evaluate(() => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              settings: { setValue: (pid: string, key: string, val: unknown) => void };
+            };
+          }
+        ).__loomaKernel;
+        k.settings.setValue('builtin.editor-cm6', 'showLineNumbers', true);
+      });
+      await expect(page.locator('.cm-lineNumbers')).toBeVisible();
+      await page.evaluate(() => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              settings: { setValue: (pid: string, key: string, val: unknown) => void };
+            };
+          }
+        ).__loomaKernel;
+        k.settings.setValue('builtin.editor-cm6', 'showLineNumbers', false);
+      });
+
+      // R1-b: Block widget "源码" button works AFTER tab switch
+      await page
+        .locator('[data-looma-block-widget="example.inline-actions.block"] button', {
+          hasText: '源码',
+        })
+        .click();
+      await expect(page.locator('[data-looma-actions-block="true"]')).toHaveCount(0);
+
+      // R1-c: Slash menu works AFTER tab switch
+      await page.locator('.cm-content').click();
+      await page.keyboard.press('Control+End');
+      await page.keyboard.type('\n/h1');
+      await expect(page.locator('[data-looma-slash-menu="true"]')).toBeVisible();
+      await page.keyboard.press('Escape');
+
+      // R1-d: Selection bubble works AFTER tab switch
+      await page.keyboard.press('Shift+Home');
+      await expect(page.locator('[data-looma-selection-bubble="true"]')).toBeVisible();
+
+      // L4-2: Double-toggling `fmt.ul` toggles `- ` on and back off cleanly
+      await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: { commands: { execute: (id: string) => Promise<unknown> } };
+          }
+        ).__loomaKernel;
+        await k.commands.execute('fmt.ul');
+        await k.commands.execute('fmt.ul');
+      });
+      const afterUlToggle = await page.evaluate(() => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              documents: { getActiveDocument: () => { content: string } | undefined };
+            };
+          }
+        ).__loomaKernel;
+        return k.documents.getActiveDocument()?.content ?? '';
+      });
+      expect(afterUlToggle).not.toContain('- - ');
+
+      // --- R2, R3, L1, L2 in Reading Preview ---
+      const previewDoc = [
+        '# Top H1',
+        '',
+        '> # Quoted Heading',
+        '',
+        '## Target H2',
+        '',
+        `![abs](${absPngForward})`,
+        '',
+        '```js',
+        "const msg = 'hello world';",
+        'const other = "const return 123";',
+        '```',
+        '',
+        'Inline `[^1]` and prose[^1] again[^1].',
+        '',
+        '```markdown',
+        'Code ref[^1]',
+        '```',
+        '',
+        '[^1]: Real footnote',
+      ].join('\n');
+
+      await page.evaluate(async (md) => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              documents: {
+                openDocument: (i: {
+                  filePath: null;
+                  name: string;
+                  content: string;
+                  activate: true;
+                }) => void;
+              };
+              commands: { execute: (id: string) => Promise<unknown> };
+            };
+          }
+        ).__loomaKernel;
+        k.documents.openDocument({
+          filePath: null,
+          name: 'reaudit-preview.md',
+          content: md,
+          activate: true,
+        });
+        await k.commands.execute('view.mode.reading');
+      }, previewDoc);
+
+      const absImg = page.locator('[data-looma-preview-pane="true"] img[alt="abs"]');
+      await expect(absImg).toBeVisible();
+      await page.waitForFunction(
+        () => {
+          const img = document.querySelector<HTMLImageElement>(
+            '[data-looma-preview-pane="true"] img[alt="abs"]',
+          );
+          return Boolean(img && img.complete && img.naturalWidth > 0);
+        },
+        undefined,
+        { timeout: 10_000 },
+      );
+
+      const previewAudit = await page.evaluate(() => {
+        const root = document.querySelector('[data-looma-preview-pane="true"]')!;
+        const jsCode = root.querySelector('code.language-js');
+        const mdCode = root.querySelector('code.language-markdown');
+        const topH1 = Array.from(root.querySelectorAll('h1')).find(
+          (e) => e.textContent?.trim() === 'Top H1',
+        );
+        const quotedH1 = root.querySelector('blockquote h1');
+        const targetH2 = Array.from(root.querySelectorAll('h2')).find(
+          (e) => e.textContent?.trim() === 'Target H2',
+        );
+        return {
+          jsText: jsCode?.textContent ?? '',
+          jsStrings: Array.from(jsCode?.querySelectorAll('.looma-tok-string') ?? []).map(
+            (s) => s.textContent,
+          ),
+          mdCodeText: mdCode?.textContent ?? '',
+          hasUniqueFnRef1: Boolean(root.querySelector('#fnref-1')),
+          hasUniqueFnRef2: Boolean(root.querySelector('#fnref-1-2')),
+          topH1Line: topH1?.getAttribute('data-looma-line'),
+          quotedH1Line: quotedH1?.getAttribute('data-looma-line'),
+          targetH2Line: targetH2?.getAttribute('data-looma-line'),
+        };
+      });
+
+      // R2: Quotes intact & double-quoted string highlighted cleanly
+      expect(previewAudit.jsText).toContain("const msg = 'hello world';");
+      expect(previewAudit.jsText).not.toContain('&#39;');
+      expect(previewAudit.jsStrings).toContain("'hello world'");
+      expect(previewAudit.jsStrings).toContain('"const return 123"');
+      // R3: Code fence NOT polluted by footnote HTML & unique citation IDs
+      expect(previewAudit.mdCodeText).not.toContain('<sup');
+      expect(previewAudit.mdCodeText).toContain('Code ref[^1]');
+      expect(previewAudit.hasUniqueFnRef1).toBe(true);
+      expect(previewAudit.hasUniqueFnRef2).toBe(true);
+      // L2: Quoted heading has NO data-looma-line; Target H2 gets exact line 5!
+      expect(previewAudit.topH1Line).toBe('1');
+      expect(previewAudit.quotedH1Line).toBeNull();
+      expect(previewAudit.targetH2Line).toBe('5');
+    });
   });
 });

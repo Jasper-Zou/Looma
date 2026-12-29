@@ -117,10 +117,13 @@ export interface IPlugin {
   deactivate?(): void | Promise<void>;
 }
 
+export type ExternalPluginLoadResult =
+  IPlugin | { readonly plugin: IPlugin; readonly manifest?: PluginManifest };
+
 export type ExternalPluginLoader = (
   manifest: PluginManifest,
   sourceDir: string,
-) => Promise<IPlugin>;
+) => Promise<ExternalPluginLoadResult>;
 
 export interface IPluginManager {
   registerPlugin(

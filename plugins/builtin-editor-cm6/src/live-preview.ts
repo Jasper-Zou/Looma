@@ -17,11 +17,12 @@ import {
 } from '@codemirror/view';
 import { HighlightStyle, syntaxTree } from '@codemirror/language';
 import { tags as t } from '@lezer/highlight';
-import type {
-  GutterAction,
-  PluginContext,
-  ResolvedBlockWidget,
-  ResolvedInlineWidget,
+import {
+  extractFrontmatter,
+  type GutterAction,
+  type PluginContext,
+  type ResolvedBlockWidget,
+  type ResolvedInlineWidget,
 } from '@looma/plugin-sdk';
 
 /**
@@ -375,10 +376,26 @@ export function buildLivePreviewPlugin(
         const activeLineNum = doc.lineAt(sel.head).number;
         const items: Array<{ from: number; to: number; deco: Decoration }> = [];
 
+        // Detect YAML Frontmatter region so Live Preview never styles it as Setext H2 (Fixes L3-1)
+        const docStr = doc.toString();
+        const fm = extractFrontmatter(docStr);
+        const fmEndLine = fm ? Math.min(fm.lineCount, doc.lines) : 0;
+        const fmEndPos = fmEndLine > 0 ? doc.line(fmEndLine).to : -1;
+        if (fmEndLine > 0) {
+          for (let ln = 1; ln <= fmEndLine; ln++) {
+            const l = doc.line(ln);
+            items.push({
+              from: l.from,
+              to: l.from,
+              deco: Decoration.line({ class: 'cm-lp-frontmatter' }),
+            });
+          }
+        }
+
         // Active block widget ranges (to avoid decorating lines owned by block widgets)
         const blockRanges: Array<{ from: number; to: number }> = [];
         const { widgets: blockWidgets } = ctx.docExtensions.resolveBlockWidgets(
-          doc.toString(),
+          docStr,
           getDocPath(),
         );
         for (const w of blockWidgets) {
@@ -424,6 +441,10 @@ export function buildLivePreviewPlugin(
             enter: (node) => {
               const { name, from, to } = node;
               if (insideBlockWidget(from)) return false;
+              if (fmEndPos >= 0 && from <= fmEndPos) {
+                if (to <= fmEndPos) return false;
+                return undefined;
+              }
 
               if (name === 'FencedCode' || name === 'CodeBlock' || name === 'HTMLBlock') {
                 forbiddenInlineRanges.push({ from, to });
@@ -545,18 +566,27 @@ export function buildLivePreviewPlugin(
               }
 
               if (name === 'Link') {
+                // Locate the outermost URL child so nested badge links `[![Badge](img)](url)` don't truncate at inner `](` (Fixes L3-2)
+                let lastUrlNode: { from: number; to: number } | null = null;
+                for (let ch = node.node.firstChild; ch; ch = ch.nextSibling) {
+                  if (ch.name === 'URL') {
+                    lastUrlNode = { from: ch.from, to: ch.to };
+                  }
+                }
                 const text = state.sliceDoc(from, to);
-                const hasUrl = Boolean(node.node.getChild('URL')) || /\]\([^)\n]*\)$/.test(text);
+                const hasUrl = Boolean(lastUrlNode) || /\]\([^)\n]*\)$/.test(text);
                 // Ignore bare shortcut brackets like `[status:TODO]` or `[btn:...|...]` that have no URL target
                 if (!hasUrl) return false;
                 forbiddenInlineRanges.push({ from, to });
                 const onCursor = isRangeOnCursorLine(from, to);
-                const closeBracket = text.indexOf('](');
-                if (closeBracket > 1) {
-                  addMark(from + 1, from + closeBracket, 'cm-lp-link');
+                const splitOffset = lastUrlNode
+                  ? text.lastIndexOf('](', lastUrlNode.from - from)
+                  : text.lastIndexOf('](');
+                if (splitOffset > 1) {
+                  addMark(from + 1, from + splitOffset, 'cm-lp-link');
                   if (!onCursor) {
                     addMark(from, from + 1, 'cm-lp-syntax-muted');
-                    addMark(from + closeBracket, to, 'cm-lp-syntax-muted');
+                    addMark(from + splitOffset, to, 'cm-lp-syntax-muted');
                   }
                 } else {
                   addMark(from, to, 'cm-lp-link');

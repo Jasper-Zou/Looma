@@ -387,7 +387,7 @@ function registerIpcHandlers(): void {
     }
   });
   ipcMain.handle('shell:open-external', async (_e, url: string) => {
-    if (/^https?:/i.test(url)) await shell.openExternal(url);
+    if (/^(https?|mailto):/i.test(url)) await shell.openExternal(url);
   });
   ipcMain.handle('clipboard:read-text', () => clipboard.readText());
   ipcMain.handle('clipboard:write-text', (_e, text: string) => {
@@ -456,7 +456,13 @@ function registerIpcHandlers(): void {
     'asset:save-image',
     (
       _e,
-      opts: { baseDir: string | null; fileName?: string; dataBase64?: string; svgText?: string },
+      opts: {
+        baseDir: string | null;
+        fileName?: string;
+        dataBase64?: string;
+        svgText?: string;
+        overwrite?: boolean;
+      },
     ) => {
       const hasBase = Boolean(opts.baseDir && fs.existsSync(opts.baseDir));
       const targetDir = hasBase
@@ -470,7 +476,8 @@ function registerIpcHandlers(): void {
       ).replace(/[\\/:*?"<>|]/g, '_');
 
       let dest = path.join(targetDir, rawName);
-      if (!opts.fileName) {
+      // Always deduplicate colliding asset filenames unless `overwrite: true` is explicitly requested (Fixes L4-4)
+      if (!opts.overwrite) {
         let i = 1;
         while (fs.existsSync(dest)) {
           const ext = rawName.endsWith('.draw.svg') ? '.draw.svg' : path.extname(rawName);

@@ -49,6 +49,7 @@ export interface IDesktopHostBridge {
     fileName?: string;
     dataBase64?: string;
     svgText?: string;
+    overwrite?: boolean;
   }): Promise<{ mdPath: string; absPath: string }>;
   saveDraft(draft: DraftSnapshot): Promise<void>;
   removeDraft(id: string): Promise<void>;

@@ -371,7 +371,7 @@ export const plugin: IPlugin = {
       let loadedCount = 0;
 
       for (const item of scanned) {
-        // Re-scan disk on every hot-reload so manifest.json & styles edits take effect live (Fixes P2-5)
+        // Re-scan disk on every hot-reload so manifest.json & styles edits take effect live (Fixes P2-5 & L4-4)
         const loader: ExternalPluginLoader = async (_manifest, sourceDir) => {
           const freshItems = await desktop.scanExternalPluginDir(sourceDir);
           const fresh = freshItems.find((s) => s.manifest.id === item.manifest.id) ?? item;
@@ -380,18 +380,20 @@ export const plugin: IPlugin = {
           const css = fresh.stylePath
             ? await desktop.readExternalPluginCode(fresh.stylePath)
             : null;
-          if (!css) return rawPlugin;
-          return {
-            async activate(pluginCtx) {
-              pluginCtx.subscriptions.add(
-                pluginCtx.styles.registerScopedCss('styles', css, pluginCtx.manifest.id),
-              );
-              await rawPlugin.activate(pluginCtx);
-            },
-            async deactivate() {
-              await rawPlugin.deactivate?.();
-            },
-          };
+          const wrapped: IPlugin = !css
+            ? rawPlugin
+            : {
+                async activate(pluginCtx) {
+                  pluginCtx.subscriptions.add(
+                    pluginCtx.styles.registerScopedCss('styles', css, pluginCtx.manifest.id),
+                  );
+                  await rawPlugin.activate(pluginCtx);
+                },
+                async deactivate() {
+                  await rawPlugin.deactivate?.();
+                },
+              };
+          return { plugin: wrapped, manifest: fresh.manifest };
         };
 
         const shouldActivate =
@@ -402,8 +404,11 @@ export const plugin: IPlugin = {
           if (existing) {
             await pm.reloadExternalPlugin(item.manifest.id);
           } else {
-            const instance = await loader(item.manifest, item.sourceDir);
-            pm.registerPlugin(item.manifest, instance, {
+            const loaded = await loader(item.manifest, item.sourceDir);
+            const instance = 'plugin' in loaded ? loaded.plugin : loaded;
+            const freshManifest =
+              'plugin' in loaded && loaded.manifest ? loaded.manifest : item.manifest;
+            pm.registerPlugin(freshManifest, instance, {
               sourceDir: item.sourceDir,
               loader,
             });

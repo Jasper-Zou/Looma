@@ -395,15 +395,40 @@ export const plugin: IPlugin = {
         const doc = ctx.documents.getDocument(opts.docId);
         if (!doc || !fromStr) return;
 
-        // Replace all occurrences outside the :::actions block itself so the button stays intact
+        // Replace all occurrences outside fenced code blocks & :::actions blocks (Fixes L4-1)
+        const protectedRanges: Array<{ from: number; to: number }> = [
+          { from: opts.blockFrom, to: opts.blockTo },
+          ...matchActionsBlocks(doc.content).map((b) => ({ from: b.from, to: b.to })),
+        ];
+        const lines = doc.content.split('\n');
+        let fence: { char: string; len: number } | null = null;
+        let fenceStart = -1;
+        let lineOff = 0;
+        for (const line of lines) {
+          const tr = parseFenceTransition(line, fence);
+          if (tr !== 'unchanged') {
+            if (!fence && tr) {
+              fenceStart = lineOff;
+            } else if (fence && !tr && fenceStart >= 0) {
+              protectedRanges.push({ from: fenceStart, to: lineOff + line.length });
+              fenceStart = -1;
+            }
+            fence = tr;
+          }
+          lineOff += line.length + 1;
+        }
+        if (fence && fenceStart >= 0) {
+          protectedRanges.push({ from: fenceStart, to: doc.content.length });
+        }
+
         const changes: TextChange[] = [];
         let cursor = 0;
         while (cursor <= doc.content.length) {
           const hit = doc.content.indexOf(fromStr, cursor);
           if (hit === -1) break;
           const hitEnd = hit + fromStr.length;
-          const overlapsBlock = hit < opts.blockTo && hitEnd > opts.blockFrom;
-          if (!overlapsBlock) {
+          const overlapsProtected = protectedRanges.some((r) => hit < r.to && hitEnd > r.from);
+          if (!overlapsProtected) {
             changes.push({ from: hit, to: hitEnd, insert: toStr });
           }
           cursor = hitEnd;
