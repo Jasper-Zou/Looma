@@ -137,28 +137,28 @@ function WelcomeScreen({ ctx }: { readonly ctx: PluginContext }): React.ReactEle
   const actions = [
     {
       label: ctx.i18n.t('file.new'),
-      desc: '纯净标准 Markdown 空白文稿',
+      desc: ctx.i18n.t('welcome.newDesc'),
       shortcut: 'Ctrl+N',
       icon: <FilePlus size={18} strokeWidth={1.7} />,
       cmd: 'file.new',
     },
     {
       label: ctx.i18n.t('file.open'),
-      desc: '打开本地 .md / 文本文件',
+      desc: ctx.i18n.t('welcome.openDesc'),
       shortcut: 'Ctrl+O',
       icon: <FolderOpen size={18} strokeWidth={1.7} />,
       cmd: 'file.open',
     },
     {
       label: ctx.i18n.t('file.openFolder'),
-      desc: '载入笔记目录并开启全文检索',
+      desc: ctx.i18n.t('welcome.folderDesc'),
       shortcut: 'Ctrl+Shift+K',
       icon: <PanelLeft size={18} strokeWidth={1.7} />,
       cmd: 'workspace.openFolder',
     },
     {
       label: ctx.i18n.t('cmd.palette'),
-      desc: '搜索全部命令、插件与配方',
+      desc: ctx.i18n.t('welcome.paletteDesc'),
       shortcut: 'Ctrl+Shift+P',
       icon: <Command size={18} strokeWidth={1.7} />,
       cmd: 'palette.openCommands',
@@ -508,7 +508,7 @@ function DefaultWorkbenchShellView({
               }}
             >
               <Search size={13} />
-              <span>{workspace?.getRootName() ?? '搜索命令或打开文件…'}</span>
+              <span>{workspace?.getRootName() ?? ctx.i18n.t('topbar.searchHint')}</span>
               <kbd className="ml-1 font-mono text-[11px] opacity-70">Ctrl+Shift+P</kbd>
             </button>
           )}

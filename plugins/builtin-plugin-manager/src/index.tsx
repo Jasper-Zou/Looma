@@ -57,6 +57,11 @@ function PluginManagerModal({ ctx }: { readonly ctx: PluginContext }): React.Rea
   const pm = ctx.services.tryGet(PluginManagerToken);
   useLoomaRevision((cb) => (pm ? pm.onDidChange(cb) : { dispose: () => {} }), pm);
   useLoomaRevision((cb) => ctx.shellHost.onDidChange(cb));
+  useLoomaRevision((cb) => ctx.i18n.onDidChange(cb));
+  const tr = (key: string, fallback: string): string => {
+    const val = ctx.i18n.t(key);
+    return val === key ? fallback : val;
+  };
 
   const [filter, setFilter] = useState('');
   if (!pm) return <div className="p-4 text-xs">PluginManager 不可用</div>;
@@ -81,7 +86,7 @@ function PluginManagerModal({ ctx }: { readonly ctx: PluginContext }): React.Rea
         <input
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
-          placeholder="搜索插件名称或 ID…"
+          placeholder={tr('plugins.searchPlaceholder', '搜索插件名称或 ID…')}
           className="min-w-[180px] flex-1 rounded-md px-3 py-1.5 text-xs outline-none"
           style={{
             background: 'var(--looma-bg-canvas)',
@@ -96,7 +101,7 @@ function PluginManagerModal({ ctx }: { readonly ctx: PluginContext }): React.Rea
           className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium"
           style={{ background: 'var(--looma-accent)', color: 'var(--looma-accent-fg)' }}
         >
-          <FolderPlus size={13} /> 加载本地外部插件目录
+          <FolderPlus size={13} /> {tr('plugins.loadLocal', '加载本地外部插件目录')}
         </button>
 
         <button
@@ -110,7 +115,9 @@ function PluginManagerModal({ ctx }: { readonly ctx: PluginContext }): React.Rea
           }}
         >
           {safeMode ? <ShieldAlert size={13} /> : <ShieldCheck size={13} />}
-          {safeMode ? '退出安全模式' : '进入安全模式'}
+          {safeMode
+            ? tr('plugins.exitSafeMode', '退出安全模式')
+            : tr('plugins.enterSafeMode', '进入安全模式')}
         </button>
       </div>
 
@@ -488,9 +495,10 @@ export const plugin: IPlugin = {
         },
         () => {
           const modalHost = ctx.services.tryGet(ModalHostToken);
+          const title = ctx.i18n.t('plugins.title');
           modalHost?.open({
             id: 'modal.plugin-manager',
-            title: '插件管理中心',
+            title: title === 'plugins.title' ? '插件管理中心' : title,
             width: 'xl',
             render: () => <PluginManagerModal ctx={ctx} />,
           });

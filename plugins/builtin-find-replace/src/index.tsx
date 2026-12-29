@@ -110,6 +110,11 @@ function FindReplaceBar({
   }, [state.open, state.focusSeq]);
 
   useLoomaRevision((cb) => ctx.documents.onDidChange(cb));
+  useLoomaRevision((cb) => ctx.i18n.onDidChange(cb));
+  const tr = (key: string, fallback: string): string => {
+    const val = ctx.i18n.t(key);
+    return val === key ? fallback : val;
+  };
   const doc = ctx.documents.getActiveDocument();
 
   const [query, setQuery] = useState('');
@@ -222,7 +227,7 @@ function FindReplaceBar({
               );
             }
           }}
-          placeholder="查找内容…"
+          placeholder={tr('find.placeholder', '查找内容…')}
           className="w-52 rounded px-2 py-1 text-xs outline-none"
           style={{
             background: 'var(--looma-bg-canvas)',
@@ -265,7 +270,11 @@ function FindReplaceBar({
           className="mx-1 min-w-[52px] text-center font-mono text-[11px]"
           style={{ color: 'var(--looma-fg-muted)' }}
         >
-          {error ? '无效' : matches.length > 0 ? `${safeIdx + 1}/${matches.length}` : '0/0'}
+          {error
+            ? tr('find.invalid', '无效')
+            : matches.length > 0
+              ? `${safeIdx + 1}/${matches.length}`
+              : '0/0'}
         </span>
 
         <button
@@ -309,7 +318,7 @@ function FindReplaceBar({
               if (e.key === 'Escape') close();
               if (e.key === 'Enter') replaceCurrent();
             }}
-            placeholder="替换为…"
+            placeholder={tr('replace.placeholder', '替换为…')}
             className="w-44 rounded px-2 py-1 text-xs outline-none"
             style={{
               background: 'var(--looma-bg-canvas)',
@@ -326,7 +335,7 @@ function FindReplaceBar({
               border: '1px solid var(--looma-border-subtle)',
             }}
           >
-            替换
+            {tr('find.replace', '替换')}
           </button>
           <button
             type="button"
@@ -337,7 +346,7 @@ function FindReplaceBar({
               color: 'var(--looma-accent)',
             }}
           >
-            全部替换
+            {tr('find.replaceAll', '全部替换')}
           </button>
         </div>
       )}

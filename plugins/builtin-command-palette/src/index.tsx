@@ -41,6 +41,10 @@ function CommandPaletteModal({
 }): React.ReactElement {
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState(0);
+  const tr = (key: string, fallback: string): string => {
+    const val = ctx.i18n.t(key);
+    return val === key ? fallback : val;
+  };
 
   const items = useMemo(() => {
     return ctx.commands
@@ -90,19 +94,19 @@ function CommandPaletteModal({
               run(items[safeIdx]!.descriptor.id);
             }
           }}
-          placeholder="输入命令名称或关键词搜索…"
+          placeholder={tr('palette.placeholder', '输入命令名称或关键词搜索…')}
           className="min-w-0 flex-1 bg-transparent text-sm outline-none"
           style={{ color: 'var(--looma-fg-primary)' }}
         />
         <span className="text-[11px]" style={{ color: 'var(--looma-fg-muted)' }}>
-          {items.length} 条命令
+          {items.length} {tr('palette.count', '条命令')}
         </span>
       </div>
 
       <div className="max-h-[54vh] overflow-y-auto p-1.5">
         {items.length === 0 ? (
           <div className="py-8 text-center text-xs" style={{ color: 'var(--looma-fg-muted)' }}>
-            未找到匹配的命令
+            {tr('palette.empty', '未找到匹配的命令')}
           </div>
         ) : (
           items.map((item, idx) => {
@@ -169,6 +173,10 @@ function QuickOpenModal({
 }): React.ReactElement {
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState(0);
+  const tr = (key: string, fallback: string): string => {
+    const val = ctx.i18n.t(key);
+    return val === key ? fallback : val;
+  };
 
   const items = useMemo(() => {
     const seen = new Set<string>();
@@ -186,7 +194,7 @@ function QuickOpenModal({
       list.push({
         key: k,
         name: d.name,
-        sub: d.filePath ?? '未保存文档',
+        sub: d.filePath ?? tr('quickOpen.unsaved', '未保存文档'),
         docId: d.id,
         filePath: d.filePath ?? undefined,
       });
@@ -244,7 +252,7 @@ function QuickOpenModal({
               openSelected(items[safeIdx]!);
             }
           }}
-          placeholder="输入文件名快速跳转…"
+          placeholder={tr('quickOpen.placeholder', '输入文件名快速跳转…')}
           className="min-w-0 flex-1 bg-transparent text-sm outline-none"
           style={{ color: 'var(--looma-fg-primary)' }}
         />
