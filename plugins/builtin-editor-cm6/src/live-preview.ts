@@ -134,7 +134,7 @@ class PluginBlockWidget extends WidgetType {
     private readonly ctx: PluginContext,
     private readonly docId: string,
     private readonly docPath: string | null,
-    private readonly onToggleSource: (from: number) => void,
+    private readonly onToggleSource: (from: number, to: number) => void,
   ) {
     super();
   }
@@ -143,7 +143,8 @@ class PluginBlockWidget extends WidgetType {
     return (
       other.resolved.provider.id === this.resolved.provider.id &&
       other.resolved.match.from === this.resolved.match.from &&
-      other.resolved.match.rawText === this.resolved.match.rawText
+      other.resolved.match.rawText === this.resolved.match.rawText &&
+      other.onToggleSource === this.onToggleSource
     );
   }
 
@@ -165,7 +166,7 @@ class PluginBlockWidget extends WidgetType {
     sourceBtn.addEventListener('mousedown', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      this.onToggleSource(this.resolved.match.from);
+      this.onToggleSource(this.resolved.match.from, this.resolved.match.to);
     });
     wrapper.appendChild(sourceBtn);
 
@@ -182,7 +183,7 @@ class PluginBlockWidget extends WidgetType {
         });
       },
       executeCommand: (cmdId, ...args) => this.ctx.commands.execute(cmdId, ...args),
-      toggleSource: () => this.onToggleSource(this.resolved.match.from),
+      toggleSource: () => this.onToggleSource(this.resolved.match.from, this.resolved.match.to),
     });
 
     if (rendered instanceof HTMLElement) {
@@ -306,9 +307,7 @@ export function createBlockWidgetsField(
         w.match.to,
         Decoration.replace({
           block: true,
-          widget: new PluginBlockWidget(w, ctx, docId, getDocPath(), (from) =>
-            onToggleSource(from, w.match.to),
-          ),
+          widget: new PluginBlockWidget(w, ctx, docId, getDocPath(), onToggleSource),
         }),
       );
       lastTo = w.match.to;

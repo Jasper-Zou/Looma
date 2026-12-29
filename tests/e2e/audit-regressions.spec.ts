@@ -546,7 +546,8 @@ test.describe('Audit Regression E2E Suite — Real Electron P0/P1/P2 Verificatio
         '',
       ].join('\n');
 
-      await page.evaluate((contentA) => {
+      // Step 1: Open Doc A and wait for real DOM mount (including block widget)
+      const docAId = await page.evaluate((contentA) => {
         const k = (
           window as unknown as {
             __loomaKernel: {
@@ -557,29 +558,57 @@ test.describe('Audit Regression E2E Suite — Real Electron P0/P1/P2 Verificatio
                   content: string;
                   activate: true;
                 }) => { id: string };
-                setActiveDocument: (id: string) => void;
               };
             };
           }
         ).__loomaKernel;
-        const a = k.documents.openDocument({
+        return k.documents.openDocument({
           filePath: null,
           name: 'doc-a.md',
           content: contentA,
           activate: true,
-        });
-        const b = k.documents.openDocument({
+        }).id;
+      }, docAContent);
+      await expect(page.locator('[data-looma-actions-block="true"]')).toBeVisible();
+
+      // Step 2: Open Doc B in a separate tick so Doc A REALLY unmounts into EditorStateCache!
+      await page.evaluate(() => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              documents: {
+                openDocument: (i: {
+                  filePath: null;
+                  name: string;
+                  content: string;
+                  activate: true;
+                }) => void;
+              };
+            };
+          }
+        ).__loomaKernel;
+        k.documents.openDocument({
           filePath: null,
           name: 'doc-b.md',
           content: '# Doc B',
           activate: true,
         });
-        // Switch back to Doc A -> restores from EditorStateCache!
-        k.documents.setActiveDocument(a.id);
-        void b;
-      }, docAContent);
+      });
+      await expect(page.locator('.cm-content')).toContainText('Doc B');
+      await expect(page.locator('[data-looma-actions-block="true"]')).toHaveCount(0);
 
-      await expect(page.locator('[data-looma-editor="cm6"]')).toBeVisible();
+      // Step 3: Switch BACK to Doc A so it REALLY restores from EditorStateCache!
+      await page.evaluate((idA) => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              documents: { setActiveDocument: (id: string) => void };
+            };
+          }
+        ).__loomaKernel;
+        k.documents.setActiveDocument(idA);
+      }, docAId);
+      await expect(page.locator('[data-looma-actions-block="true"]')).toBeVisible();
 
       // L3-1 & L3-2: Frontmatter is NOT styled as H2; badge link keeps full `![Badge](pic.png)`
       const l3Checks = await page.evaluate(() => {
