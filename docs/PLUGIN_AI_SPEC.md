@@ -1,0 +1,314 @@
+# Looma AI-Native Plugin Development Specification (`PLUGIN_AI_SPEC`)
+
+> **如何使用本规范**：你不需要懂 TypeScript、React 或任何前端构建工具。只需把**本文件全文**发给任意 AI（Gemini / Claude / GPT / DeepSeek 等），再补一句你的需求——例如：
+>
+> _「请严格按上面的 Looma 插件规范，帮我写一个外部插件：在编辑器右键菜单和划词气泡中增加「转为大写」按钮，并支持 Ctrl+Z 撤销。」_
+>
+> 将 AI 生成的文件夹放到 Looma 的插件目录 `<UserData>/plugins/<你的插件ID>/`，或在 Looma 内按 `Ctrl+Shift+X` 点击 **「加载本地外部插件目录」** 即可免重启热加载使用！
+
+---
+
+## 1. 外部插件目录结构（零构建标准 ESM）
+
+Looma 外部插件直接采用浏览器/Electron 原生 **ES Module (`.js`)**，**不需要 `npm install`、不需要 Webpack/Vite、不需要 React**，界面直接返回原生 DOM `HTMLElement` 即可被内核的 `DomOrReact` 桥接器无损挂载到任何插槽、弹窗、微件甚至整窗外壳中。
+
+```text
+<plugin-id>/
+├── manifest.json   # 必填：插件元数据、ABI 兼容范围与权限声明（兼容 V1.1 插件市场）
+├── index.js        # 必填：标准 ES Module 入口，导出 default: { activate(ctx), deactivate?() }
+└── styles.css      # 可选：由内核自动按插件作用域注入，停用/卸载时自动清理零残留
+```
+
+### 标准 `manifest.json` 模板（V1.1 插件市场就绪）
+
+```json
+{
+  "id": "author.my-plugin",
+  "name": "我的插件名称",
+  "version": "1.0.0",
+  "apiVersion": "^1.0.0",
+  "engines": {
+    "looma": "^1.0.0"
+  },
+  "kind": "external",
+  "main": "index.js",
+  "styles": "styles.css",
+  "description": "一句话说明插件用途",
+  "author": "Your Name",
+  "license": "MIT",
+  "repository": "https://github.com/owner/repo",
+  "keywords": ["markdown", "productivity"],
+  "capabilities": ["ui.slot", "doc.widget"]
+}
+```
+
+- **`id`**：全局唯一命名空间 ID（推荐 `作者名.插件名`，小写字母、数字、点、短横线）。
+- **`engines.looma` / `apiVersion`**：当前 SDK ABI 版本为 **`1.0.0`**，填写 `"^1.0.0"`。
+- **`capabilities`**（透明权限声明，在插件管理中心展示给用户）：
+  - `'style.tokens'` | `'ui.slot'` | `'ui.shell'` | `'doc.widget'` | `'doc.pipeline'` | `'view.provider'` | `'vfs.read'` | `'vfs.write'` | `'index.extract'` | `'command.deeplink'` | `'net.fetch'`
+
+---
+
+## 2. 入口合约与 RAII 生命周期铁律
+
+```js
+export default {
+  activate(ctx) {
+    // 所有注册调用均返回一个 Disposable（{ dispose() }），务必全部塞进 ctx.subscriptions.add(...)！
+    // 当用户禁用或热重载插件时，内核会自动按逆序析构所有资源，保证零内存/样式/菜单泄漏。
+    ctx.subscriptions.add(
+      ctx.commands.register(
+        { id: 'myPlugin.hello', title: '打个招呼', category: '示例' },
+        () => ctx.notifications.notify('success', 'Hello from Looma plugin!'),
+        ctx.manifest.id,
+      ),
+    );
+  },
+  deactivate() {
+    // 可选：额外清理自定义定时器或全局监听
+  },
+};
+```
+
+> **核心红线（AI 生成代码必须遵守）**：
+>
+> 1. **严禁** `import` `react`、`@looma/kernel`、`electron` 或未打包的 npm 包；外部零构建 `.js` 插件只使用标准 Web/DOM API 与参数传入的 `ctx`。
+> 2. **必须**将每一次 `register` / `onDidChange` / `onBefore` / `onAfter` 返回的 `Disposable` 加入 `ctx.subscriptions.add(...)`。
+> 3. **严禁**在文档正文中注入破坏标准 CommonMark/GFM 的私有噪声；如需在正文中做交互组件，遵循 **Living Markdown** 优雅降级规范（详见第 5 节）。
+> 4. **视觉配色必须使用 `--looma-*` CSS 变量**，严禁写死黑底或白底十六进制颜色，确保自动适配 Looma 内置 6 大色系 × 浅色/深色/护眼全部 18 套主题。
+
+---
+
+## 3. `PluginContext` (`ctx`) 完整公开 API 速查表
+
+### 3.1 命令与快捷键
+
+- `ctx.commands.register(descriptor, handler, pluginId)` → `Disposable`
+  - `descriptor`: `{ id: string, title: string, category?: string, when?: string, defaultKeybinding?: string, allowExternalDeepLink?: boolean }`
+- `ctx.commands.execute(commandId, ...args)` → `Promise<unknown>`
+- `ctx.commands.has(commandId)` → `boolean`
+- `ctx.keybindings.registerDefault(commandId, combo, { when?, pluginId })` → `Disposable`
+  - 组合键写法：`'CmdOrCtrl+Shift+Y'`、`'Alt+K'`、`'F2'`
+
+### 3.2 上下文条件键（`when` 表达式）与事件总线
+
+- `ctx.contextKeys.set(key, value)` / `get(key)` / `evaluate(expr)`
+  - 内置键：`hasActiveDoc`、`editorFocus`、`hasSelection`、`viewMode`（`'live'|'split'|'source'|'reading'|'none'`）、`modalOpen`、`contextMenuOpen`、`activeShell`
+  - 支持表达式：`hasActiveDoc && !modalOpen`、`viewMode == 'live'`
+- `ctx.events.onBefore(eventName, ({ payload, cancel, mutate }) => ...)` / `onAfter(eventName, (payload) => ...)` / `emit(eventName, payload)`
+  - 常用内置事件：`app:before-close`、`plugin:activated`、`plugin:deactivated`、`plugin:faulted`
+
+### 3.3 平面 A：整窗外壳与声明式布局
+
+- **接管整个窗口外壳（`IWorkbenchShell`）**：
+  - 使用服务容器注册：`const token = { id: 'looma.workbench.shell' };`（或从 `ctx.services` 按优先级注册：`ctx.services.register({ id: 'looma.workbench.shell' }, shellImpl, { pluginId: ctx.manifest.id, priority: 100 })`）
+  - `shellImpl`: `{ id: string, displayName: string, description?: string, render(props): HTMLElement }`
+  - `render(props)` 返回的根 `HTMLElement` 若挂载了自定义监听，可挂 `el.__loomaDispose = () => { ... }` 由宿主机在切壳卸载时自动调用。
+- **读写声明式布局**：`ctx.layout.getBlueprint()` / `updateRegion(regionId, { visible?, size?, collapsed?, ratio? })` / `onDidChange(cb)`
+
+### 3.4 平面 B：工作台插槽与右键菜单
+
+- **命名的 14 个工作台插槽**：
+  `'titlebar.left'` | `'titlebar.center'` | `'titlebar.right'` | `'sidebar.section'` | `'sidebar.footer'` | `'main.toolbar'` | `'main.banner'` | `'rightbar.panel'` | `'statusbar.left'` | `'statusbar.right'` | `'command-palette.provider'` | `'settings.section'` | `'context-menu.editor'` | `'context-menu.file-tree'`
+- `ctx.slots.register({ id, slot, pluginId, order?, when?, replaces?, render: () => HTMLElement | string | null })` → `Disposable`
+- **可插拔右键菜单（`ctx.contextMenu`）**：
+  - 标准区域 `menuId`：`'file-tree'` | `'open-tabs'` | `'editor'` | `'preview'` | `'input'`
+  - `ctx.contextMenu.registerItem({ id, menuId, pluginId, label, group?, order?, shortcut?, danger?, when?, isVisible?(target), isEnabled?(target), action(target) })` → `Disposable`
+  - `editor` 区域的 `target` 包含：`{ docId, viewMode, selectedText, hasSelection }`
+  - `preview` 区域的 `target` 包含：`{ docId, viewMode, selectedText, hasSelection, inCodeBlock, codeText, linkHref }`
+  - `file-tree` 区域的 `target` 包含：`{ nodeType: 'file'|'dir'|'root', path, name, rootDir }`
+
+### 3.5 平面 C：文档正文流交互（块微件 / 行内微件 / 斜杠 / 划词气泡 / 装订线 / 统一撤销事务）
+
+- **读写活跃文档**：
+  - `ctx.documents.getActiveDocument()` → `{ id, filePath, name, content, dirty, eol, viewMode, cursorOffset, selectionAnchor, selectionHead }`
+  - `ctx.documents.listDocuments()` / `getDocument(docId)` / `openDocument(...)` / `createUntitled(name?, content?)` / `onDidChange(cb)`
+- **统一原子事务（所有修改自动进入 `Ctrl+Z` 撤销栈与脏标记！）**：
+  ```js
+  ctx.docExtensions.dispatchTransaction({
+    docId: doc.id,
+    changes: [{ from: startOffset, to: endOffset, insert: '新文本' }],
+    selection: { anchor: startOffset + 3 },
+    origin: `plugin:${ctx.manifest.id}`,
+    addToHistory: true,
+  });
+  ```
+- **块级交互微件**：
+  `ctx.docExtensions.registerBlockWidget({ id, pluginId, priority?, match(docText, docPath) => [{ from, to, rawText, data }], render({ match, docId, docPath, commit, executeCommand, toggleSource }) => HTMLElement })`
+  - 注意：`match()` 必须自行跳过围栏代码块（` ``` ` / `~~~`），且如需清理事件监听可挂 `el.__loomaDispose = () => ...`。
+- **行内交互微件**：
+  `ctx.docExtensions.registerInlineWidget({ id, pluginId, priority?, matchLine(lineText, lineFrom) => [{ from, to, rawText, data }], render({ match, docId, commit, executeCommand }) => HTMLElement })`
+- **斜杠 `/` 插入菜单**：
+  `ctx.docExtensions.registerSlashMenuItem({ id, pluginId, label, keywords: ['...'], description?, order?, execute({ docId, range, dispatch, executeCommand }) })`
+- **划词选中浮动气泡**：
+  `ctx.docExtensions.registerSelectionBubbleItem({ id, pluginId, label, order?, execute({ docId, from, to, selectedText, dispatch, executeCommand }) })`
+- **行侧装订线按钮**：
+  `ctx.docExtensions.registerGutterActionProvider({ id, pluginId, getLineActions(lineNumber, lineText, docId) => [{ id, label, icon, onClick }] })`
+
+### 3.6 平面 D：多文件视角、渲染管线、视觉令牌、设置与持久化
+
+- **多文件 / 多视角视图（`IViewProvider`）**：
+  `ctx.views.register({ id, pluginId, displayName, supportedExtensions: ['.md'] /* 或 ['.csv', '.draw.svg'] */, priority?, mount({ container, doc }) => Disposable })`
+- **4 阶段 Markdown 预览管线**：
+  `ctx.markdownPipeline.registerHook({ id, pluginId, stage: 'pre-parse'|'ast-transform'|'widget-render'|'post-sanitize', priority?, transform(input, { docId, docPath, meta }) => string })`
+- **五层样式令牌与主题扩展（F1）**：
+  - `ctx.styles.registerThemePreset({ id, paletteId, mode: 'light'|'dark'|'eyecare', name, tokens: { '--looma-bg-canvas': '...', '--looma-accent': '...' } }, ctx.manifest.id)`
+  - `ctx.styles.registerScopedCss(sheetId, cssText, ctx.manifest.id)`
+  - `ctx.styles.getToken('--looma-accent')` / `setUserOverride('--looma-font-size-editor', '18px')`
+- **动态设置中心与插件配置持久化**：
+  - `ctx.settings.registerSection({ id, pluginId, title, order?, fields: [{ key, label, description?, kind: 'boolean'|'number'|'string'|'select'|'color'|'range', defaultValue, min?, max?, step?, unit?, options? }] })`
+  - `ctx.config.get(key, defaultValue)` / `set(key, value)` / `onDidChange(cb)`
+- **无污染文档外挂元信息（F7 Sidecar）**：
+  - `ctx.docMeta.get(docKey, namespace)` / `set(docKey, namespace, value)`（持久化至用户数据区，不污染 `.md` 源码）
+- **可选系统能力探测（F6）**：
+  - 剪贴板 / 对话框：`const desktop = ctx.services.tryGet({ id: 'looma.desktop.host' });`（`writeClipboardText`、`readClipboardText`、`openExternalUrl`、`saveImageAsset`）
+  - 跨平台文件系统：`const vfs = ctx.services.tryGet({ id: 'looma.vfs' });`（`readFile`、`writeFile`、`scanDirectory`）
+- **通知提示**：`ctx.notifications.notify('info'|'success'|'warning'|'error', message, { detail?, durationMs? })`
+
+---
+
+## 4. 常用 `--looma-*` CSS 视觉变量速查
+
+| 分类       | 令牌变量                                                                                                                                                                         |
+| :--------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 背景表面   | `--looma-bg-canvas`、`--looma-bg-sidebar`、`--looma-bg-titlebar`、`--looma-bg-elevated`、`--looma-bg-hover`、`--looma-bg-active`                                                 |
+| 边框与文字 | `--looma-border-subtle`、`--looma-border-strong`、`--looma-fg-primary`、`--looma-fg-secondary`、`--looma-fg-muted`                                                               |
+| 强调与语义 | `--looma-accent`、`--looma-accent-fg`、`--looma-accent-soft`、`--looma-success`、`--looma-warning`、`--looma-danger`                                                             |
+| 字体与圆角 | `--looma-font-ui`、`--looma-font-editor`、`--looma-font-mono`、`--looma-font-size-ui`、`--looma-font-size-editor`、`--looma-radius-sm`、`--looma-radius-md`、`--looma-radius-lg` |
+
+---
+
+## 5. 四类可直接复制给 AI 参考的最小实战配方
+
+### 配方 A：划词气泡 + 右键菜单转换选中文本（可 `Ctrl+Z` 撤销）
+
+```js
+export default {
+  activate(ctx) {
+    const transformUpper = (docId, from, to, text) => {
+      ctx.docExtensions.dispatchTransaction({
+        docId,
+        changes: [{ from, to, insert: text.toUpperCase() }],
+        selection: { anchor: from, head: from + text.length },
+        origin: `plugin:${ctx.manifest.id}`,
+        addToHistory: true,
+      });
+    };
+
+    ctx.subscriptions.add(
+      ctx.docExtensions.registerSelectionBubbleItem({
+        id: `${ctx.manifest.id}.upper`,
+        pluginId: ctx.manifest.id,
+        label: '转大写',
+        order: 50,
+        execute: ({ docId, from, to, selectedText }) =>
+          transformUpper(docId, from, to, selectedText),
+      }),
+    );
+
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: `${ctx.manifest.id}.ctxUpper`,
+        menuId: 'editor',
+        pluginId: ctx.manifest.id,
+        label: '选中文本转为大写',
+        group: '45.text',
+        isEnabled: (t) => Boolean(t.hasSelection),
+        action: () => {
+          const doc = ctx.documents.getActiveDocument();
+          if (!doc) return;
+          const from = Math.min(doc.selectionAnchor, doc.selectionHead);
+          const to = Math.max(doc.selectionAnchor, doc.selectionHead);
+          if (to > from) transformUpper(doc.id, from, to, doc.content.slice(from, to));
+        },
+      }),
+    );
+  },
+};
+```
+
+### 配方 B：新增一套自定义主题色系（自动出现在设置中心主题下拉框）
+
+```js
+export default {
+  activate(ctx) {
+    ctx.subscriptions.add(
+      ctx.styles.registerThemePreset(
+        {
+          id: 'community.forest-night.dark',
+          paletteId: 'forest-night',
+          mode: 'dark',
+          name: '深林松墨 · 深色 Dark',
+          tokens: {
+            '--looma-bg-canvas': '#111815',
+            '--looma-bg-sidebar': '#0D1310',
+            '--looma-bg-titlebar': '#0D1310',
+            '--looma-bg-statusbar': '#0D1310',
+            '--looma-bg-elevated': '#18231E',
+            '--looma-fg-primary': '#E6F0EB',
+            '--looma-fg-secondary': '#A7BEB3',
+            '--looma-accent': '#34D399',
+            '--looma-accent-fg': '#072219',
+            '--looma-accent-soft': 'rgba(52, 211, 153, 0.16)',
+            '--looma-syntax-heading': '#6EE7B7',
+          },
+        },
+        ctx.manifest.id,
+      ),
+    );
+  },
+};
+```
+
+### 配方 C：正文行内状态徽章（点击原子更新，支持 `Ctrl+Z`）
+
+```js
+export default {
+  activate(ctx) {
+    ctx.subscriptions.add(
+      ctx.docExtensions.registerInlineWidget({
+        id: `${ctx.manifest.id}.priority`,
+        pluginId: ctx.manifest.id,
+        matchLine(lineText, lineFrom) {
+          const out = [];
+          const re = /\[P([0-3])\]/g;
+          let m;
+          while ((m = re.exec(lineText)) !== null) {
+            out.push({
+              from: lineFrom + m.index,
+              to: lineFrom + m.index + m[0].length,
+              rawText: m[0],
+              data: Number(m[1]),
+            });
+          }
+          return out;
+        },
+        render({ match, commit }) {
+          const level = match.data;
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = `P${level}`;
+          btn.style.cssText =
+            'padding:0 7px;border-radius:999px;font-size:11px;font-weight:600;cursor:pointer;background:var(--looma-accent-soft);color:var(--looma-accent);border:1px solid var(--looma-border-subtle);';
+          btn.addEventListener('mousedown', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const next = (level + 1) % 4;
+            commit([{ from: match.from, to: match.to, insert: `[P${next}]` }]);
+          });
+          return btn;
+        },
+      }),
+    );
+  },
+};
+```
+
+---
+
+## 6. 本地调试与热重载流程（F8）
+
+1. 在本地新建插件目录（如 `D:\my-looma-plugins\hello-plugin\`），放入 `manifest.json` + `index.js`（可选 `styles.css`）。
+2. 打开 Looma，按 `Ctrl+Shift+X` 打开「插件管理中心」→ 点击 **「加载本地外部插件目录」** → 选择该目录。
+3. 每次修改 `index.js`、`styles.css` 或 `manifest.json` 后，只需在插件管理中心点击该插件卡片上的 **「热重载」**，即可**无需重启软件**实时生效。
+4. 生产安装位置：复制到 `<UserData>/plugins/<plugin-id>/`（安装版与绿色便携版 `UserData/plugins/` 通用），Looma 启动时将自动扫描发现；未来的 V1.1 插件市场插件也将直接安装到此目录。

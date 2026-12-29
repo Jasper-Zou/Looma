@@ -11,9 +11,11 @@ import type {
 } from '@looma/plugin-sdk';
 
 const mainDir = path.dirname(fileURLToPath(import.meta.url));
-const APP_DIR = app.isPackaged
-  ? path.dirname(process.execPath)
-  : path.resolve(mainDir, '..', '..', '..', '..');
+const APP_DIR = process.env.PORTABLE_EXECUTABLE_DIR
+  ? path.resolve(process.env.PORTABLE_EXECUTABLE_DIR)
+  : app.isPackaged
+    ? path.dirname(process.execPath)
+    : path.resolve(mainDir, '..', '..', '..', '..');
 
 const forcedUserData = process.env.LOOMA_USER_DATA_DIR?.trim();
 if (forcedUserData) {

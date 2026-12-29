@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Looma cross-platform Electron desktop shell",
+  "author": "Looma Contributors",
   "license": "MIT",
   "main": "./out/main/index.js",
   "scripts": {

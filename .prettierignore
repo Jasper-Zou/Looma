@@ -1,0 +1,9 @@
+node_modules/
+pnpm-lock.yaml
+dist/
+out/
+release/
+coverage/
+UserData/
+playwright-report/
+test-results/

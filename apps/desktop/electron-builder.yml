@@ -1,0 +1,104 @@
+appId: app.looma.editor
+productName: Looma
+copyright: Copyright © 2026 Looma Contributors
+electronVersion: '35.7.5'
+asar: true
+npmRebuild: false
+nodeGypRebuild: false
+
+directories:
+  output: release
+  buildResources: ../../assets/icons
+
+files:
+  - out/**/*
+  - package.json
+  - '!node_modules/**/*'
+
+extraResources:
+  - from: ../../assets/icons
+    to: icons
+    filter:
+      - icon.ico
+      - icon.icns
+      - icon.png
+      - icon-256.png
+      - icon-512.png
+
+protocols:
+  - name: Looma Protocol
+    schemes:
+      - looma
+
+fileAssociations:
+  - ext: md
+    name: Markdown Document
+    role: Editor
+  - ext: markdown
+    name: Markdown Document
+    role: Editor
+  - ext: draw.svg
+    name: Looma Vector Sketch
+    role: Editor
+
+win:
+  icon: ../../assets/icons/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: dir
+      arch:
+        - x64
+  artifactName: '${productName}-Setup-${version}-win-${arch}.${ext}'
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Looma
+  deleteAppDataOnUninstall: false
+
+mac:
+  icon: ../../assets/icons/icon.icns
+  category: public.app-category.productivity
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+    - target: zip
+      arch:
+        - arm64
+        - x64
+  artifactName: '${productName}-${version}-mac-${arch}.${ext}'
+
+dmg:
+  contents:
+    - x: 130
+      y: 220
+    - x: 410
+      y: 220
+      type: link
+      path: /Applications
+
+linux:
+  icon: ../../assets/icons/icon-512.png
+  category: Office;TextEditor;
+  maintainer: Looma Contributors
+  synopsis: Minimalist, strictly plugin-first cross-platform Markdown editor
+  mimeTypes:
+    - text/markdown
+    - x-scheme-handler/looma
+  target:
+    - target: AppImage
+      arch:
+        - x64
+    - target: deb
+      arch:
+        - x64
+  artifactName: '${productName}-${version}-linux-${arch}.${ext}'
