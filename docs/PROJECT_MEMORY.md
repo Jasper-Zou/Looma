@@ -98,8 +98,8 @@
 
 | 里程碑 | 目标范围                                                                                           | 当前状态            | 验证门禁                                                |
 | :----- | :------------------------------------------------------------------------------------------------- | :------------------ | :------------------------------------------------------ |
-| **M0** | 工程底座、Monorepo、TS/Lint/Vitest 门禁、SVG Logo 与三端图标                                       | ✅ 已完成（待验收） | `pnpm typecheck` + `pnpm lint` + `pnpm test` + 图标校验 |
-| **M1** | L0 微内核 `@looma/kernel` + L1 `@looma/plugin-sdk`（含 F1–F11 全契约）                             | ⏳ 待启动           | 高覆盖率 Vitest 单元测试 + 严格类型检查                 |
+| **M0** | 工程底座、Monorepo、TS/Lint/Vitest 门禁、SVG Logo 与三端图标                                       | ✅ 已验收           | `pnpm typecheck` + `pnpm lint` + `pnpm test` + 图标校验 |
+| **M1** | L0 微内核 `@looma/kernel` + L1 `@looma/plugin-sdk`（含 F1–F11 全契约）                             | ✅ 已完成（待验收） | 严格类型检查 + Lint + 35 项核心单元测试全绿             |
 | **M2** | 11 个基础工作台内置插件 + Electron 桌面宿主机 + 6 色系×3 模式                                      | ⏳ 待启动           | 单元/组件测试 + 本地一键启动验收                        |
 | **M3** | 3 大灵活度实证插件 + 外部插件热加载 + Playwright Electron E2E                                      | ⏳ 待启动           | Playwright 真机全链路自动化测试                         |
 | **M4** | 三端打包（Win 安装/便携、Mac DMG、Linux AppImage/deb）、CI/Release、开源文档与 `PLUGIN_AI_SPEC.md` | ⏳ 待启动           | 打包产物验证 + CI 工作流校验                            |
