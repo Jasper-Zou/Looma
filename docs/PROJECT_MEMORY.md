@@ -19,7 +19,7 @@
 
 ### 2.1 品牌 Logo 与色彩系统
 
-- **Logo 形态**：**方案 A · 交织几何 `L` 丝带徽标**（两条圆角经纬丝带以 90° 一上一下真交织构成抽象 `L`，纯 SVG `<mask>` 透明底实现，缩至 16×16 仍清晰可辨）。
+- **Logo 形态**：**方案 A · 交织几何 `L` 丝带徽标**（一条 C1 连续折叠 8 字形丝带在单一 90° 正交点一上一下自然交织成抽象 `L`，统一坐标系渐变 + 折带微影，缩至 16×16 仍锐利无接缝）。
   - 透明矢量源文件：[assets/logo.svg](../assets/logo.svg)
   - 桌面端深色圆角应用图标源文件：[assets/logo-app-icon.svg](../assets/logo-app-icon.svg)
   - 生成图标产物目录：`assets/icons/`（`icon.ico`、`icon.icns`、`icon-16..1024.png`）

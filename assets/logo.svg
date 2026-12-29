@@ -1,65 +1,71 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
   <title>Looma Brand Mark</title>
   <defs>
-    <!-- Primary Obsidian Indigo vertical warp gradient -->
-    <linearGradient id="looma-warp" x1="108" y1="99" x2="196" y2="387" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#8F9BFF"/>
-      <stop offset="55%" stop-color="#5E6AD2"/>
-      <stop offset="100%" stop-color="#4853B8"/>
-    </linearGradient>
-    <!-- Primary Obsidian Indigo horizontal weft gradient -->
-    <linearGradient id="looma-weft" x1="144" y1="325" x2="404" y2="413" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#535FC6"/>
-      <stop offset="55%" stop-color="#7C86F7"/>
-      <stop offset="100%" stop-color="#B4BCFF"/>
+    <!-- Single unified userSpaceOnUse gradient guarantees zero seam at every pixel -->
+    <linearGradient id="looma-ribbon" x1="104" y1="104" x2="408" y2="408" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8B96FF"/>
+      <stop offset="46%" stop-color="#5E6AD2"/>
+      <stop offset="78%" stop-color="#7682F4"/>
+      <stop offset="100%" stop-color="#ABB3FF"/>
     </linearGradient>
 
-    <!-- Exact crossing clip regions for contour-following masks -->
-    <clipPath id="clip-upper-crossing">
-      <rect x="170" y="280" width="66" height="72"/>
-    </clipPath>
-    <clipPath id="clip-lower-crossing">
-      <rect x="90" y="300" width="84" height="135"/>
-    </clipPath>
+    <!-- Soft folded-ribbon shadows cast directly onto the straight vertical strand above & below (196, 316) -->
+    <linearGradient id="shadow-above" x1="196" y1="299" x2="196" y2="265" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B0E24" stop-opacity="0.52"/>
+      <stop offset="45%" stop-color="#0B0E24" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#0B0E24" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="shadow-below" x1="196" y1="333" x2="196" y2="367" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B0E24" stop-opacity="0.52"/>
+      <stop offset="45%" stop-color="#0B0E24" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#0B0E24" stop-opacity="0"/>
+    </linearGradient>
 
-    <!-- Mask 1: Contour-parallel gap in horizontal weft where vertical warp passes OVER -->
-    <mask id="looma-weft-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
-      <rect width="512" height="512" fill="white"/>
-      <g clip-path="url(#clip-upper-crossing)">
-        <rect x="108" y="99" width="88" height="288" rx="44" stroke="black" stroke-width="48"/>
-      </g>
-    </mask>
-
-    <!-- Mask 2: Contour-parallel gap in vertical warp where horizontal weft passes OVER -->
-    <mask id="looma-warp-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
-      <rect width="512" height="512" fill="white"/>
-      <g clip-path="url(#clip-lower-crossing)">
-        <rect x="144" y="325" width="260" height="88" rx="44" stroke="black" stroke-width="48"/>
-      </g>
-    </mask>
+    <!-- Smooth radial specular sheen fading completely to 0 well before bar ends -->
+    <radialGradient id="weave-glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(196 316) scale(44 26)">
+      <stop offset="0%" stop-color="#DCE1FF" stop-opacity="0.48"/>
+      <stop offset="60%" stop-color="#B8C0FF" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#B8C0FF" stop-opacity="0"/>
+    </radialGradient>
   </defs>
 
-  <!-- Vertical warp stadium loop -->
-  <rect
-    x="108"
-    y="99"
-    width="88"
-    height="288"
-    rx="44"
-    stroke="url(#looma-warp)"
+  <!--
+    Exact C1-continuous folded figure-8 "L" ribbon:
+      left=104, cx=196, right=408, top=104, cy=316, bottom=408, r=46, stroke=34
+      Single perpendicular 90-degree crossing at (196, 316).
+  -->
+
+  <!-- Layer 1: Complete unbroken closed ribbon loop -->
+  <path
+    d="M 196 316
+       L 196 150
+       A 46 46 0 0 0 104 150
+       L 104 270
+       A 46 46 0 0 0 150 316
+       L 362 316
+       A 46 46 0 0 1 362 408
+       L 242 408
+       A 46 46 0 0 1 196 362
+       Z"
+    stroke="url(#looma-ribbon)"
     stroke-width="34"
-    mask="url(#looma-warp-mask)"
+    stroke-linejoin="round"
   />
 
-  <!-- Horizontal weft stadium loop -->
-  <rect
-    x="144"
-    y="325"
-    width="260"
-    height="88"
-    rx="44"
-    stroke="url(#looma-weft)"
+  <!-- Layer 2: Soft folded shadows cast onto the under-passing vertical strand (x∈[179,213]) -->
+  <rect x="179" y="265" width="34" height="34" fill="url(#shadow-above)"/>
+  <rect x="179" y="333" width="34" height="34" fill="url(#shadow-below)"/>
+
+  <!-- Layer 3: Over-passing horizontal bar using bit-identical userSpaceOnUse gradient -->
+  <line
+    x1="150"
+    y1="316"
+    x2="250"
+    y2="316"
+    stroke="url(#looma-ribbon)"
     stroke-width="34"
-    mask="url(#looma-weft-mask)"
   />
+
+  <!-- Layer 4: Subtle specular sheen strictly inside the over-passing horizontal bar -->
+  <rect x="150" y="299" width="100" height="34" fill="url(#weave-glow)"/>
 </svg>

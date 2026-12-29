@@ -19,39 +19,33 @@
       <stop offset="45%" stop-color="#6366F1" stop-opacity="0.14"/>
       <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06"/>
     </linearGradient>
-    <!-- Warp & weft gradients -->
-    <linearGradient id="looma-warp" x1="128" y1="120" x2="206" y2="368" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#99A3FF"/>
-      <stop offset="52%" stop-color="#6370E0"/>
-      <stop offset="100%" stop-color="#4A55BC"/>
-    </linearGradient>
-    <linearGradient id="looma-weft" x1="160" y1="314" x2="386" y2="392" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#5864CE"/>
-      <stop offset="52%" stop-color="#808BFF"/>
-      <stop offset="100%" stop-color="#BDC4FF"/>
+
+    <!-- Single unified userSpaceOnUse gradient guarantees bit-identical seamless color everywhere -->
+    <linearGradient id="app-ribbon" x1="124" y1="124" x2="388" y2="388" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#919CFF"/>
+      <stop offset="46%" stop-color="#606CD8"/>
+      <stop offset="78%" stop-color="#7B87F7"/>
+      <stop offset="100%" stop-color="#B6BEFF"/>
     </linearGradient>
 
-    <!-- Exact crossing clip regions for contour-following masks -->
-    <clipPath id="app-clip-upper">
-      <rect x="178" y="275" width="60" height="65"/>
-    </clipPath>
-    <clipPath id="app-clip-lower">
-      <rect x="118" y="295" width="67" height="120"/>
-    </clipPath>
+    <!-- Soft folded shadows cast onto straight vertical strand above & below (204, 308) -->
+    <linearGradient id="app-shadow-above" x1="204" y1="293" x2="204" y2="263" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#080B1A" stop-opacity="0.58"/>
+      <stop offset="45%" stop-color="#080B1A" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#080B1A" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="app-shadow-below" x1="204" y1="323" x2="204" y2="353" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#080B1A" stop-opacity="0.58"/>
+      <stop offset="45%" stop-color="#080B1A" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#080B1A" stop-opacity="0"/>
+    </linearGradient>
 
-    <!-- Contour-parallel transparent weave crossing masks -->
-    <mask id="app-weft-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
-      <rect width="512" height="512" fill="white"/>
-      <g clip-path="url(#app-clip-upper)">
-        <rect x="128" y="120" width="78" height="248" rx="39" stroke="black" stroke-width="44"/>
-      </g>
-    </mask>
-    <mask id="app-warp-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
-      <rect width="512" height="512" fill="white"/>
-      <g clip-path="url(#app-clip-lower)">
-        <rect x="160" y="314" width="226" height="78" rx="39" stroke="black" stroke-width="44"/>
-      </g>
-    </mask>
+    <!-- Smooth radial specular sheen strictly inside over-passing bar (zero visible edges) -->
+    <radialGradient id="app-weave-glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(204 308) scale(38 22)">
+      <stop offset="0%" stop-color="#DFE4FF" stop-opacity="0.46"/>
+      <stop offset="60%" stop-color="#BCC4FF" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#BCC4FF" stop-opacity="0"/>
+    </radialGradient>
   </defs>
 
   <!-- Rounded squircle app plate -->
@@ -59,25 +53,43 @@
   <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#icon-glow)"/>
   <rect x="26" y="26" width="460" height="460" rx="106" stroke="url(#icon-rim)" stroke-width="4"/>
 
-  <!-- Optically centered interwoven Looma L mark -->
-  <rect
-    x="128"
-    y="120"
-    width="78"
-    height="248"
-    rx="39"
-    stroke="url(#looma-warp)"
+  <!--
+    Exact C1-continuous folded figure-8 "L" ribbon inside squircle:
+      left=124, cx=204, right=388, top=124, cy=308, bottom=388, r=40, stroke=30
+      Optical center = (256, 256). Single perpendicular 90-degree crossing at (204, 308).
+  -->
+
+  <!-- Layer 1: Complete unbroken closed ribbon loop -->
+  <path
+    d="M 204 308
+       L 204 164
+       A 40 40 0 0 0 124 164
+       L 124 268
+       A 40 40 0 0 0 164 308
+       L 348 308
+       A 40 40 0 0 1 348 388
+       L 244 388
+       A 40 40 0 0 1 204 348
+       Z"
+    stroke="url(#app-ribbon)"
     stroke-width="30"
-    mask="url(#app-warp-mask)"
+    stroke-linejoin="round"
   />
-  <rect
-    x="160"
-    y="314"
-    width="226"
-    height="78"
-    rx="39"
-    stroke="url(#looma-weft)"
+
+  <!-- Layer 2: Soft folded shadows cast onto straight vertical strand (x∈[189,219]) -->
+  <rect x="189" y="263" width="30" height="30" fill="url(#app-shadow-above)"/>
+  <rect x="189" y="323" width="30" height="30" fill="url(#app-shadow-below)"/>
+
+  <!-- Layer 3: Over-passing horizontal crossing bar with bit-identical gradient -->
+  <line
+    x1="164"
+    y1="308"
+    x2="250"
+    y2="308"
+    stroke="url(#app-ribbon)"
     stroke-width="30"
-    mask="url(#app-weft-mask)"
   />
+
+  <!-- Layer 4: Smooth specular sheen at the weave crossing -->
+  <rect x="164" y="293" width="86" height="30" fill="url(#app-weave-glow)"/>
 </svg>

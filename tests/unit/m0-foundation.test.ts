@@ -36,13 +36,15 @@ describe('M0 foundation & workspace wiring', () => {
 describe('M0 brand SVG & three-platform icon artifacts', () => {
   const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-  it('contains valid vector SVG sources with mask-based loom weave', () => {
+  it('contains valid vector SVG sources with continuous folded ribbon path', () => {
     const markSvg = fs.readFileSync(path.join(rootDir, 'assets', 'logo.svg'), 'utf8');
     const appSvg = fs.readFileSync(path.join(rootDir, 'assets', 'logo-app-icon.svg'), 'utf8');
     expect(markSvg).toContain('<svg');
-    expect(markSvg).toContain('<mask');
+    expect(markSvg).toContain('<path');
+    expect(markSvg).toContain('<linearGradient');
     expect(appSvg).toContain('<svg');
-    expect(appSvg).toContain('<mask');
+    expect(appSvg).toContain('<path');
+    expect(appSvg).toContain('<linearGradient');
   });
 
   it('generates valid PNG icons across all required sizes', () => {
