@@ -10,6 +10,7 @@
     <a href="CHANGELOG.md">更新日志</a>
   </p>
   <p>
+    <a href="https://github.com/Jasper-Zou/Looma/actions/workflows/ci.yml"><img src="https://github.com/Jasper-Zou/Looma/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <img src="https://img.shields.io/badge/license-MIT-5E6AD2.svg" alt="License: MIT" />
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-10B981.svg" alt="Platforms" />
     <img src="https://img.shields.io/badge/architecture-All%20is%20Plugin-7C86F7.svg" alt="All is Plugin" />
@@ -72,7 +73,7 @@
 
 ## 下载安装与绿色便携版
 
-前往本仓库的 **Releases** 页面下载对应平台产物（每次推送 `v*` 标签由 GitHub Actions 自动构建发布）：
+前往 [GitHub Releases](https://github.com/Jasper-Zou/Looma/releases) 下载对应平台产物（每次推送 `v*` 标签由 GitHub Actions 自动构建发布）：
 
 - **Windows**：
   - 安装版：`Looma-Setup-<version>-win-x64.exe`（NSIS 向导安装，支持自定义安装路径与 `.md` / `.draw.svg` 关联）

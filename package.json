@@ -6,6 +6,11 @@
   "description": "Looma — A minimalist, strictly plugin-first cross-platform Markdown editor",
   "author": "Looma Contributors",
   "license": "MIT",
+  "homepage": "https://github.com/Jasper-Zou/Looma",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Jasper-Zou/Looma.git"
+  },
   "packageManager": "pnpm@10.34.10",
   "engines": {
     "node": ">=20.0.0",

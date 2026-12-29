@@ -10,6 +10,7 @@
     <a href="CHANGELOG.md">Changelog</a>
   </p>
   <p>
+    <a href="https://github.com/Jasper-Zou/Looma/actions/workflows/ci.yml"><img src="https://github.com/Jasper-Zou/Looma/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <img src="https://img.shields.io/badge/license-MIT-5E6AD2.svg" alt="License: MIT" />
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-10B981.svg" alt="Platforms" />
     <img src="https://img.shields.io/badge/architecture-All%20is%20Plugin-7C86F7.svg" alt="All is Plugin" />
@@ -96,7 +97,7 @@ Any plugin can register a higher-priority `IWorkbenchShell` to replace the entir
 
 ## Installation & Portable Mode
 
-Download pre-built binaries from the repository's **Releases** page (published automatically on every `v*` tag):
+Download pre-built binaries from [GitHub Releases](https://github.com/Jasper-Zou/Looma/releases) (published automatically on every `v*` tag):
 
 - **Windows**: `Looma-Setup-<version>-win-x64.exe` (NSIS installer) or `Looma-<version>-win-x64-portable.zip` (**Green Portable Edition** — unzip anywhere and run `Looma.exe`, zero registry writes, all data saved in `./UserData/`).
 - **macOS**: `Looma-<version>-mac-arm64.dmg` (Apple Silicon) / `Looma-<version>-mac-x64.dmg` (Intel).
