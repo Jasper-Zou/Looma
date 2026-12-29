@@ -1,0 +1,596 @@
+import type {
+  BlockWidgetMatch,
+  InlineWidgetMatch,
+  IPlugin,
+  PluginContext,
+  PluginManifest,
+  TextChange,
+} from '@looma/plugin-sdk';
+
+export const manifest: PluginManifest = {
+  id: 'example.inline-actions',
+  name: '正文交互按钮与行内状态胶囊（平面 C 示范）',
+  version: '1.0.0',
+  apiVersion: '^1.0.0',
+  engines: { looma: '^1.0.0' },
+  kind: 'builtin',
+  main: 'src/index.ts',
+  description:
+    '支持 :::actions 块级多按钮面板、[status:TODO] 行内点击切换状态胶囊与 [btn:文字|cmd:...] 行内按钮；全部变更走统一文档事务并支持 Ctrl+Z 撤销。',
+  author: 'Looma Examples',
+  license: 'MIT',
+  capabilities: ['doc.widget', 'style.tokens'],
+  defaultEnabled: true,
+  essentialInSafeMode: false,
+};
+
+export interface ParsedActionItem {
+  readonly label: string;
+  readonly spec: string;
+  readonly lineOffset: number;
+  readonly lineLength: number;
+}
+
+const STATUS_CYCLE = ['TODO', 'DOING', 'DONE', 'BLOCKED'] as const;
+type StatusKind = (typeof STATUS_CYCLE)[number];
+
+const STATUS_META: Record<
+  StatusKind,
+  { readonly text: string; readonly bg: string; readonly fg: string; readonly border: string }
+> = {
+  TODO: {
+    text: '○ 待办 TODO',
+    bg: 'rgba(94, 106, 210, 0.12)',
+    fg: '#5E6AD2',
+    border: 'rgba(94, 106, 210, 0.34)',
+  },
+  DOING: {
+    text: '◔ 进行中 DOING',
+    bg: 'rgba(217, 119, 6, 0.14)',
+    fg: '#D97706',
+    border: 'rgba(217, 119, 6, 0.38)',
+  },
+  DONE: {
+    text: '● 已完成 DONE',
+    bg: 'rgba(22, 163, 74, 0.14)',
+    fg: '#16A34A',
+    border: 'rgba(22, 163, 74, 0.38)',
+  },
+  BLOCKED: {
+    text: '✕ 已阻塞 BLOCKED',
+    bg: 'rgba(220, 38, 38, 0.14)',
+    fg: '#DC2626',
+    border: 'rgba(220, 38, 38, 0.38)',
+  },
+};
+
+export function parseActionsBlock(rawText: string): ParsedActionItem[] {
+  const items: ParsedActionItem[] = [];
+  const lines = rawText.split('\n');
+  let offset = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? '';
+    if (i > 0 && i < lines.length - 1) {
+      const m = /^\s*[-*]\s+([^|\n]+?)\s*\|\s*(.+?)\s*$/.exec(line);
+      if (m) {
+        items.push({
+          label: (m[1] ?? '').trim(),
+          spec: (m[2] ?? '').trim(),
+          lineOffset: offset,
+          lineLength: line.length,
+        });
+      }
+    }
+    offset += line.length + 1;
+  }
+  return items;
+}
+
+export function matchActionsBlocks(docText: string): BlockWidgetMatch[] {
+  const matches: BlockWidgetMatch[] = [];
+  const re = /(?:^|\n)(:::actions[ \t]*\n[\s\S]*?\n:::)(?=\n|$)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(docText)) !== null) {
+    const full = m[1] ?? '';
+    const leadLen = m[0].startsWith('\n') ? 1 : 0;
+    const from = m.index + leadLen;
+    const to = from + full.length;
+    matches.push({
+      from,
+      to,
+      rawText: full,
+      language: 'actions',
+      data: parseActionsBlock(full),
+    });
+  }
+  return matches;
+}
+
+function getInlineCodeRanges(lineText: string): Array<{ from: number; to: number }> {
+  const ranges: Array<{ from: number; to: number }> = [];
+  const re = /`[^`\n]+`/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(lineText)) !== null) {
+    ranges.push({ from: m.index, to: m.index + m[0].length });
+  }
+  return ranges;
+}
+
+function isInsideCode(
+  start: number,
+  end: number,
+  codeRanges: ReadonlyArray<{ from: number; to: number }>,
+): boolean {
+  return codeRanges.some((r) => start >= r.from && end <= r.to);
+}
+
+export function matchInlineStatusAndButtons(
+  lineText: string,
+  lineFrom: number,
+): InlineWidgetMatch[] {
+  const matches: InlineWidgetMatch[] = [];
+  const codeRanges = getInlineCodeRanges(lineText);
+
+  const statusRe = /\[status:(TODO|DOING|DONE|BLOCKED)\]/gi;
+  let sm: RegExpExecArray | null;
+  while ((sm = statusRe.exec(lineText)) !== null) {
+    const start = sm.index;
+    const end = start + sm[0].length;
+    if (isInsideCode(start, end, codeRanges)) continue;
+    const status = (sm[1] ?? 'TODO').toUpperCase() as StatusKind;
+    matches.push({
+      from: lineFrom + start,
+      to: lineFrom + end,
+      rawText: sm[0],
+      data: { kind: 'status', status },
+    });
+  }
+
+  const btnRe = /\[btn:([^|\]]+?)\|([^\]]+?)\]/g;
+  let bm: RegExpExecArray | null;
+  while ((bm = btnRe.exec(lineText)) !== null) {
+    const start = bm.index;
+    const end = start + bm[0].length;
+    if (isInsideCode(start, end, codeRanges)) continue;
+    matches.push({
+      from: lineFrom + start,
+      to: lineFrom + end,
+      rawText: bm[0],
+      data: {
+        kind: 'button',
+        label: (bm[1] ?? '').trim(),
+        spec: (bm[2] ?? '').trim(),
+      },
+    });
+  }
+
+  return matches.sort((a, b) => a.from - b.from);
+}
+
+function formatNow(): string {
+  const d = new Date();
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+export function nextStatus(current: StatusKind): StatusKind {
+  const idx = STATUS_CYCLE.indexOf(current);
+  return STATUS_CYCLE[(idx + 1) % STATUS_CYCLE.length] ?? 'TODO';
+}
+
+const DEFAULT_ACTIONS_TEMPLATE = [
+  ':::actions',
+  '- 切换左侧栏 | cmd:view.toggleSidebar',
+  '- 全部任务标已完成 | replace:- [ ]=>- [x]',
+  '- 插入当前时间 | insert:timestamp',
+  '- 追加新待办 | append:- [ ] 新增行动项',
+  ':::',
+].join('\n');
+
+export const plugin: IPlugin = {
+  activate(ctx: PluginContext): void {
+    // Scoped styling for interactive pills & action buttons
+    ctx.subscriptions.add(
+      ctx.styles.registerScopedCss(
+        'inline-actions',
+        `
+.looma-actions-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+}
+.looma-actions-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--looma-fg-muted);
+}
+.looma-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.looma-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  background: var(--looma-bg-canvas);
+  color: var(--looma-fg-primary);
+  border: 1px solid var(--looma-border-strong);
+  transition: transform 0.1s ease, border-color 0.15s ease, background 0.15s ease;
+}
+.looma-action-btn:hover {
+  border-color: var(--looma-accent);
+  background: var(--looma-accent-soft);
+  color: var(--looma-accent);
+  transform: translateY(-1px);
+}
+.looma-inline-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 9px;
+  margin: 0 2px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
+  cursor: pointer;
+  vertical-align: baseline;
+  transition: filter 0.12s ease, transform 0.1s ease;
+}
+.looma-inline-status-pill:hover {
+  filter: brightness(1.06);
+  transform: translateY(-0.5px);
+}
+.looma-inline-cmd-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 9px;
+  margin: 0 2px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  background: var(--looma-accent-soft);
+  color: var(--looma-accent);
+  border: 1px solid color-mix(in srgb, var(--looma-accent) 35%, transparent);
+}
+.looma-inline-cmd-btn:hover {
+  background: var(--looma-accent);
+  color: var(--looma-accent-fg);
+}
+        `,
+        manifest.id,
+      ),
+    );
+
+    // Helper: run action spec (`cmd:`, `insert:`, `append:`, `replace:`, `toggle:`)
+    const runActionSpec = async (
+      spec: string,
+      opts: {
+        readonly docId: string;
+        readonly blockFrom: number;
+        readonly blockTo: number;
+        readonly item?: ParsedActionItem;
+        readonly commit: (changes: ReadonlyArray<TextChange>) => void;
+        readonly executeCommand: (cmdId: string, ...args: unknown[]) => Promise<unknown>;
+      },
+    ): Promise<void> => {
+      if (spec.startsWith('cmd:')) {
+        const cmdId = spec.slice(4).trim();
+        if (cmdId) {
+          await opts.executeCommand(cmdId);
+        }
+        return;
+      }
+
+      if (spec === 'insert:timestamp') {
+        const stamp = `\n- 🕒 ${formatNow()}`;
+        opts.commit([{ from: opts.blockTo, to: opts.blockTo, insert: stamp }]);
+        ctx.notifications.notify('success', '已通过统一文档事务插入时间戳（支持 Ctrl+Z 撤销）');
+        return;
+      }
+
+      if (spec.startsWith('insert:')) {
+        const text = spec.slice(7);
+        opts.commit([{ from: opts.blockTo, to: opts.blockTo, insert: text }]);
+        return;
+      }
+
+      if (spec.startsWith('append:')) {
+        const line = `\n${spec.slice(7)}`;
+        opts.commit([{ from: opts.blockTo, to: opts.blockTo, insert: line }]);
+        return;
+      }
+
+      if (spec.startsWith('replace:')) {
+        const body = spec.slice(8);
+        const sep = body.indexOf('=>');
+        if (sep < 0) return;
+        const fromStr = body.slice(0, sep);
+        const toStr = body.slice(sep + 2);
+        const doc = ctx.documents.getDocument(opts.docId);
+        if (!doc || !fromStr) return;
+
+        // Replace all occurrences outside the :::actions block itself so the button stays intact
+        const changes: TextChange[] = [];
+        let cursor = 0;
+        while (cursor <= doc.content.length) {
+          const hit = doc.content.indexOf(fromStr, cursor);
+          if (hit === -1) break;
+          const hitEnd = hit + fromStr.length;
+          const overlapsBlock = hit < opts.blockTo && hitEnd > opts.blockFrom;
+          if (!overlapsBlock) {
+            changes.push({ from: hit, to: hitEnd, insert: toStr });
+          }
+          cursor = hitEnd;
+        }
+
+        if (changes.length > 0) {
+          opts.commit(changes);
+          ctx.notifications.notify(
+            'success',
+            `已原子替换 ${changes.length} 处内容（支持 Ctrl+Z 一键撤销）`,
+          );
+        } else {
+          ctx.notifications.notify('info', `未在正文中找到可替换项「${fromStr}」`);
+        }
+        return;
+      }
+
+      if (spec.startsWith('toggle:') && opts.item) {
+        const [a, b] = spec.slice(7).split('|');
+        if (!a || !b) return;
+        const nextLabel = opts.item.label.includes(a)
+          ? opts.item.label.replace(a, b)
+          : opts.item.label.includes(b)
+            ? opts.item.label.replace(b, a)
+            : `${opts.item.label} (${a})`;
+        const lineStart = opts.blockFrom + opts.item.lineOffset;
+        const lineEnd = lineStart + opts.item.lineLength;
+        opts.commit([{ from: lineStart, to: lineEnd, insert: `- ${nextLabel} | ${spec}` }]);
+      }
+    };
+
+    // 1. Register Plane C Block Widget (`:::actions ... :::`)
+    ctx.subscriptions.add(
+      ctx.docExtensions.registerBlockWidget({
+        id: 'example.inline-actions.block',
+        pluginId: manifest.id,
+        priority: 50,
+        match: (docText) => matchActionsBlocks(docText),
+        render: (renderCtx) => {
+          const items = (renderCtx.match.data as ParsedActionItem[]) ?? [];
+          const root = document.createElement('div');
+          root.className = 'looma-actions-card';
+          root.setAttribute('data-looma-actions-block', 'true');
+
+          const header = document.createElement('div');
+          header.className = 'looma-actions-header';
+          header.textContent = '⚡ 活文档交互操作栏（点击触发命令或原地事务更新，可 Ctrl+Z 撤销）';
+          root.appendChild(header);
+
+          const row = document.createElement('div');
+          row.className = 'looma-actions-row';
+
+          for (const item of items) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'looma-action-btn';
+            btn.textContent = item.label;
+            btn.setAttribute('data-looma-action-spec', item.spec);
+            btn.addEventListener('mousedown', (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              void runActionSpec(item.spec, {
+                docId: renderCtx.docId,
+                blockFrom: renderCtx.match.from,
+                blockTo: renderCtx.match.to,
+                item,
+                commit: renderCtx.commit,
+                executeCommand: renderCtx.executeCommand,
+              });
+            });
+            row.appendChild(btn);
+          }
+
+          if (items.length === 0) {
+            const empty = document.createElement('span');
+            empty.style.fontSize = '12px';
+            empty.style.color = 'var(--looma-fg-muted)';
+            empty.textContent = '暂无动作条目，点击右上角「源码」添加 `- 按钮名 | cmd:命令ID`';
+            row.appendChild(empty);
+          }
+
+          root.appendChild(row);
+          return root;
+        },
+      }),
+    );
+
+    // 2. Register Plane C Inline Widget (`[status:TODO]` & `[btn:Label|cmd:...]`)
+    ctx.subscriptions.add(
+      ctx.docExtensions.registerInlineWidget({
+        id: 'example.inline-actions.inline',
+        pluginId: manifest.id,
+        priority: 50,
+        matchLine: (lineText, lineFrom) => matchInlineStatusAndButtons(lineText, lineFrom),
+        render: (renderCtx) => {
+          const data = renderCtx.match.data as
+            | { readonly kind: 'status'; readonly status: StatusKind }
+            | { readonly kind: 'button'; readonly label: string; readonly spec: string };
+
+          if (data.kind === 'status') {
+            const meta = STATUS_META[data.status] ?? STATUS_META.TODO;
+            const pill = document.createElement('button');
+            pill.type = 'button';
+            pill.className = 'looma-inline-status-pill';
+            pill.textContent = meta.text;
+            pill.title = '点击原地切换状态（支持 Ctrl+Z 撤销）';
+            pill.style.background = meta.bg;
+            pill.style.color = meta.fg;
+            pill.style.border = `1px solid ${meta.border}`;
+            pill.setAttribute('data-looma-status-pill', data.status);
+            pill.addEventListener('mousedown', (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              const next = nextStatus(data.status);
+              renderCtx.commit([
+                {
+                  from: renderCtx.match.from,
+                  to: renderCtx.match.to,
+                  insert: `[status:${next}]`,
+                },
+              ]);
+            });
+            return pill;
+          }
+
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'looma-inline-cmd-btn';
+          btn.textContent = `⚡ ${data.label}`;
+          btn.title = `执行动作：${data.spec}`;
+          btn.setAttribute('data-looma-inline-btn', data.label);
+          btn.addEventListener('mousedown', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            void runActionSpec(data.spec, {
+              docId: renderCtx.docId,
+              blockFrom: renderCtx.match.from,
+              blockTo: renderCtx.match.to,
+              commit: renderCtx.commit,
+              executeCommand: renderCtx.executeCommand,
+            });
+          });
+          return btn;
+        },
+      }),
+    );
+
+    // 3. Slash `/` menu items & Command Palette commands
+    ctx.subscriptions.add(
+      ctx.docExtensions.registerSlashMenuItem({
+        id: 'example.slash.actions',
+        pluginId: manifest.id,
+        label: '多按钮操作栏 (:::actions)',
+        keywords: ['actions', 'button', 'toolbar', 'anniu', '按钮', '操作栏'],
+        description: '插入可点击触发命令或修改文档的块级按钮面板',
+        order: 30,
+        execute: ({ docId, range, dispatch }) => {
+          const insert = `${DEFAULT_ACTIONS_TEMPLATE}\n`;
+          dispatch({
+            docId,
+            changes: [{ from: range.from, to: range.to, insert }],
+            selection: { anchor: range.from + insert.length },
+            origin: `plugin:${manifest.id}`,
+            addToHistory: true,
+          });
+        },
+      }),
+    );
+
+    ctx.subscriptions.add(
+      ctx.docExtensions.registerSlashMenuItem({
+        id: 'example.slash.status',
+        pluginId: manifest.id,
+        label: '行内状态切换胶囊 ([status:TODO])',
+        keywords: ['status', 'badge', 'pill', 'todo', 'zhuangtai', '状态'],
+        description: '插入可原地点击切换 TODO/DOING/DONE 的交互胶囊',
+        order: 31,
+        execute: ({ docId, range, dispatch }) => {
+          const insert = '[status:TODO] ';
+          dispatch({
+            docId,
+            changes: [{ from: range.from, to: range.to, insert }],
+            selection: { anchor: range.from + insert.length },
+            origin: `plugin:${manifest.id}`,
+            addToHistory: true,
+          });
+        },
+      }),
+    );
+
+    ctx.subscriptions.add(
+      ctx.docExtensions.registerSlashMenuItem({
+        id: 'example.slash.inlineBtn',
+        pluginId: manifest.id,
+        label: '行内命令按钮 ([btn:...])',
+        keywords: ['btn', 'inline', 'command', '行内按钮'],
+        description: '在句子中插入可直接触发内核命令的微件按钮',
+        order: 32,
+        execute: ({ docId, range, dispatch }) => {
+          const insert = '[btn:切换侧栏|cmd:view.toggleSidebar] ';
+          dispatch({
+            docId,
+            changes: [{ from: range.from, to: range.to, insert }],
+            selection: { anchor: range.from + insert.length },
+            origin: `plugin:${manifest.id}`,
+            addToHistory: true,
+          });
+        },
+      }),
+    );
+
+    ctx.subscriptions.add(
+      ctx.commands.register(
+        {
+          id: 'actions.insertToolbar',
+          title: '插入多按钮交互操作栏 (:::actions)',
+          category: '活文档',
+          when: 'hasActiveDoc',
+        },
+        () => {
+          const doc = ctx.documents.getActiveDocument();
+          if (!doc) return;
+          const pos = doc.selectionHead ?? doc.content.length;
+          const prefix = pos > 0 && doc.content[pos - 1] !== '\n' ? '\n' : '';
+          const insert = `${prefix}${DEFAULT_ACTIONS_TEMPLATE}\n`;
+          ctx.docExtensions.dispatchTransaction({
+            docId: doc.id,
+            changes: [{ from: pos, to: pos, insert }],
+            selection: { anchor: pos + insert.length },
+            origin: `plugin:${manifest.id}`,
+            addToHistory: true,
+          });
+        },
+        manifest.id,
+      ),
+    );
+
+    ctx.subscriptions.add(
+      ctx.commands.register(
+        {
+          id: 'actions.insertStatusPill',
+          title: '插入行内状态胶囊 ([status:TODO])',
+          category: '活文档',
+          when: 'hasActiveDoc',
+        },
+        () => {
+          const doc = ctx.documents.getActiveDocument();
+          if (!doc) return;
+          const pos = doc.selectionHead ?? doc.content.length;
+          const insert = '[status:TODO] ';
+          ctx.docExtensions.dispatchTransaction({
+            docId: doc.id,
+            changes: [{ from: pos, to: pos, insert }],
+            selection: { anchor: pos + insert.length },
+            origin: `plugin:${manifest.id}`,
+            addToHistory: true,
+          });
+        },
+        manifest.id,
+      ),
+    );
+  },
+};

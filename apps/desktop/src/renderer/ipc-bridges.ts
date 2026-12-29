@@ -77,6 +77,7 @@ export function createDesktopHostBridge(api: LoomaDesktopPreloadApi): IDesktopHo
     clearDrafts: async () => {
       await api.drafts.clear();
     },
+    getDefaultPluginsDir: () => api.plugins.getDefaultDir(),
     scanExternalPluginDir: (dir) => api.plugins.scanDir(dir),
     readExternalPluginCode: (entryPath) => api.plugins.readCode(entryPath),
     onDeepLink: (listener) => toDisposable(api.events.onDeepLink(listener)),

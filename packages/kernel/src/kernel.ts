@@ -85,6 +85,7 @@ export class LoomaKernel {
   readonly shellHost: ShellHost;
   readonly profiles: ProfileService;
   readonly plugins: PluginManager;
+  private readonly docContextSub: { dispose(): void };
 
   constructor(options: KernelOptions = {}) {
     this.services = new ServiceRegistry();
@@ -164,6 +165,14 @@ export class LoomaKernel {
     if (options.vfs) {
       this.services.register(VfsServiceToken, options.vfs, { pluginId: 'kernel', priority: -100 });
     }
+
+    const syncDocumentContext = (): void => {
+      const active = this.documents.getActiveDocument();
+      this.contextKeys.set('hasActiveDoc', Boolean(active));
+      this.contextKeys.set('activeViewMode', active?.viewMode ?? 'none');
+    };
+    syncDocumentContext();
+    this.docContextSub = this.documents.onDidChange(syncDocumentContext);
   }
 
   private createPluginContext(
@@ -198,6 +207,7 @@ export class LoomaKernel {
   }
 
   dispose(): void {
+    this.docContextSub.dispose();
     this.shellHost.dispose();
   }
 }

@@ -101,6 +101,7 @@ export interface LoomaDesktopPreloadApi {
     clear(): Promise<boolean>;
   };
   plugins: {
+    getDefaultDir(): Promise<string>;
     scanDir(dir: string): Promise<ReadonlyArray<ExternalPluginScanItem>>;
     readCode(entryPath: string): Promise<string>;
   };
@@ -176,6 +177,7 @@ const api: LoomaDesktopPreloadApi = {
     clear: () => ipcRenderer.invoke('draft:clear'),
   },
   plugins: {
+    getDefaultDir: () => ipcRenderer.invoke('plugins:get-default-dir'),
     scanDir: (dir) => ipcRenderer.invoke('plugins:scan-dir', dir),
     readCode: (entryPath) => ipcRenderer.invoke('plugins:read-code', entryPath),
   },

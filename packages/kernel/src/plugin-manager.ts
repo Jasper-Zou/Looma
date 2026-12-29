@@ -110,14 +110,15 @@ export class PluginManager implements IPluginManager {
       throw new Error(`Plugin already registered: "${manifest.id}"`);
     }
 
-    const compatible = isApiVersionCompatible(manifest.apiVersion, this.deps.sdkVersion);
+    const requiredApi = manifest.engines?.looma ?? manifest.apiVersion;
+    const compatible = isApiVersionCompatible(requiredApi, this.deps.sdkVersion);
     const entry: PluginEntry = {
       manifest,
       plugin,
       status: compatible ? 'registered' : 'incompatible',
       error: compatible
         ? undefined
-        : `Incompatible apiVersion "${manifest.apiVersion}" (SDK is ${this.deps.sdkVersion ?? LOOMA_SDK_API_VERSION})`,
+        : `Incompatible apiVersion "${requiredApi}" (SDK is ${this.deps.sdkVersion ?? LOOMA_SDK_API_VERSION})`,
       faultCount: 0,
       sourceDir: options?.sourceDir,
       loader: options?.loader,

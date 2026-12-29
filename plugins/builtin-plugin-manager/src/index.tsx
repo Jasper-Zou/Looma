@@ -357,7 +357,7 @@ function PluginManagerModal({ ctx }: { readonly ctx: PluginContext }): React.Rea
 
 export const plugin: IPlugin = {
   activate(ctx: PluginContext): void {
-    const loadExternalFromDir = async (dir: string): Promise<number> => {
+    const loadExternalFromDir = async (dir: string, persistDir = true): Promise<number> => {
       const desktop = ctx.services.tryGet(DesktopBridgeToken);
       const pm = ctx.services.tryGet(PluginManagerToken);
       if (!desktop || !pm) return 0;
@@ -368,7 +368,20 @@ export const plugin: IPlugin = {
       for (const item of scanned) {
         const loader: ExternalPluginLoader = async () => {
           const code = await desktop.readExternalPluginCode(item.entryPath);
-          return loadExternalModuleFromCode(code);
+          const rawPlugin = await loadExternalModuleFromCode(code);
+          const css = item.stylePath ? await desktop.readExternalPluginCode(item.stylePath) : null;
+          if (!css) return rawPlugin;
+          return {
+            async activate(pluginCtx) {
+              pluginCtx.subscriptions.add(
+                pluginCtx.styles.registerScopedCss('styles', css, pluginCtx.manifest.id),
+              );
+              await rawPlugin.activate(pluginCtx);
+            },
+            async deactivate() {
+              await rawPlugin.deactivate?.();
+            },
+          };
         };
 
         try {
@@ -391,7 +404,7 @@ export const plugin: IPlugin = {
         }
       }
 
-      if (loadedCount > 0) {
+      if (loadedCount > 0 && persistDir) {
         const savedDirs = new Set(ctx.config.get<string[]>('externalDirs', []) ?? []);
         savedDirs.add(dir);
         ctx.config.set('externalDirs', Array.from(savedDirs));
@@ -399,11 +412,33 @@ export const plugin: IPlugin = {
       return loadedCount;
     };
 
-    // Auto-restore previously registered external plugin directories
+    // Auto-discover plugins in standard <UserData>/plugins/ directory (Marketplace V1.1 ready)
+    const desktopOnBoot = ctx.services.tryGet(DesktopBridgeToken);
+    if (desktopOnBoot) {
+      void desktopOnBoot.getDefaultPluginsDir().then((defaultDir) => {
+        if (defaultDir) void loadExternalFromDir(defaultDir, false);
+      });
+    }
+
+    // Auto-restore previously registered external development plugin directories
     const savedDirs = ctx.config.get<string[]>('externalDirs', []) ?? [];
     for (const dir of savedDirs) {
-      void loadExternalFromDir(dir);
+      void loadExternalFromDir(dir, false);
     }
+
+    // Persist final enabled map cleanly on close (skip when Safe Mode is active)
+    ctx.subscriptions.add(
+      ctx.events.onAfter(
+        'app:before-close',
+        () => {
+          const pm = ctx.services.tryGet(PluginManagerToken);
+          if (pm && !pm.isSafeMode()) {
+            ctx.config.set('enabledMap', pm.getEnabledMap());
+          }
+        },
+        { pluginId: manifest.id },
+      ),
+    );
 
     ctx.subscriptions.add(
       ctx.commands.register(

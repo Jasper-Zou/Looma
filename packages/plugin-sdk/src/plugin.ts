@@ -45,10 +45,18 @@ export interface PluginManifest {
   readonly version: string;
   /** SemVer compatibility range against LOOMA_SDK_API_VERSION (e.g. "^1.0.0"). */
   readonly apiVersion: string;
+  /** Optional marketplace-ready engine range (preferred alias for future registry plugins). */
+  readonly engines?: { readonly looma?: string };
   readonly kind: 'builtin' | 'external';
   readonly main: string;
+  /** Optional relative CSS stylesheet path loaded & scoped automatically for external plugins. */
+  readonly styles?: string;
   readonly description?: string;
   readonly author?: string;
+  readonly repository?: string;
+  readonly homepage?: string;
+  readonly license?: string;
+  readonly keywords?: ReadonlyArray<string>;
   readonly dependencies?: ReadonlyArray<string>;
   readonly capabilities?: ReadonlyArray<PluginCapability>;
   readonly defaultEnabled?: boolean;

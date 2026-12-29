@@ -24,6 +24,11 @@ import * as builtinSettingsCenter from '@looma/plugins/builtin-settings-center/s
 import * as builtinPluginManager from '@looma/plugins/builtin-plugin-manager/src/index.tsx';
 import * as builtinSessionGuard from '@looma/plugins/builtin-session-guard/src/index.tsx';
 
+// V1.0 Flexibility-Proof Example Plugins (100% public @looma/plugin-sdk, zero special privileges)
+import * as exampleShellZen from '@looma/plugins/example-shell-zen/src/index.tsx';
+import * as exampleInlineActions from '@looma/plugins/example-inline-actions/src/index.ts';
+import * as exampleInlineSketch from '@looma/plugins/example-inline-sketch/src/index.ts';
+
 const BUILTIN_PLUGINS: ReadonlyArray<{
   readonly manifest: PluginManifest;
   readonly plugin: IPlugin;
@@ -39,6 +44,9 @@ const BUILTIN_PLUGINS: ReadonlyArray<{
   builtinSettingsCenter,
   builtinPluginManager,
   builtinSessionGuard,
+  exampleShellZen,
+  exampleInlineActions,
+  exampleInlineSketch,
 ];
 
 async function bootstrap(): Promise<void> {

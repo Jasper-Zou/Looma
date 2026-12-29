@@ -1,0 +1,18 @@
+{
+  "id": "community.starter-reading-time",
+  "name": "阅读时长与提示卡片（外部插件脚手架）",
+  "version": "1.0.0",
+  "apiVersion": "^1.0.0",
+  "engines": {
+    "looma": "^1.0.0"
+  },
+  "kind": "external",
+  "main": "index.js",
+  "styles": "styles.css",
+  "description": "零编译外部本地插件示例：在状态栏显示预估阅读时间，并注册 /callout 斜杠插入命令（支持 F8 免重启热重载）。",
+  "author": "Looma Community",
+  "license": "MIT",
+  "repository": "https://github.com/looma-editor/looma-plugin-starter",
+  "keywords": ["starter", "reading-time", "callout"],
+  "capabilities": ["ui.slot", "doc.widget", "style.tokens"]
+}

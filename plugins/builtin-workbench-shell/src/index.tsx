@@ -74,11 +74,15 @@ function ViewMountContainer({
   useEffect(() => {
     const container = hostRef.current;
     if (!container || !activeProvider) return;
-    container.innerHTML = '';
-    const sub = activeProvider.mount({ container, doc });
+    // Isolate each ViewProvider mount in its own DOM node so async React root.unmount()
+    // from a previous provider can never wipe a newly mounted provider's DOM.
+    const mountNode = document.createElement('div');
+    mountNode.className = 'h-full w-full';
+    container.appendChild(mountNode);
+    const sub = activeProvider.mount({ container: mountNode, doc });
     return () => {
       sub.dispose();
-      container.innerHTML = '';
+      mountNode.remove();
     };
   }, [activeProvider?.id, doc.id]);
 

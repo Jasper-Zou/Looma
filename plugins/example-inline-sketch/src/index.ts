@@ -1,0 +1,388 @@
+import {
+  DesktopBridgeToken,
+  toDisposable,
+  VfsServiceToken,
+  type BlockWidgetMatch,
+  type IPlugin,
+  type PluginContext,
+  type PluginManifest,
+} from '@looma/plugin-sdk';
+import { createSketchBoardDOM } from './sketch-board.ts';
+import {
+  createEmptySketch,
+  parseSketchFromSvg,
+  serializeSketchToSvg,
+  type SketchDocument,
+} from './sketch-codec.ts';
+
+export const manifest: PluginManifest = {
+  id: 'example.inline-sketch',
+  name: '原位矢量画板 (.draw.svg 平面 C/D 示范)',
+  version: '1.0.0',
+  apiVersion: '^1.0.0',
+  engines: { looma: '^1.0.0' },
+  kind: 'builtin',
+  main: 'src/index.ts',
+  description:
+    '遵循 Living Markdown 规范：标准 ![](*.draw.svg) 图片在 Looma 内可直接原位手绘/画框/箭头/文字并无损保存回合法 SVG；同时也为 .draw.svg 文件提供独立编辑视角。',
+  author: 'Looma Examples',
+  license: 'MIT',
+  capabilities: ['doc.widget', 'view.provider', 'vfs.read', 'vfs.write', 'style.tokens'],
+  defaultEnabled: true,
+  essentialInSafeMode: false,
+};
+
+export interface SketchMatchData {
+  readonly alt: string;
+  readonly src: string;
+}
+
+export function matchDrawSvgBlocks(docText: string): BlockWidgetMatch[] {
+  const matches: BlockWidgetMatch[] = [];
+  const re = /(?:^|\n)(!\[([^\]\n]*)\]\(([^)\n]+\.draw\.svg)\)[ \t]*)(?=\n|$)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(docText)) !== null) {
+    const full = m[1] ?? '';
+    const leadLen = m[0].startsWith('\n') ? 1 : 0;
+    const from = m.index + leadLen;
+    const to = from + full.length;
+    matches.push({
+      from,
+      to,
+      rawText: full,
+      language: 'draw.svg',
+      data: {
+        alt: (m[2] ?? '').trim() || '矢量画板',
+        src: (m[3] ?? '').trim(),
+      } satisfies SketchMatchData,
+    });
+  }
+  return matches;
+}
+
+export function resolveLocalSketchPath(src: string, docPath: string | null): string | null {
+  if (!src) return null;
+  if (/^https?:|^data:/i.test(src)) return null;
+  if (src.startsWith('file:///')) {
+    const stripped = decodeURIComponent(src.slice('file:///'.length));
+    // Windows drive letter (e.g. D:/foo) vs POSIX (/Users/foo)
+    return /^[a-zA-Z]:/.test(stripped) ? stripped : `/${stripped}`;
+  }
+  if (/^[a-zA-Z]:[\\/]/.test(src) || src.startsWith('/')) {
+    return src;
+  }
+  if (!docPath) return null;
+  const baseDir = docPath.replace(/[\\/][^\\/]+$/, '');
+  return `${baseDir}/${src.replace(/^\.\//, '')}`;
+}
+
+export const plugin: IPlugin = {
+  activate(ctx: PluginContext): void {
+    // In-memory cache so untitled/headless sessions reflect edits immediately
+    const memoryCache = new Map<string, SketchDocument>();
+
+    ctx.subscriptions.add(
+      ctx.styles.registerScopedCss(
+        'inline-sketch',
+        `
+.looma-sketch-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+}
+.looma-sketch-full {
+  height: 100%;
+  padding: 18px 24px;
+  background: var(--looma-bg-canvas);
+}
+.looma-sketch-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-right: 44px;
+}
+.looma-sketch-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--looma-fg-primary);
+  margin-right: 4px;
+}
+.looma-sketch-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--looma-bg-sidebar);
+  border: 1px solid var(--looma-border-subtle);
+}
+.looma-sketch-actions {
+  margin-left: auto;
+  background: transparent;
+  border: none;
+  padding: 0;
+  gap: 6px;
+}
+.looma-sketch-btn {
+  padding: 3px 9px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  background: transparent;
+  color: var(--looma-fg-secondary);
+  border: 1px solid transparent;
+  transition: all 0.12s ease;
+}
+.looma-sketch-btn:hover {
+  background: var(--looma-bg-hover);
+  color: var(--looma-fg-primary);
+}
+.looma-sketch-btn.is-active {
+  background: var(--looma-bg-elevated);
+  color: var(--looma-accent);
+  border-color: var(--looma-border-strong);
+  box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+}
+.looma-sketch-btn-primary {
+  background: var(--looma-accent);
+  color: var(--looma-accent-fg);
+}
+.looma-sketch-btn-primary:hover {
+  background: var(--looma-accent);
+  color: var(--looma-accent-fg);
+  opacity: 0.9;
+}
+.looma-sketch-color {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  cursor: pointer;
+  margin: 0 2px;
+}
+.looma-sketch-color.is-active {
+  transform: scale(1.18);
+  border-color: var(--looma-fg-primary);
+}
+.looma-sketch-status {
+  font-size: 11px;
+  color: var(--looma-fg-muted);
+  margin-right: 4px;
+}
+.looma-sketch-stage {
+  position: relative;
+  width: 100%;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--looma-border-subtle);
+  background: #FFFFFF;
+}
+.looma-sketch-full .looma-sketch-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.looma-sketch-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 360px;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+.looma-sketch-full .looma-sketch-svg {
+  max-height: 100%;
+  height: 100%;
+}
+.looma-sketch-text-input {
+  position: absolute;
+  z-index: 20;
+  width: 170px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  background: #FFFFFF;
+  color: #14151A;
+  border: 1.5px solid var(--looma-accent);
+  box-shadow: 0 6px 18px rgba(0,0,0,0.16);
+  outline: none;
+}
+        `,
+        manifest.id,
+      ),
+    );
+
+    const createNewSketchAndInsert = async (
+      docId: string,
+      replaceRange?: { readonly from: number; readonly to: number },
+    ): Promise<string> => {
+      const doc = ctx.documents.getDocument(docId);
+      const desktop = ctx.services.tryGet(DesktopBridgeToken);
+      const initial = createEmptySketch();
+      const svgText = serializeSketchToSvg(initial);
+
+      let mdPath: string;
+      if (desktop) {
+        const baseDir = doc?.filePath ? doc.filePath.replace(/[\\/][^\\/]+$/, '') : null;
+        const saved = await desktop.saveImageAsset({ baseDir, svgText });
+        mdPath = saved.mdPath;
+        memoryCache.set(mdPath, initial);
+        memoryCache.set(saved.absPath, initial);
+      } else {
+        mdPath = `./assets/sketch-${Date.now()}.draw.svg`;
+        memoryCache.set(mdPath, initial);
+      }
+
+      const pos = replaceRange
+        ? replaceRange.from
+        : (doc?.selectionHead ?? doc?.content.length ?? 0);
+      const to = replaceRange ? replaceRange.to : pos;
+      const needsLeadNl = !replaceRange && pos > 0 && doc?.content[pos - 1] !== '\n';
+      const snippet = `${needsLeadNl ? '\n' : ''}![手绘草图](${mdPath})\n`;
+
+      ctx.docExtensions.dispatchTransaction({
+        docId,
+        changes: [{ from: pos, to, insert: snippet }],
+        selection: { anchor: pos + snippet.length },
+        origin: `plugin:${manifest.id}`,
+        addToHistory: true,
+      });
+
+      ctx.notifications.notify('success', '已插入原位矢量画板 (.draw.svg)');
+      return mdPath;
+    };
+
+    // 1. Plane C Block Widget: Turn standard `![alt](*.draw.svg)` into live inline canvas
+    ctx.subscriptions.add(
+      ctx.docExtensions.registerBlockWidget({
+        id: 'example.inline-sketch.block',
+        pluginId: manifest.id,
+        priority: 60,
+        match: (docText) => matchDrawSvgBlocks(docText),
+        render: (renderCtx) => {
+          const data = renderCtx.match.data as SketchMatchData;
+          const vfs = ctx.services.tryGet(VfsServiceToken);
+          const resolvedPath = resolveLocalSketchPath(data.src, renderCtx.docPath);
+          const cached =
+            (resolvedPath ? memoryCache.get(resolvedPath) : undefined) ??
+            memoryCache.get(data.src) ??
+            createEmptySketch();
+
+          const board = createSketchBoardDOM({
+            title: `${data.alt} (${data.src.split(/[\\/]/).pop() ?? data.src})`,
+            initialSketch: cached,
+            onSave: async (nextSketch, svgText) => {
+              memoryCache.set(data.src, nextSketch);
+              if (resolvedPath) {
+                memoryCache.set(resolvedPath, nextSketch);
+                if (vfs) {
+                  await vfs.writeFile(resolvedPath, svgText, 'LF');
+                }
+              }
+            },
+          });
+
+          // Async load existing `.draw.svg` from disk if available
+          if (vfs && resolvedPath) {
+            void vfs
+              .readFile(resolvedPath)
+              .then((payload) => {
+                const parsed = parseSketchFromSvg(payload.content);
+                memoryCache.set(resolvedPath, parsed);
+                board.loadSketch(parsed);
+              })
+              .catch(() => {
+                // Keep cached or empty sketch if file doesn't exist yet
+              });
+          }
+
+          return board.element;
+        },
+      }),
+    );
+
+    // 2. Plane D Multi-File ViewProvider: Direct full-canvas editor for `.draw.svg` files
+    ctx.subscriptions.add(
+      ctx.views.register({
+        id: 'example.inline-sketch.view',
+        pluginId: manifest.id,
+        displayName: '矢量画板编辑器 (.draw.svg)',
+        supportedExtensions: ['.draw.svg'],
+        priority: 120,
+        mount({ container, doc }) {
+          const host = container as HTMLElement;
+          const parsed = parseSketchFromSvg(doc.content);
+          const vfs = ctx.services.tryGet(VfsServiceToken);
+
+          const board = createSketchBoardDOM({
+            title: doc.name,
+            initialSketch: parsed,
+            fullHeight: true,
+            onSave: async (nextSketch, svgText) => {
+              if (doc.filePath) memoryCache.set(doc.filePath, nextSketch);
+              const cur = ctx.documents.getDocument(doc.id);
+              if (cur && cur.content !== svgText) {
+                ctx.documents.applyTransaction({
+                  docId: doc.id,
+                  changes: [{ from: 0, to: cur.content.length, insert: svgText }],
+                  origin: `plugin:${manifest.id}`,
+                  addToHistory: true,
+                });
+              }
+              if (vfs && doc.filePath) {
+                const saved = await vfs.writeFile(doc.filePath, svgText, 'LF');
+                ctx.documents.markSaved(doc.id, { mtime: saved.mtime });
+              }
+            },
+          });
+
+          host.appendChild(board.element);
+          return toDisposable(() => {
+            board.dispose();
+            board.element.remove();
+          });
+        },
+      }),
+    );
+
+    // 3. Slash `/` menu item + Command Palette command
+    ctx.subscriptions.add(
+      ctx.docExtensions.registerSlashMenuItem({
+        id: 'example.slash.sketch',
+        pluginId: manifest.id,
+        label: '原位矢量画板 (.draw.svg)',
+        keywords: ['sketch', 'draw', 'svg', 'canvas', 'huaban', '画板', '画图'],
+        description: '插入标准 ![](*.draw.svg) 并在正文直接绘制矢量草图',
+        order: 35,
+        execute: async ({ docId, range }) => {
+          await createNewSketchAndInsert(docId, range);
+        },
+      }),
+    );
+
+    ctx.subscriptions.add(
+      ctx.commands.register(
+        {
+          id: 'sketch.insert',
+          title: '插入原位矢量画板 (.draw.svg)',
+          category: '活文档',
+          when: 'hasActiveDoc',
+        },
+        async () => {
+          const doc = ctx.documents.getActiveDocument();
+          if (!doc) return;
+          return createNewSketchAndInsert(doc.id);
+        },
+        manifest.id,
+      ),
+    );
+  },
+};
+
+export { createEmptySketch, parseSketchFromSvg, serializeSketchToSvg };

@@ -210,6 +210,11 @@ class PluginBlockWidget extends WidgetType {
     return wrapper;
   }
 
+  override destroy(dom: HTMLElement): void {
+    const child = dom.lastElementChild as (HTMLElement & { __loomaDispose?: () => void }) | null;
+    child?.__loomaDispose?.();
+  }
+
   override ignoreEvent(): boolean {
     return true;
   }
@@ -260,13 +265,70 @@ class PluginInlineWidget extends WidgetType {
   }
 }
 
+/**
+ * CodeMirror 6 requires multi-line / block `Decoration.replace({ block: true })`
+ * to be supplied by a StateField rather than a ViewPlugin.
+ */
+function createBlockWidgetsField(
+  ctx: PluginContext,
+  docId: string,
+  getDocPath: () => string | null,
+  isLiveEnabled: () => boolean,
+  onToggleSource: (from: number, to: number) => void,
+) {
+  const buildBlocks = (state: EditorState): DecorationSet => {
+    if (!isLiveEnabled()) return Decoration.none;
+    const docText = state.doc.toString();
+    const sel = state.selection.main;
+    const { widgets } = ctx.docExtensions.resolveBlockWidgets(docText, getDocPath());
+    if (widgets.length === 0) return Decoration.none;
+
+    const sorted = [...widgets].sort((a, b) => a.match.from - b.match.from);
+    const builder = new RangeSetBuilder<Decoration>();
+    let lastTo = -1;
+    for (const w of sorted) {
+      if (w.match.from < lastTo) continue;
+      // Keep raw source visible while cursor is strictly inside block
+      if (sel.from > w.match.from && sel.to < w.match.to) continue;
+      builder.add(
+        w.match.from,
+        w.match.to,
+        Decoration.replace({
+          block: true,
+          widget: new PluginBlockWidget(w, ctx, docId, getDocPath(), (from) =>
+            onToggleSource(from, w.match.to),
+          ),
+        }),
+      );
+      lastTo = w.match.to;
+    }
+    return builder.finish();
+  };
+
+  return StateField.define<DecorationSet>({
+    create(state) {
+      return buildBlocks(state);
+    },
+    update(decos, tr) {
+      if (
+        tr.docChanged ||
+        tr.selection !== null ||
+        tr.reconfigured ||
+        tr.effects.some((e) => e.is(refreshLiveEffect))
+      ) {
+        return buildBlocks(tr.state);
+      }
+      return decos;
+    },
+    provide: (f) => EditorView.decorations.from(f),
+  });
+}
+
 function buildLiveAndWidgetPlugin(
   ctx: PluginContext,
   docId: string,
   getDocPath: () => string | null,
   isLiveEnabled: () => boolean,
-  sourceExpandedStarts: Set<number>,
-  onToggleSource: (from: number) => void,
 ) {
   return ViewPlugin.fromClass(
     class {
@@ -296,23 +358,13 @@ function buildLiveAndWidgetPlugin(
         const activeLineNum = view.state.doc.lineAt(sel.head).number;
         const live = isLiveEnabled();
 
-        // 1. Plane C Block Widgets (always active in Live mode unless toggled to Source)
+        // Determine active block widget ranges so inline decorators skip replaced blocks
         const blockRanges: Array<{ from: number; to: number }> = [];
         if (live) {
           const { widgets } = ctx.docExtensions.resolveBlockWidgets(docText, getDocPath());
           for (const w of widgets) {
-            if (sourceExpandedStarts.has(w.match.from)) continue;
-            // Keep raw source visible if cursor is strictly inside block
             if (sel.from > w.match.from && sel.to < w.match.to) continue;
             blockRanges.push({ from: w.match.from, to: w.match.to });
-            items.push({
-              from: w.match.from,
-              to: w.match.to,
-              deco: Decoration.replace({
-                block: true,
-                widget: new PluginBlockWidget(w, ctx, docId, getDocPath(), onToggleSource),
-              }),
-            });
           }
         }
 
@@ -511,14 +563,19 @@ function MarkdownPreviewPane({
     if (!el) return;
     const desktop = ctx.services.tryGet(DesktopBridgeToken);
 
-    // Resolve relative images (including .draw.svg)
-    if (desktop && docPath) {
-      const baseDir = docPath.replace(/[\\/][^\\/]+$/, '');
+    // Resolve local relative & file:/// images (including .draw.svg) via main-process data URL
+    if (desktop) {
+      const baseDir = docPath ? docPath.replace(/[\\/][^\\/]+$/, '') : null;
       const imgs = el.querySelectorAll<HTMLImageElement>('img[src]');
       imgs.forEach((img) => {
         const src = img.getAttribute('src') ?? '';
-        if (!src || /^https?:|^data:|^file:/i.test(src)) return;
-        const resolved = `${baseDir}/${src.replace(/^\.\//, '')}`;
+        if (!src || /^https?:|^data:/i.test(src)) return;
+        const resolved = src.startsWith('file://')
+          ? src
+          : baseDir
+            ? `${baseDir}/${src.replace(/^\.\//, '')}`
+            : null;
+        if (!resolved) return;
         void desktop.readImageAsDataUrl(resolved).then((dataUrl) => {
           if (dataUrl) img.src = dataUrl;
         });
@@ -618,7 +675,6 @@ function CodeMirrorWorkspaceView({
   const cmHostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
-  const sourceExpandedRef = useRef<Set<number>>(new Set());
   const syncingFromModelRef = useRef(false);
 
   const [splitRatio, setSplitRatio] = useState(0.5);
@@ -665,13 +721,24 @@ function CodeMirrorWorkspaceView({
         docId,
         () => ctx.documents.getDocument(docId)?.filePath ?? null,
         () => (ctx.documents.getDocument(docId)?.viewMode ?? 'live') === 'live',
-        sourceExpandedRef.current,
-        (from) => {
-          if (sourceExpandedRef.current.has(from)) sourceExpandedRef.current.delete(from);
-          else sourceExpandedRef.current.add(from);
-          viewRef.current?.dispatch({ effects: liveComp.reconfigure(rebuildLiveExt()) });
-        },
       );
+
+    const blockWidgetsField = createBlockWidgetsField(
+      ctx,
+      docId,
+      () => ctx.documents.getDocument(docId)?.filePath ?? null,
+      () => (ctx.documents.getDocument(docId)?.viewMode ?? 'live') === 'live',
+      (from, to) => {
+        const view = viewRef.current;
+        if (!view) return;
+        const targetPos = Math.min(from + 1, Math.max(from, to - 1));
+        view.dispatch({
+          selection: { anchor: targetPos },
+          effects: [refreshLiveEffect.of(null), EditorView.scrollIntoView(targetPos)],
+        });
+        view.focus();
+      },
+    );
 
     const state = EditorState.create({
       doc: currentDoc.content,
@@ -685,6 +752,7 @@ function CodeMirrorWorkspaceView({
         markdown({ base: markdownLanguage, codeLanguages: languages }),
         syntaxHighlighting(loomaHighlightStyle, { fallback: true }),
         searchHighlightField,
+        blockWidgetsField,
         wrapComp.of(lineWrap ? EditorView.lineWrapping : []),
         lineNumComp.of(showLineNumbers ? lineNumbers() : []),
         liveComp.of(rebuildLiveExt()),
@@ -801,7 +869,9 @@ function CodeMirrorWorkspaceView({
     });
 
     const extSub = ctx.docExtensions.onDidChange(() => {
-      view.dispatch({ effects: liveComp.reconfigure(rebuildLiveExt()) });
+      view.dispatch({
+        effects: [liveComp.reconfigure(rebuildLiveExt()), refreshLiveEffect.of(null)],
+      });
     });
 
     controllerRef.current = {

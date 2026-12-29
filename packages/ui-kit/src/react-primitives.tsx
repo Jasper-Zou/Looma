@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { Disposable, ISlotRegistry, SlotId } from '@looma/plugin-sdk';
 
 /**
@@ -11,6 +11,32 @@ export function useLoomaRevision(subscribe: (listener: () => void) => Disposable
     return () => sub.dispose();
   }, [subscribe]);
   return rev;
+}
+
+/**
+ * Mounts either a ReactNode OR a native DOM Node returned by zero-build external JS plugins.
+ */
+export function DomOrReact({ value }: { readonly value: unknown }): React.ReactElement | null {
+  const hostRef = useRef<HTMLSpanElement | null>(null);
+  const isDomNode = typeof Node !== 'undefined' && value instanceof Node;
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host || !isDomNode) return;
+    host.innerHTML = '';
+    host.appendChild(value as Node);
+    return () => {
+      const cleanup = (value as { __loomaDispose?: () => void }).__loomaDispose;
+      cleanup?.();
+      host.innerHTML = '';
+    };
+  }, [value, isDomNode]);
+
+  if (value === null || value === undefined || value === false) return null;
+  if (isDomNode) {
+    return <span ref={hostRef} className="contents" />;
+  }
+  return <>{value as React.ReactNode}</>;
 }
 
 /**
@@ -39,7 +65,7 @@ export function SlotOutlet({
   return (
     <div className={className} data-looma-slot={slot}>
       {items.map((item) => (
-        <React.Fragment key={item.id}>{item.render(ctx) as React.ReactNode}</React.Fragment>
+        <DomOrReact key={item.id} value={item.render(ctx)} />
       ))}
     </div>
   );

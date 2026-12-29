@@ -15,7 +15,20 @@ const APP_DIR = app.isPackaged
   ? path.dirname(process.execPath)
   : path.resolve(mainDir, '..', '..', '..', '..');
 
-const portableInfo = detectPortableMode(APP_DIR, app.getPath('userData'));
+const forcedUserData = process.env.LOOMA_USER_DATA_DIR?.trim();
+if (forcedUserData) {
+  fs.mkdirSync(forcedUserData, { recursive: true });
+  app.setPath('userData', forcedUserData);
+}
+
+const portableInfo = forcedUserData
+  ? {
+      isPortable: false,
+      appDir: APP_DIR,
+      userDataDir: forcedUserData,
+      reason: 'system-default' as const,
+    }
+  : detectPortableMode(APP_DIR, app.getPath('userData'));
 if (portableInfo.isPortable) {
   app.setPath('userData', portableInfo.userDataDir);
   app.setPath('sessionData', path.join(portableInfo.userDataDir, 'session'));
@@ -25,6 +38,7 @@ if (portableInfo.isPortable) {
 const USER_DATA_DIR = portableInfo.userDataDir;
 const STORAGE_FILE = path.join(USER_DATA_DIR, 'looma-state.json');
 const DRAFTS_DIR = path.join(USER_DATA_DIR, 'drafts');
+const PLUGINS_DIR = path.join(USER_DATA_DIR, 'plugins');
 const WINDOW_STATE_FILE = path.join(USER_DATA_DIR, 'window-state.json');
 
 const ICON_PATH = app.isPackaged
@@ -166,65 +180,6 @@ function createMainWindow(): void {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (winState.maximized) mainWindow.maximize();
     mainWindow.show();
-    if (process.env.LOOMA_SMOKE_EXIT_MS) {
-      const ms = Number(process.env.LOOMA_SMOKE_EXIT_MS);
-      const shotPath = process.env.LOOMA_SMOKE_SHOT;
-      if (Number.isFinite(ms) && ms > 0) {
-        setTimeout(async () => {
-          try {
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              const info = await mainWindow.webContents.executeJavaScript(`(() => {
-                const k = window.__loomaKernel;
-                const activeCount = k ? k.plugins.listPlugins().filter(p => p.status === 'active').length : -1;
-                const shellEl = document.querySelector('[data-looma-shell]');
-                return {
-                  hasPreloadBridge: Boolean(window.loomaDesktop),
-                  activePlugins: activeCount,
-                  shellAttr: shellEl ? shellEl.getAttribute('data-looma-shell') : null,
-                  hasSidebar: Boolean(document.querySelector('[data-looma-sidebar-explorer]')),
-                  hasWelcome: Boolean(document.querySelector('[data-looma-welcome]'))
-                };
-              })()`);
-              console.log('[LOOMA_SMOKE_RESULT]', JSON.stringify(info));
-              if (shotPath) {
-                const img = await mainWindow.webContents.capturePage();
-                fs.writeFileSync(shotPath, img.toPNG());
-
-                // Also verify outline stability when toggling folder collapse + dark editor preview
-                const stability = await mainWindow.webContents.executeJavaScript(`(async () => {
-                  const k = window.__loomaKernel;
-                  const outlineEl = document.querySelector('[data-looma-sidebar-outline]');
-                  const topBefore = outlineEl ? Math.round(outlineEl.getBoundingClientRect().top) : -1;
-                  k.layout.updateRegion('sidebar.folder', { collapsed: true });
-                  await new Promise(r => setTimeout(r, 120));
-                  const topAfterCollapse = outlineEl ? Math.round(outlineEl.getBoundingClientRect().top) : -1;
-                  k.layout.updateRegion('sidebar.folder', { collapsed: false });
-
-                  // Verify real sidebar toggle button works even when folder is open & no doc is open
-                  await k.commands.execute('view.toggleSidebar');
-                  await new Promise(r => setTimeout(r, 120));
-                  const sidebarHiddenWorked = !document.querySelector('[data-looma-region="sidebar"]');
-                  await k.commands.execute('view.toggleSidebar');
-                  await new Promise(r => setTimeout(r, 120));
-                  const sidebarRestoreWorked = Boolean(document.querySelector('[data-looma-region="sidebar"]'));
-
-                  return { topBefore, topAfterCollapse, outlineDriftPx: Math.abs(topAfterCollapse - topBefore), sidebarHiddenWorked, sidebarRestoreWorked };
-                })()`);
-                console.log('[LOOMA_STABILITY_RESULT]', JSON.stringify(stability));
-                const darkShot = shotPath.replace(/\.png$/i, '_dark_editor.png');
-                const img2 = await mainWindow.webContents.capturePage();
-                fs.writeFileSync(darkShot, img2.toPNG());
-              }
-            }
-          } catch (err) {
-            console.error('[LOOMA_SMOKE_ERR]', err);
-          } finally {
-            allowImmediateClose = true;
-            app.quit();
-          }
-        }, ms);
-      }
-    }
   });
 
   mainWindow.webContents.once('did-finish-load', () => {
@@ -438,7 +393,8 @@ function registerIpcHandlers(): void {
   // Images & .draw.svg assets
   ipcMain.handle('asset:read-data-url', (_e, filePath: string) => {
     try {
-      const abs = path.resolve(filePath);
+      const localPath = filePath.startsWith('file://') ? fileURLToPath(filePath) : filePath;
+      const abs = path.resolve(localPath);
       const ext = path.extname(abs).toLowerCase();
       const mime = IMAGE_MIME[ext];
       if (!mime) return null;
@@ -555,10 +511,20 @@ function registerIpcHandlers(): void {
     return true;
   });
 
-  // F8: External Local Plugin Discovery & Module Reader
+  // F8: External Local Plugin Discovery & Marketplace-Ready Package Reader
+  ipcMain.handle('plugins:get-default-dir', () => {
+    fs.mkdirSync(PLUGINS_DIR, { recursive: true });
+    return PLUGINS_DIR;
+  });
+
   ipcMain.handle('plugins:scan-dir', (_e, dir: string): ExternalPluginScanItem[] => {
     const absDir = path.resolve(dir);
     if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) return [];
+
+    const isInside = (parent: string, child: string): boolean => {
+      const rel = path.relative(parent, child);
+      return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+    };
 
     const tryReadPluginDir = (candidateDir: string): ExternalPluginScanItem | null => {
       const manifestPath = path.join(candidateDir, 'manifest.json');
@@ -567,11 +533,22 @@ function registerIpcHandlers(): void {
         const raw = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as PluginManifest;
         if (!raw.id || !raw.name || !raw.main) return null;
         const entryPath = path.resolve(candidateDir, raw.main);
-        if (!fs.existsSync(entryPath)) return null;
+        if (!isInside(candidateDir, entryPath) || !fs.existsSync(entryPath)) return null;
+
+        let stylePath: string | undefined;
+        if (raw.styles) {
+          const candStyle = path.resolve(candidateDir, raw.styles);
+          if (isInside(candidateDir, candStyle) && fs.existsSync(candStyle)) {
+            stylePath = candStyle;
+          }
+        }
+
+        const apiVersion = raw.apiVersion || raw.engines?.looma || '^1.0.0';
         return {
           sourceDir: candidateDir,
-          manifest: { ...raw, kind: 'external' },
+          manifest: { ...raw, apiVersion, kind: 'external' },
           entryPath,
+          stylePath,
         };
       } catch {
         return null;

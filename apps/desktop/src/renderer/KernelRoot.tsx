@@ -8,7 +8,7 @@ import {
   type WorkbenchShellProps,
 } from '@looma/plugin-sdk';
 import { normalizeCombo, type LoomaKernel } from '@looma/kernel';
-import { useLoomaRevision } from '@looma/ui-kit';
+import { DomOrReact, useLoomaRevision } from '@looma/ui-kit';
 
 interface BoundaryProps {
   readonly shellPluginId: string;
@@ -224,8 +224,9 @@ export function KernelRoot({ kernel }: { readonly kernel: LoomaKernel }): React.
     contextKeys: kernel.contextKeys,
   };
 
-  const renderShell = (shell: IWorkbenchShell): React.ReactNode =>
-    shell.render(shellProps) as React.ReactNode;
+  const renderShell = (shell: IWorkbenchShell): React.ReactNode => (
+    <DomOrReact value={shell.render(shellProps)} />
+  );
 
   return (
     <div
@@ -291,7 +292,7 @@ export function KernelRoot({ kernel }: { readonly kernel: LoomaKernel }): React.
               </div>
             )}
             <div className="min-h-0 flex-1 overflow-auto">
-              {activeModal.render(() => kernel.modals.close(activeModal.id)) as React.ReactNode}
+              <DomOrReact value={activeModal.render(() => kernel.modals.close(activeModal.id))} />
             </div>
           </div>
         </div>

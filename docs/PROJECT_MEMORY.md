@@ -94,19 +94,31 @@
 
 ---
 
-## 5. 里程碑进度看板
+## 5. 插件分发与未来“插件市场”协议（V1.1 就绪）
 
-| 里程碑 | 目标范围                                                                                           | 当前状态            | 验证门禁                                                |
-| :----- | :------------------------------------------------------------------------------------------------- | :------------------ | :------------------------------------------------------ |
-| **M0** | 工程底座、Monorepo、TS/Lint/Vitest 门禁、SVG Logo 与三端图标                                       | ✅ 已验收           | `pnpm typecheck` + `pnpm lint` + `pnpm test` + 图标校验 |
-| **M1** | L0 微内核 `@looma/kernel` + L1 `@looma/plugin-sdk`（含 F1–F11 全契约）                             | ✅ 已验收           | 严格类型检查 + Lint + 35 项核心单元测试全绿             |
-| **M2** | 11 个基础工作台内置插件 + Electron 桌面宿主机 + 6 色系×3 模式                                      | ✅ 已完成（待验收） | `pnpm verify` + `pnpm build` + 真机 Electron 窗口实测   |
-| **M3** | 3 大灵活度实证插件 + 外部插件热加载 + Playwright Electron E2E                                      | ⏳ 待启动           | Playwright 真机全链路自动化测试                         |
-| **M4** | 三端打包（Win 安装/便携、Mac DMG、Linux AppImage/deb）、CI/Release、开源文档与 `PLUGIN_AI_SPEC.md` | ⏳ 待启动           | 打包产物验证 + CI 工作流校验                            |
+- **GitHub 仓库解耦拓扑**（类似 C++ `vcpkg`）：
+  1. `Looma`（主程序仓库）：微内核 + `@looma/plugin-sdk` + 11 个核心内置插件 + 3 个 V1.0 示范插件（M4 统一建仓并接入 GitHub Actions 自动发版）。
+  2. `looma-registry`（V1.1 轻量索引库）：仅存 `registry.json` 元数据目录，指向官方及第三方插件各自的 GitHub 仓库与 Release 资产（支持镜像源加速）。
+  3. `official.marketplace`（定为 **V1.1 首个官方扩展插件**）：插件市场本身也是插件，在软件内完成 GitHub 插件的浏览、SHA-256 校验安装、原子更新与安全卸载。
+- **统一外部插件包布局（M3 起生效）**：
+  - 安装版与绿色便携版统一扫描 `<UserData>/plugins/<plugin-id>/`（并保留手动添加任意本地开发目录热重载）。
+  - `manifest.json` 标准字段：`id`、`name`、`version`、`apiVersion` / `engines.looma`（ABI 兼容校验）、`main`、可选 `styles`、`repository`、`license`、`capabilities`。
 
 ---
 
-## 6. 关键环境备忘
+## 6. 里程碑进度看板
+
+| 里程碑 | 目标范围                                                                                            | 当前状态            | 验证门禁                                                |
+| :----- | :-------------------------------------------------------------------------------------------------- | :------------------ | :------------------------------------------------------ |
+| **M0** | 工程底座、Monorepo、TS/Lint/Vitest 门禁、SVG Logo 与三端图标                                        | ✅ 已验收           | `pnpm typecheck` + `pnpm lint` + `pnpm test` + 图标校验 |
+| **M1** | L0 微内核 `@looma/kernel` + L1 `@looma/plugin-sdk`（含 F1–F11 全契约）                              | ✅ 已验收           | 严格类型检查 + Lint + 35 项核心单元测试全绿             |
+| **M2** | 11 个基础工作台内置插件 + Electron 桌面宿主机 + 6 色系×3 模式                                       | ✅ 已验收           | `pnpm verify` + `pnpm build` + 真机 Electron 窗口实测   |
+| **M3** | 3 大灵活度实证插件 + 市场就绪外部插件热加载 + Playwright Electron E2E                               | ✅ 已完成（待验收） | 43 项单元测试 + 6 项 Playwright 真机 E2E 全绿           |
+| **M4** | 建仓推 GitHub、三端打包（Win 安装/便携、Mac DMG、Linux AppImage/deb）、CI/Release、`PLUGIN_AI_SPEC` | ⏳ 待启动           | 打包产物验证 + CI 工作流校验                            |
+
+---
+
+## 7. 关键环境备忘
 
 - 本机环境：Windows / PowerShell 5.1 / Node `v24.21.0` / Git `2.56.1` / Python `3.13.9`（含 `Pillow 13.0.0`）/ Edge（可用于无头 SVG 光栅化）。
 - 启动 Electron 时若宿主机存在 `ELECTRON_RUN_AS_NODE=1`，务必在启动脚本里显式 `delete process.env.ELECTRON_RUN_AS_NODE`。

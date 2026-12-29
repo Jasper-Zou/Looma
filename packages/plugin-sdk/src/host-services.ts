@@ -17,6 +17,7 @@ export interface ExternalPluginScanItem {
   readonly sourceDir: string;
   readonly manifest: PluginManifest;
   readonly entryPath: string;
+  readonly stylePath?: string;
 }
 
 /**
@@ -51,6 +52,7 @@ export interface IDesktopHostBridge {
   removeDraft(id: string): Promise<void>;
   listDrafts(): Promise<ReadonlyArray<DraftSnapshot>>;
   clearDrafts(): Promise<void>;
+  getDefaultPluginsDir(): Promise<string>;
   scanExternalPluginDir(dir: string): Promise<ReadonlyArray<ExternalPluginScanItem>>;
   readExternalPluginCode(entryPath: string): Promise<string>;
   onDeepLink(listener: (url: string) => void): Disposable;
