@@ -90,6 +90,11 @@ function ZenWorkbenchShellView({
 }): React.ReactElement {
   useLoomaRevision((cb) => ctx.documents.onDidChange(cb));
   useLoomaRevision((cb) => ctx.styles.onDidChange(cb));
+  useLoomaRevision((cb) => ctx.i18n.onDidChange(cb));
+  const tr = (key: string, fallback: string): string => {
+    const val = ctx.i18n.t(key);
+    return val === key ? fallback : val;
+  };
   const desktop = props.services.tryGet(DesktopBridgeToken);
   const pm = props.services.tryGet(PluginManagerToken);
 
@@ -148,7 +153,7 @@ function ZenWorkbenchShellView({
             }}
           >
             <Sparkles size={12} />
-            <span>Zen 禅模式</span>
+            <span>{tr('zen.badge', 'Zen 禅模式')}</span>
           </span>
 
           {activeDoc && (
@@ -196,7 +201,9 @@ function ZenWorkbenchShellView({
 
         {/* Center quiet word counter */}
         <div className="text-xs select-none" style={{ color: 'var(--looma-fg-muted)' }}>
-          {activeDoc ? `${countDocChars(activeDoc.content)} 字` : '沉浸式纯写作空间'}
+          {activeDoc
+            ? `${countDocChars(activeDoc.content)} ${tr('status.words', '字')}`
+            : tr('zen.empty', '沉浸式纯写作空间')}
         </div>
 
         {/* Right: Quick zoom + theme + Exit Zen + native window controls */}
@@ -240,7 +247,7 @@ function ZenWorkbenchShellView({
             }}
           >
             <LogOut size={12} />
-            <span>退出禅模式</span>
+            <span>{tr('zen.exit', '退出禅模式')}</span>
           </button>
 
           {desktop && !isMac && (

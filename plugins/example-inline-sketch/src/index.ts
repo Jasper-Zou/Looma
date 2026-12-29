@@ -289,6 +289,7 @@ export const plugin: IPlugin = {
           const board = createSketchBoardDOM({
             title: `${data.alt} (${data.src.split(/[\\/]/).pop() ?? data.src})`,
             initialSketch: cached,
+            locale: ctx.i18n.getLocale(),
             onSave: async (nextSketch, svgText) => {
               memoryCache.set(data.src, nextSketch);
               if (resolvedPath) {
@@ -336,6 +337,7 @@ export const plugin: IPlugin = {
             title: doc.name,
             initialSketch: parsed,
             fullHeight: true,
+            locale: ctx.i18n.getLocale(),
             onSave: async (nextSketch, svgText) => {
               if (doc.filePath) memoryCache.set(doc.filePath, nextSketch);
               const cur = ctx.documents.getDocument(doc.id);

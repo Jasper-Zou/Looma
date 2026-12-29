@@ -23,7 +23,7 @@
 **Looma** (from _Loom_) is an open-source desktop Markdown editor built on a radical **"All is Plugin"** microkernel architecture. By default, your files remain **100% standard CommonMark / GFM** with zero proprietary lock-in. At the same time, every layer of the application—from status bar items and inline buttons to embedded vector canvases and the **entire window shell itself**—is a replaceable plugin consuming the exact same public `@looma/plugin-sdk`.
 
 <div align="center">
-  <img src="docs/screenshots/hero-light-live.png" alt="Looma Live Preview with Living Markdown actions and inline vector sketch" width="100%" />
+  <img src="docs/screenshots/en/hero-light-live.png" alt="Looma Live Preview with Living Markdown actions and inline vector sketch" width="100%" />
   <p><em>Obsidian Indigo Light · Single-pane Live Preview, silent three-section accordion sidebar, inline status pills, interactive action blocks, and editable <code>.draw.svg</code> vector diagrams.</em></p>
 </div>
 
@@ -44,17 +44,17 @@
 
 ### Dark Mode Split Preview (Frontmatter · Aligned GFM Tables · Syntax Highlighting · Footnotes)
 
-<img src="docs/screenshots/dark-split-preview.png" alt="Looma Obsidian Indigo Dark Split Preview" width="100%" />
+<img src="docs/screenshots/en/dark-split-preview.png" alt="Looma Obsidian Indigo Dark Split Preview" width="100%" />
 
 ### Plane A · Full-Shell Replacement (`example.shell-zen` in Atelier Copper Eye-Care)
 
 Any plugin can register a higher-priority `IWorkbenchShell` to replace the entire window chrome—while keeping every open file, editor state, and undo stack intact, with automatic crash-isolation fallback to the default shell.
 
-<img src="docs/screenshots/zen-shell-plane-a.png" alt="Looma Plane A Full Shell Replacement in Zen Mode" width="100%" />
+<img src="docs/screenshots/en/zen-shell-plane-a.png" alt="Looma Plane A Full Shell Replacement in Zen Mode" width="100%" />
 
 ### Visual Appearance Customizer & 6 × 3 Theme Engine
 
-<img src="docs/screenshots/appearance-customizer.png" alt="Looma Settings Center and Appearance Customizer" width="100%" />
+<img src="docs/screenshots/en/appearance-customizer.png" alt="Looma Settings Center and Appearance Customizer" width="100%" />
 
 ---
 

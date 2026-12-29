@@ -475,7 +475,11 @@ export const plugin: IPlugin = {
 
           const header = document.createElement('div');
           header.className = 'looma-actions-header';
-          header.textContent = '⚡ 活文档交互操作栏（点击触发命令或原地事务更新，可 Ctrl+Z 撤销）';
+          const hdrText = ctx.i18n.t('actions.header');
+          header.textContent =
+            hdrText === 'actions.header'
+              ? '⚡ 活文档交互操作栏（点击触发命令或原地事务更新，可 Ctrl+Z 撤销）'
+              : hdrText;
           root.appendChild(header);
 
           const row = document.createElement('div');
@@ -533,7 +537,9 @@ export const plugin: IPlugin = {
             const pill = document.createElement('button');
             pill.type = 'button';
             pill.className = 'looma-inline-status-pill';
-            pill.textContent = meta.text;
+            const pillKey = `status.pill.${data.status}`;
+            const pillLabel = ctx.i18n.t(pillKey);
+            pill.textContent = pillLabel === pillKey ? meta.text : pillLabel;
             pill.title = '点击原地切换状态（支持 Ctrl+Z 撤销）';
             pill.style.background = meta.bg;
             pill.style.color = meta.fg;

@@ -227,6 +227,25 @@ function SettingsCenterModal({
 }): React.ReactElement {
   useLoomaRevision((cb) => ctx.settings.onDidChange(cb));
   useLoomaRevision((cb) => ctx.styles.onDidChange(cb));
+  useLoomaRevision((cb) => ctx.i18n.onDidChange(cb));
+
+  const isEn = ctx.i18n.getLocale().startsWith('en');
+  const tr = (key: string, fallback: string): string => {
+    const val = ctx.i18n.t(key);
+    return val === key ? fallback : val;
+  };
+  const modeLabel = (mode: ThemeMode): string =>
+    isEn
+      ? mode === 'light'
+        ? 'Light'
+        : mode === 'dark'
+          ? 'Dark'
+          : 'Eye-Care'
+      : mode === 'light'
+        ? '浅色 Light'
+        : mode === 'dark'
+          ? '深色 Dark'
+          : '护眼 Eye-Care';
 
   const sections = ctx.settings.listSections();
   const [activeTab, setActiveTab] = useState<string>(() => sections[0]?.id ?? '__profiles');
@@ -279,7 +298,14 @@ function SettingsCenterModal({
       // Dynamically aggregate third-party theme presets alongside the 18 built-in presets (Fixes P2-4)
       const options =
         field.key === 'activeThemeId'
-          ? ctx.styles.getThemePresets().map((p) => ({ value: p.id, label: p.name }))
+          ? ctx.styles.getThemePresets().map((p) => {
+              const builtinPal = LOOMA_PALETTES.find((pal) => pal.id === p.paletteId);
+              const label =
+                builtinPal && p.id === `${builtinPal.id}.${p.mode}`
+                  ? `${isEn ? builtinPal.name : builtinPal.nameZh} · ${modeLabel(p.mode)}`
+                  : p.name;
+              return { value: p.id, label };
+            })
           : (field.options ?? []);
       return (
         <select
@@ -365,7 +391,7 @@ function SettingsCenterModal({
             className="h-7 w-10 cursor-pointer rounded border-0 bg-transparent"
           />
           <span className="font-mono text-[11px]" style={{ color: 'var(--looma-fg-muted)' }}>
-            {hasOverride ? currentHex : '跟随主题'}
+            {hasOverride ? currentHex : tr('settings.followTheme', '跟随主题')}
           </span>
           {hasOverride && (
             <button
@@ -374,7 +400,7 @@ function SettingsCenterModal({
               className="rounded px-1.5 py-0.5 text-[10px] hover:bg-[var(--looma-bg-hover)]"
               style={{ color: 'var(--looma-fg-muted)' }}
             >
-              还原
+              {tr('settings.reset', '还原')}
             </button>
           )}
         </div>
@@ -424,7 +450,7 @@ function SettingsCenterModal({
                   color: active ? 'var(--looma-accent)' : 'var(--looma-fg-secondary)',
                 }}
               >
-                {sec.title}
+                {tr(`settings.section.${sec.id}`, sec.title)}
               </button>
             );
           })}
@@ -438,7 +464,7 @@ function SettingsCenterModal({
                 activeTab === '__profiles' ? 'var(--looma-accent)' : 'var(--looma-fg-secondary)',
             }}
           >
-            <Layers size={13} /> 织机配方 (Profiles)
+            <Layers size={13} /> {tr('settings.profiles', '织机配方 (Profiles)')}
           </button>
         </div>
 
@@ -455,7 +481,7 @@ function SettingsCenterModal({
             className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-left text-xs hover:bg-[var(--looma-bg-hover)]"
             style={{ color: 'var(--looma-fg-secondary)' }}
           >
-            <Keyboard size={13} /> 快捷键设置…
+            <Keyboard size={13} /> {tr('settings.keybindings', '快捷键设置…')}
           </button>
           <button
             type="button"
@@ -471,7 +497,7 @@ function SettingsCenterModal({
             className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-left text-xs hover:bg-[var(--looma-bg-hover)]"
             style={{ color: 'var(--looma-fg-secondary)' }}
           >
-            <Download size={13} /> 导出主题 CSS
+            <Download size={13} /> {tr('settings.exportCss', '导出主题 CSS')}
           </button>
           <button
             type="button"
@@ -479,7 +505,7 @@ function SettingsCenterModal({
             className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-left text-xs hover:bg-[var(--looma-bg-hover)]"
             style={{ color: 'var(--looma-fg-muted)' }}
           >
-            <RotateCcw size={13} /> 重置外观微调
+            <RotateCcw size={13} /> {tr('settings.resetAppearance', '重置外观微调')}
           </button>
         </div>
       </nav>
@@ -494,7 +520,9 @@ function SettingsCenterModal({
               className="flex items-center justify-between pb-2.5"
               style={{ borderBottom: '1px solid var(--looma-border-subtle)' }}
             >
-              <h3 className="text-base font-semibold">{currentSection.title}</h3>
+              <h3 className="text-base font-semibold">
+                {tr(`settings.section.${currentSection.id}`, currentSection.title)}
+              </h3>
               <span className="font-mono text-xs" style={{ color: 'var(--looma-fg-muted)' }}>
                 {currentSection.pluginId}
               </span>
@@ -532,7 +560,7 @@ function SettingsCenterModal({
                             className="h-3.5 w-3.5 shrink-0 rounded-full"
                             style={{ background: pal.previewAccent }}
                           />
-                          <span className="truncate">{pal.nameZh}</span>
+                          <span className="truncate">{isEn ? pal.name : pal.nameZh}</span>
                         </button>
                       );
                     })}
@@ -546,10 +574,12 @@ function SettingsCenterModal({
                 className="flex flex-wrap items-center justify-between gap-3 py-1"
               >
                 <div className="min-w-[200px] flex-1">
-                  <div className="text-sm font-medium">{field.label}</div>
+                  <div className="text-sm font-medium">
+                    {tr(`settings.field.${field.key}`, field.label)}
+                  </div>
                   {field.description && (
                     <div className="mt-0.5 text-xs" style={{ color: 'var(--looma-fg-muted)' }}>
-                      {field.description}
+                      {tr(`settings.desc.${field.key}`, field.description)}
                     </div>
                   )}
                 </div>
@@ -583,9 +613,10 @@ export const plugin: IPlugin = {
         },
         () => {
           const modalHost = ctx.services.tryGet(ModalHostToken);
+          const modalTitle = ctx.i18n.t('settings.title');
           modalHost?.open({
             id: 'modal.settings-center',
-            title: '设置中心',
+            title: modalTitle === 'settings.title' ? '设置中心' : modalTitle,
             width: 'lg',
             render: (close) => <SettingsCenterModal ctx={ctx} close={close} />,
           });

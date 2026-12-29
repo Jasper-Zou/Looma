@@ -737,7 +737,7 @@ function DefaultWorkbenchShellView({
             onClick={() => void ctx.commands.execute('plugins.openManager')}
             className="rounded px-1.5 py-0.5 transition-colors hover:bg-[var(--looma-bg-hover)] hover:text-[var(--looma-fg-primary)]"
           >
-            插件 {activePluginsCount}
+            {ctx.i18n.t('status.plugins')} {activePluginsCount}
           </button>
           <SlotOutlet
             slots={props.slots}

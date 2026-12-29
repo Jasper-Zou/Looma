@@ -390,7 +390,7 @@ function CodeMirrorWorkspaceView({
       });
     });
 
-    const extSub = ctx.docExtensions.onDidChange(() => {
+    const refreshWidgets = (): void => {
       view.dispatch({
         effects: [
           blockComp.reconfigure(makeBlockField()),
@@ -399,7 +399,10 @@ function CodeMirrorWorkspaceView({
           refreshLiveEffect.of(null),
         ],
       });
-    });
+    };
+
+    const extSub = ctx.docExtensions.onDidChange(refreshWidgets);
+    const i18nSub = ctx.i18n.onDidChange(refreshWidgets);
 
     controllerRef.current = {
       getView: () => viewRef.current,
@@ -636,6 +639,7 @@ function CodeMirrorWorkspaceView({
       view.scrollDOM.removeEventListener('scroll', onEditorScroll);
       txSub.dispose();
       extSub.dispose();
+      i18nSub.dispose();
       controllerRef.current = null;
       viewRef.current = null;
       view.destroy();

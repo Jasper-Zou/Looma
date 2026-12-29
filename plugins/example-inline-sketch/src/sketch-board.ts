@@ -8,13 +8,17 @@ import {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-const TOOL_DEFS: ReadonlyArray<{ readonly id: SketchTool; readonly label: string }> = [
-  { id: 'pen', label: '画笔' },
-  { id: 'line', label: '直线' },
-  { id: 'arrow', label: '箭头' },
-  { id: 'rect', label: '矩形' },
-  { id: 'ellipse', label: '椭圆' },
-  { id: 'text', label: '文字' },
+const TOOL_DEFS: ReadonlyArray<{
+  readonly id: SketchTool;
+  readonly labelZh: string;
+  readonly labelEn: string;
+}> = [
+  { id: 'pen', labelZh: '画笔', labelEn: 'Pen' },
+  { id: 'line', labelZh: '直线', labelEn: 'Line' },
+  { id: 'arrow', labelZh: '箭头', labelEn: 'Arrow' },
+  { id: 'rect', labelZh: '矩形', labelEn: 'Rect' },
+  { id: 'ellipse', labelZh: '椭圆', labelEn: 'Ellipse' },
+  { id: 'text', labelZh: '文字', labelEn: 'Text' },
 ];
 
 const COLOR_SWATCHES = ['#5E6AD2', '#1E293B', '#10B981', '#F59E0B', '#EF4444', '#0EA5E9'] as const;
@@ -24,6 +28,7 @@ export interface SketchBoardOptions {
   readonly title: string;
   readonly initialSketch: SketchDocument;
   readonly fullHeight?: boolean;
+  readonly locale?: string;
   readonly onSave: (sketch: SketchDocument, svgText: string) => Promise<void> | void;
 }
 
@@ -187,6 +192,7 @@ export function createSketchBoardDOM(opts: SketchBoardOptions): SketchBoardHandl
   titleBadge.textContent = `🎨 ${opts.title}`;
   toolbar.appendChild(titleBadge);
 
+  const isEn = Boolean(opts.locale?.startsWith('en'));
   const toolGroup = document.createElement('div');
   toolGroup.className = 'looma-sketch-group';
   const toolButtons = new Map<SketchTool, HTMLButtonElement>();
@@ -194,7 +200,7 @@ export function createSketchBoardDOM(opts: SketchBoardOptions): SketchBoardHandl
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'looma-sketch-btn';
-    btn.textContent = def.label;
+    btn.textContent = isEn ? def.labelEn : def.labelZh;
     btn.setAttribute('data-sketch-tool', def.id);
     btn.addEventListener('mousedown', (e) => {
       e.preventDefault();
@@ -251,7 +257,7 @@ export function createSketchBoardDOM(opts: SketchBoardOptions): SketchBoardHandl
 
   const statusLabel = document.createElement('span');
   statusLabel.className = 'looma-sketch-status';
-  statusLabel.textContent = '已就绪 (.draw.svg)';
+  statusLabel.textContent = isEn ? 'Ready (.draw.svg)' : '已就绪 (.draw.svg)';
 
   const makeActionBtn = (label: string, attr: string, handler: () => void): HTMLButtonElement => {
     const b = document.createElement('button');
@@ -273,19 +279,21 @@ export function createSketchBoardDOM(opts: SketchBoardOptions): SketchBoardHandl
       saveTimer = null;
     }
     const svgText = serializeSketchToSvg(sketch);
-    statusLabel.textContent = '保存中…';
+    statusLabel.textContent = isEn ? 'Saving…' : '保存中…';
     try {
       await opts.onSave(sketch, svgText);
       dirty = false;
-      statusLabel.textContent = `已保存 (${sketch.elements.length} 图元)`;
+      statusLabel.textContent = isEn
+        ? `Saved (${sketch.elements.length} items)`
+        : `已保存 (${sketch.elements.length} 图元)`;
     } catch {
-      statusLabel.textContent = '保存失败';
+      statusLabel.textContent = isEn ? 'Save failed' : '保存失败';
     }
   };
 
   const scheduleAutoSave = (): void => {
     dirty = true;
-    statusLabel.textContent = '未保存…';
+    statusLabel.textContent = isEn ? 'Unsaved…' : '未保存…';
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       void persistNow();
@@ -301,7 +309,7 @@ export function createSketchBoardDOM(opts: SketchBoardOptions): SketchBoardHandl
     scheduleAutoSave();
   };
 
-  const undoBtn = makeActionBtn('撤销', 'data-sketch-undo', () => {
+  const undoBtn = makeActionBtn(isEn ? 'Undo' : '撤销', 'data-sketch-undo', () => {
     const prev = undoStack.pop();
     if (!prev) return;
     redoStack.push([...sketch.elements]);
@@ -310,7 +318,7 @@ export function createSketchBoardDOM(opts: SketchBoardOptions): SketchBoardHandl
     scheduleAutoSave();
   });
 
-  const redoBtn = makeActionBtn('重做', 'data-sketch-redo', () => {
+  const redoBtn = makeActionBtn(isEn ? 'Redo' : '重做', 'data-sketch-redo', () => {
     const next = redoStack.pop();
     if (!next) return;
     undoStack.push([...sketch.elements]);
@@ -319,12 +327,12 @@ export function createSketchBoardDOM(opts: SketchBoardOptions): SketchBoardHandl
     scheduleAutoSave();
   });
 
-  const clearBtn = makeActionBtn('清空', 'data-sketch-clear', () => {
+  const clearBtn = makeActionBtn(isEn ? 'Clear' : '清空', 'data-sketch-clear', () => {
     if (sketch.elements.length === 0) return;
     commitElements([]);
   });
 
-  const saveBtn = makeActionBtn('保存 SVG', 'data-sketch-save', () => {
+  const saveBtn = makeActionBtn(isEn ? 'Save SVG' : '保存 SVG', 'data-sketch-save', () => {
     void persistNow();
   });
   saveBtn.classList.add('looma-sketch-btn-primary');
@@ -542,7 +550,9 @@ export function createSketchBoardDOM(opts: SketchBoardOptions): SketchBoardHandl
       redoStack = [];
       draftEl = null;
       dirty = false;
-      statusLabel.textContent = `已加载 (${sketch.elements.length} 图元)`;
+      statusLabel.textContent = isEn
+        ? `Loaded (${sketch.elements.length} items)`
+        : `已加载 (${sketch.elements.length} 图元)`;
       renderSvg();
     },
     getSketch: () => sketch,

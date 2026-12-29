@@ -129,6 +129,8 @@ class CheckboxWidget extends WidgetType {
 }
 
 class PluginBlockWidget extends WidgetType {
+  private readonly locale: string;
+
   constructor(
     private readonly resolved: ResolvedBlockWidget,
     private readonly ctx: PluginContext,
@@ -137,6 +139,7 @@ class PluginBlockWidget extends WidgetType {
     private readonly onToggleSource: (from: number, to: number) => void,
   ) {
     super();
+    this.locale = ctx.i18n.getLocale();
   }
 
   override eq(other: PluginBlockWidget): boolean {
@@ -144,7 +147,8 @@ class PluginBlockWidget extends WidgetType {
       other.resolved.provider.id === this.resolved.provider.id &&
       other.resolved.match.from === this.resolved.match.from &&
       other.resolved.match.rawText === this.resolved.match.rawText &&
-      other.onToggleSource === this.onToggleSource
+      other.onToggleSource === this.onToggleSource &&
+      other.locale === this.locale
     );
   }
 
@@ -157,7 +161,8 @@ class PluginBlockWidget extends WidgetType {
 
     const sourceBtn = document.createElement('button');
     sourceBtn.type = 'button';
-    sourceBtn.textContent = '源码';
+    const srcText = this.ctx.i18n.t('widget.source');
+    sourceBtn.textContent = srcText === 'widget.source' ? '源码' : srcText;
     sourceBtn.className =
       'absolute top-2 right-2 z-10 rounded px-1.5 py-0.5 text-[10px] opacity-60 hover:opacity-100';
     sourceBtn.style.background = 'var(--looma-bg-sidebar)';
@@ -203,19 +208,23 @@ class PluginBlockWidget extends WidgetType {
 }
 
 class PluginInlineWidget extends WidgetType {
+  private readonly locale: string;
+
   constructor(
     private readonly resolved: ResolvedInlineWidget,
     private readonly ctx: PluginContext,
     private readonly docId: string,
   ) {
     super();
+    this.locale = ctx.i18n.getLocale();
   }
 
   override eq(other: PluginInlineWidget): boolean {
     return (
       other.resolved.provider.id === this.resolved.provider.id &&
       other.resolved.match.from === this.resolved.match.from &&
-      other.resolved.match.rawText === this.resolved.match.rawText
+      other.resolved.match.rawText === this.resolved.match.rawText &&
+      other.locale === this.locale
     );
   }
 
