@@ -125,8 +125,8 @@ describe('F1 Five-Layer StyleTokenService + 18 Built-In Color Palettes', () => {
     // Disposing style-pack + resetting user overrides cleanly restores defaults
     packSub.dispose();
     kernel.styles.resetUserOverrides();
-    expect(kernel.styles.getToken('--looma-font-size-editor')).toBe('15px');
-    expect(kernel.styles.getToken('--looma-sidebar-width')).toBe('256px');
+    expect(kernel.styles.getToken('--looma-font-size-editor')).toBe('16px');
+    expect(kernel.styles.getToken('--looma-sidebar-width')).toBe('272px');
   });
 });
 

@@ -8,10 +8,15 @@ import {
   FilePlus,
   FolderOpen,
   Minus,
+  Moon,
   PanelLeft,
+  Plus,
   Puzzle,
+  Search,
   Settings,
+  Sparkles,
   Square,
+  Sun,
   X,
 } from 'lucide-react';
 import {
@@ -26,9 +31,16 @@ import {
   type IWorkbenchShell,
   type PluginContext,
   type PluginManifest,
+  type ThemeMode,
   type WorkbenchShellProps,
 } from '@looma/plugin-sdk';
-import { LoomaBrandMark, SlotOutlet, useLoomaRevision } from '@looma/ui-kit';
+import {
+  DEFAULT_THEME_ID,
+  LOOMA_PALETTES,
+  LoomaBrandMark,
+  SlotOutlet,
+  useLoomaRevision,
+} from '@looma/ui-kit';
 
 export const manifest: PluginManifest = {
   id: 'builtin.workbench-shell',
@@ -36,8 +48,8 @@ export const manifest: PluginManifest = {
   version: '1.0.0',
   apiVersion: '^1.0.0',
   kind: 'builtin',
-  main: 'src/index.ts',
-  description: '现代极简无边框默认窗口外壳（优先级 0，可被任何整壳插件替换与熔断回退）',
+  main: 'src/index.tsx',
+  description: '现代悬浮画布极简默认窗口外壳（优先级 0，可被任何整壳插件替换与熔断回退）',
   author: 'Looma Core',
   capabilities: ['ui.shell', 'ui.slot'],
   essentialInSafeMode: true,
@@ -74,9 +86,9 @@ function ViewMountContainer({
     <div className="relative flex min-h-0 flex-1 flex-col">
       {providers.length > 1 && (
         <div
-          className="flex items-center gap-1 px-4 py-1 text-xs"
+          className="flex items-center gap-1.5 px-5 py-1.5 text-xs"
           style={{
-            background: 'var(--looma-bg-sidebar)',
+            background: 'var(--looma-bg-canvas)',
             borderBottom: '1px solid var(--looma-border-subtle)',
           }}
         >
@@ -90,7 +102,7 @@ function ViewMountContainer({
                 onClick={() =>
                   ctx.documents.updateViewState(doc.id, { activeViewProviderId: p.id })
                 }
-                className="rounded px-2 py-0.5 transition-colors"
+                className="rounded-md px-2.5 py-1 transition-colors"
                 style={{
                   background: selected ? 'var(--looma-accent-soft)' : 'transparent',
                   color: selected ? 'var(--looma-accent)' : 'var(--looma-fg-secondary)',
@@ -110,96 +122,183 @@ function ViewMountContainer({
 
 function WelcomeScreen({ ctx }: { readonly ctx: PluginContext }): React.ReactElement {
   useLoomaRevision((cb) => ctx.i18n.onDidChange(cb));
+  useLoomaRevision((cb) => ctx.styles.onDidChange(cb));
+
+  const activeThemeId = ctx.styles.getActiveThemeId() ?? DEFAULT_THEME_ID;
+  const activePreset = ctx.styles.getThemePresets().find((p) => p.id === activeThemeId);
+  const currentPalette = activePreset?.paletteId ?? 'obsidian-indigo';
+  const currentMode: ThemeMode = activePreset?.mode ?? 'light';
 
   const actions = [
     {
       label: ctx.i18n.t('file.new'),
+      desc: '纯净标准 Markdown 空白文稿',
       shortcut: 'Ctrl+N',
-      icon: <FilePlus size={16} strokeWidth={1.6} />,
+      icon: <FilePlus size={18} strokeWidth={1.7} />,
       cmd: 'file.new',
     },
     {
       label: ctx.i18n.t('file.open'),
+      desc: '打开本地 .md / 文本文件',
       shortcut: 'Ctrl+O',
-      icon: <FolderOpen size={16} strokeWidth={1.6} />,
+      icon: <FolderOpen size={18} strokeWidth={1.7} />,
       cmd: 'file.open',
     },
     {
       label: ctx.i18n.t('file.openFolder'),
+      desc: '载入笔记目录并开启全文检索',
       shortcut: 'Ctrl+Shift+K',
-      icon: <PanelLeft size={16} strokeWidth={1.6} />,
+      icon: <PanelLeft size={18} strokeWidth={1.7} />,
       cmd: 'workspace.openFolder',
     },
     {
       label: ctx.i18n.t('cmd.palette'),
+      desc: '搜索全部命令、插件与配方',
       shortcut: 'Ctrl+Shift+P',
-      icon: <Command size={16} strokeWidth={1.6} />,
+      icon: <Command size={18} strokeWidth={1.7} />,
       cmd: 'palette.openCommands',
     },
   ];
 
+  const modeTabs: Array<{ mode: ThemeMode; label: string; icon: React.ReactNode }> = [
+    { mode: 'light', label: ctx.i18n.t('theme.light'), icon: <Sun size={13} /> },
+    { mode: 'dark', label: ctx.i18n.t('theme.dark'), icon: <Moon size={13} /> },
+    { mode: 'eyecare', label: ctx.i18n.t('theme.eyecare'), icon: <Sparkles size={13} /> },
+  ];
+
   return (
     <div
-      className="flex h-full w-full flex-col items-center justify-center p-10"
+      className="looma-welcome-aura flex h-full w-full flex-col items-center justify-center overflow-y-auto px-8 py-10"
       data-looma-welcome="true"
     >
-      <div className="flex max-w-md flex-col items-center text-center">
+      <div className="flex w-full max-w-xl flex-col items-center text-center">
+        {/* Elevated modern brand squircle */}
         <div
-          className="mb-5 flex h-16 w-16 items-center justify-center rounded-2xl shadow-sm"
+          className="mb-5 flex h-18 w-18 items-center justify-center rounded-2xl shadow-md"
           style={{
             background: 'var(--looma-bg-elevated)',
             border: '1px solid var(--looma-border-subtle)',
           }}
         >
-          <LoomaBrandMark size={38} />
+          <LoomaBrandMark size={42} />
         </div>
+
         <h1
-          className="text-2xl font-semibold tracking-tight"
-          style={{ color: 'var(--looma-fg-primary)' }}
+          className="text-3xl font-bold tracking-tight"
+          style={{ color: 'var(--looma-fg-primary)', letterSpacing: '-0.03em' }}
         >
           Looma
         </h1>
-        <p className="mt-2 text-xs leading-relaxed" style={{ color: 'var(--looma-fg-muted)' }}>
+        <p
+          className="mt-2.5 text-sm leading-relaxed"
+          style={{ color: 'var(--looma-fg-secondary)' }}
+        >
           {ctx.i18n.t('app.tagline')}
         </p>
 
-        <div className="mt-7 grid w-full grid-cols-2 gap-2.5">
+        {/* 2x2 Modern Elevated Action Cards */}
+        <div className="mt-8 grid w-full grid-cols-2 gap-3">
           {actions.map((a) => (
             <button
               key={a.cmd}
               type="button"
               onClick={() => void ctx.commands.execute(a.cmd)}
-              className="flex items-center justify-between rounded-lg px-3.5 py-2.5 text-left text-xs transition-all"
+              className="group flex flex-col gap-2 rounded-xl p-4 text-left transition-all duration-150 hover:-translate-y-0.5 hover:shadow-md"
               style={{
                 background: 'var(--looma-bg-elevated)',
                 border: '1px solid var(--looma-border-subtle)',
-                borderRadius: 'var(--looma-radius-md, 8px)',
-                color: 'var(--looma-fg-primary)',
+                borderRadius: 'var(--looma-radius-lg, 14px)',
               }}
               onMouseEnter={(e) => {
                 e.currentTarget.style.borderColor = 'var(--looma-accent)';
-                e.currentTarget.style.background = 'var(--looma-bg-hover)';
               }}
               onMouseLeave={(e) => {
                 e.currentTarget.style.borderColor = 'var(--looma-border-subtle)';
-                e.currentTarget.style.background = 'var(--looma-bg-elevated)';
               }}
             >
-              <span className="flex items-center gap-2 font-medium">
-                <span style={{ color: 'var(--looma-accent)' }}>{a.icon}</span>
-                {a.label}
-              </span>
-              <kbd
-                className="rounded px-1.5 py-0.5 font-mono text-[10px]"
-                style={{
-                  background: 'var(--looma-bg-sidebar)',
-                  color: 'var(--looma-fg-muted)',
-                }}
-              >
-                {a.shortcut}
-              </kbd>
+              <div className="flex items-center justify-between">
+                <span
+                  className="flex h-9 w-9 items-center justify-center rounded-lg"
+                  style={{
+                    background: 'var(--looma-accent-soft)',
+                    color: 'var(--looma-accent)',
+                  }}
+                >
+                  {a.icon}
+                </span>
+                <kbd
+                  className="rounded-md px-2 py-0.5 font-mono text-xs"
+                  style={{
+                    background: 'var(--looma-bg-sidebar)',
+                    color: 'var(--looma-fg-muted)',
+                  }}
+                >
+                  {a.shortcut}
+                </kbd>
+              </div>
+              <div className="mt-0.5">
+                <div className="text-sm font-semibold" style={{ color: 'var(--looma-fg-primary)' }}>
+                  {a.label}
+                </div>
+                <div className="mt-0.5 text-xs" style={{ color: 'var(--looma-fg-muted)' }}>
+                  {a.desc}
+                </div>
+              </div>
             </button>
           ))}
+        </div>
+
+        {/* Modern Quick Theme & 6-Palette Studio Strip */}
+        <div
+          className="mt-8 flex flex-wrap items-center justify-center gap-4 rounded-full px-4 py-2"
+          style={{
+            background: 'var(--looma-bg-elevated)',
+            border: '1px solid var(--looma-border-subtle)',
+          }}
+        >
+          <div className="flex items-center gap-2">
+            {LOOMA_PALETTES.map((pal) => {
+              const selected = pal.id === currentPalette;
+              return (
+                <button
+                  key={pal.id}
+                  type="button"
+                  title={`${pal.nameZh} (${pal.name})`}
+                  onClick={() => ctx.styles.setActiveTheme(`${pal.id}.${currentMode}`)}
+                  className="h-4 w-4 rounded-full transition-transform hover:scale-125"
+                  style={{
+                    background: pal.previewAccent,
+                    boxShadow: selected
+                      ? '0 0 0 2px var(--looma-bg-elevated), 0 0 0 4px var(--looma-accent)'
+                      : 'inset 0 0 0 1px rgba(128,128,128,0.28)',
+                  }}
+                />
+              );
+            })}
+          </div>
+
+          <div className="h-4 w-px" style={{ background: 'var(--looma-border-subtle)' }} />
+
+          <div className="flex items-center gap-1">
+            {modeTabs.map((t) => {
+              const selected = t.mode === currentMode;
+              return (
+                <button
+                  key={t.mode}
+                  type="button"
+                  onClick={() => ctx.styles.setActiveTheme(`${currentPalette}.${t.mode}`)}
+                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition-colors"
+                  style={{
+                    background: selected ? 'var(--looma-accent-soft)' : 'transparent',
+                    color: selected ? 'var(--looma-accent)' : 'var(--looma-fg-secondary)',
+                  }}
+                >
+                  {t.icon}
+                  <span>{t.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
     </div>
@@ -240,9 +339,9 @@ function DefaultWorkbenchShellView({
 
   // User requirement: when no document is open BUT a folder IS open, keep left sidebar visible!
   const sidebarVisible = blueprint.regions.sidebar?.visible ?? true;
-  const sidebarWidth = Math.round(blueprint.regions.sidebar?.size ?? 256);
+  const sidebarWidth = Math.round(blueprint.regions.sidebar?.size ?? 272);
   const rightbarVisible = blueprint.regions.rightbar?.visible ?? false;
-  const rightbarWidth = Math.round(blueprint.regions.rightbar?.size ?? 280);
+  const rightbarWidth = Math.round(blueprint.regions.rightbar?.size ?? 288);
   const showSidebar = sidebarVisible || (!activeDoc && hasFolder);
 
   // Pixel-rounded sidebar drag resizer (MarkPad Invariant #12)
@@ -251,7 +350,7 @@ function DefaultWorkbenchShellView({
     const startX = e.clientX;
     const startW = sidebarWidth;
     const onMove = (ev: MouseEvent): void => {
-      const nextW = Math.round(Math.max(180, Math.min(440, startW + (ev.clientX - startX))));
+      const nextW = Math.round(Math.max(200, Math.min(480, startW + (ev.clientX - startX))));
       props.layout.updateRegion('sidebar', { size: nextW });
     };
     const onUp = (): void => {
@@ -267,10 +366,10 @@ function DefaultWorkbenchShellView({
     readonly label: string;
     readonly icon: React.ReactNode;
   }> = [
-    { mode: 'live', label: ctx.i18n.t('view.live'), icon: <Eye size={13} /> },
-    { mode: 'split', label: ctx.i18n.t('view.split'), icon: <Columns2 size={13} /> },
-    { mode: 'source', label: ctx.i18n.t('view.source'), icon: <Code2 size={13} /> },
-    { mode: 'reading', label: ctx.i18n.t('view.reading'), icon: <BookOpen size={13} /> },
+    { mode: 'live', label: ctx.i18n.t('view.live'), icon: <Eye size={14} /> },
+    { mode: 'split', label: ctx.i18n.t('view.split'), icon: <Columns2 size={14} /> },
+    { mode: 'source', label: ctx.i18n.t('view.source'), icon: <Code2 size={14} /> },
+    { mode: 'reading', label: ctx.i18n.t('view.reading'), icon: <BookOpen size={14} /> },
   ];
 
   const isMac = desktop?.platform === 'darwin';
@@ -280,26 +379,38 @@ function DefaultWorkbenchShellView({
     ? pluginManager.listPlugins().filter((p) => p.status === 'active').length
     : 0;
   const portable = vfs?.getPortableInfo();
+  const editorFontPx = ctx.styles.getToken('--looma-font-size-editor') ?? '16px';
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden" data-looma-shell="default">
-      {/* Frameless Minimalist Titlebar */}
+    <div
+      className="flex h-full w-full flex-col overflow-hidden"
+      style={{ background: 'var(--looma-bg-sidebar)' }}
+      data-looma-shell="default"
+    >
+      {/* Modern Unified Frameless Titlebar */}
       <header
-        className="looma-drag flex shrink-0 items-center justify-between px-2.5"
+        className="looma-drag flex shrink-0 items-center justify-between px-3"
         style={{
-          height: 'var(--looma-titlebar-height, 38px)',
+          height: 'var(--looma-titlebar-height, 44px)',
           background: 'var(--looma-bg-titlebar)',
-          borderBottom: '1px solid var(--looma-border-subtle)',
-          paddingLeft: isMac ? '76px' : '10px',
+          paddingLeft: isMac ? '78px' : '12px',
         }}
         onDoubleClick={() => void desktop?.toggleMaximizeWindow()}
       >
-        {/* Left: Brand + Sidebar Toggle + Quick File Actions */}
+        {/* Left: Brand Lockup + Primary Controls */}
         <div className="looma-no-drag flex items-center gap-1">
-          <div className="mr-1.5 flex items-center gap-1.5 pl-1">
-            <LoomaBrandMark size={18} />
+          <div className="mr-2 flex items-center gap-2 pl-0.5">
             <span
-              className="text-xs font-semibold tracking-tight"
+              className="flex h-6 w-6 items-center justify-center rounded-lg"
+              style={{
+                background: 'var(--looma-bg-elevated)',
+                border: '1px solid var(--looma-border-subtle)',
+              }}
+            >
+              <LoomaBrandMark size={16} />
+            </span>
+            <span
+              className="text-sm font-semibold tracking-tight"
               style={{ color: 'var(--looma-fg-primary)' }}
             >
               Looma
@@ -310,32 +421,30 @@ function DefaultWorkbenchShellView({
             type="button"
             onClick={() => void ctx.commands.execute('view.toggleSidebar')}
             title="显示/隐藏左侧栏 (Ctrl+Shift+L)"
-            className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--looma-bg-hover)]"
-            style={{
-              color: showSidebar ? 'var(--looma-accent)' : 'var(--looma-fg-secondary)',
-            }}
+            className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--looma-bg-hover)]"
+            style={{ color: showSidebar ? 'var(--looma-accent)' : 'var(--looma-fg-secondary)' }}
           >
-            <PanelLeft size={14} strokeWidth={1.7} />
+            <PanelLeft size={16} strokeWidth={1.7} />
           </button>
 
           <button
             type="button"
             onClick={() => void ctx.commands.execute('file.new')}
             title="新建文档 (Ctrl+N)"
-            className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--looma-bg-hover)]"
+            className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--looma-bg-hover)]"
             style={{ color: 'var(--looma-fg-secondary)' }}
           >
-            <FilePlus size={14} strokeWidth={1.7} />
+            <FilePlus size={16} strokeWidth={1.7} />
           </button>
 
           <button
             type="button"
             onClick={() => void ctx.commands.execute('workspace.openFolder')}
             title="打开文件夹 (Ctrl+Shift+K)"
-            className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--looma-bg-hover)]"
+            className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--looma-bg-hover)]"
             style={{ color: 'var(--looma-fg-secondary)' }}
           >
-            <FolderOpen size={14} strokeWidth={1.7} />
+            <FolderOpen size={16} strokeWidth={1.7} />
           </button>
 
           <SlotOutlet
@@ -346,25 +455,44 @@ function DefaultWorkbenchShellView({
           />
         </div>
 
-        {/* Center: Active Document Name & Dirty Dot */}
-        <div className="flex min-w-0 items-center gap-2 px-3">
+        {/* Center: Modern Document Pill OR Quick Search Trigger */}
+        <div className="looma-no-drag flex min-w-0 items-center gap-2 px-3">
           {activeDoc ? (
-            <div className="flex items-center gap-1.5 truncate text-xs font-medium">
-              <span className="truncate" style={{ color: 'var(--looma-fg-primary)' }}>
-                {activeDoc.name}
-              </span>
+            <button
+              type="button"
+              onClick={() => void ctx.commands.execute('palette.quickOpen')}
+              title="点击快速切换文档 (Ctrl+P)"
+              className="flex max-w-xs items-center gap-2 rounded-full px-3.5 py-1 text-xs font-medium transition-colors hover:bg-[var(--looma-bg-hover)]"
+              style={{
+                background: 'var(--looma-bg-elevated)',
+                border: '1px solid var(--looma-border-subtle)',
+                color: 'var(--looma-fg-primary)',
+              }}
+            >
+              <span className="truncate">{activeDoc.name}</span>
               {activeDoc.dirty && (
                 <span
-                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  className="h-2 w-2 shrink-0 rounded-full"
                   style={{ background: 'var(--looma-accent)' }}
                   title="有未保存修改"
                 />
               )}
-            </div>
+            </button>
           ) : (
-            <span className="text-xs" style={{ color: 'var(--looma-fg-muted)' }}>
-              {workspace?.getRootName() ?? 'Looma Studio'}
-            </span>
+            <button
+              type="button"
+              onClick={() => void ctx.commands.execute('palette.openCommands')}
+              className="flex items-center gap-2 rounded-full px-4 py-1 text-xs transition-colors hover:bg-[var(--looma-bg-elevated)]"
+              style={{
+                background: 'color-mix(in srgb, var(--looma-bg-elevated) 70%, transparent)',
+                border: '1px solid var(--looma-border-subtle)',
+                color: 'var(--looma-fg-muted)',
+              }}
+            >
+              <Search size={13} />
+              <span>{workspace?.getRootName() ?? '搜索命令或打开文件…'}</span>
+              <kbd className="ml-1 font-mono text-[11px] opacity-70">Ctrl+Shift+P</kbd>
+            </button>
           )}
           <SlotOutlet
             slots={props.slots}
@@ -374,11 +502,11 @@ function DefaultWorkbenchShellView({
           />
         </div>
 
-        {/* Right: 4-Mode View Switcher + Plugin Slots + Settings + Window Controls */}
+        {/* Right: Elevated Segmented Mode Switcher + Plugin Slots + Settings + Window Controls */}
         <div className="looma-no-drag flex items-center gap-1">
           {activeDoc && (
             <div
-              className="mr-1 flex items-center rounded-md p-0.5"
+              className="mr-1.5 flex items-center rounded-lg p-0.5"
               style={{
                 background: 'var(--looma-bg-canvas)',
                 border: '1px solid var(--looma-border-subtle)',
@@ -394,14 +522,15 @@ function DefaultWorkbenchShellView({
                       ctx.documents.updateViewState(activeDoc.id, { viewMode: vm.mode })
                     }
                     title={vm.label}
-                    className="flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition-colors"
+                    className="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-all"
                     style={{
-                      background: isActive ? 'var(--looma-accent-soft)' : 'transparent',
+                      background: isActive ? 'var(--looma-bg-elevated)' : 'transparent',
                       color: isActive ? 'var(--looma-accent)' : 'var(--looma-fg-secondary)',
+                      boxShadow: isActive ? '0 1px 3px rgba(0, 0, 0, 0.08)' : 'none',
                     }}
                   >
                     {vm.icon}
-                    <span className="hidden lg:inline">{vm.label}</span>
+                    <span className="hidden xl:inline">{vm.label}</span>
                   </button>
                 );
               })}
@@ -419,81 +548,76 @@ function DefaultWorkbenchShellView({
             type="button"
             onClick={() => void ctx.commands.execute('palette.openCommands')}
             title="命令面板 (Ctrl+Shift+P)"
-            className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--looma-bg-hover)]"
+            className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--looma-bg-hover)]"
             style={{ color: 'var(--looma-fg-secondary)' }}
           >
-            <Command size={14} strokeWidth={1.7} />
+            <Command size={16} strokeWidth={1.7} />
           </button>
 
           <button
             type="button"
             onClick={() => void ctx.commands.execute('plugins.openManager')}
             title="插件管理中心 (Ctrl+Shift+X)"
-            className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--looma-bg-hover)]"
+            className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--looma-bg-hover)]"
             style={{ color: 'var(--looma-fg-secondary)' }}
           >
-            <Puzzle size={14} strokeWidth={1.7} />
+            <Puzzle size={16} strokeWidth={1.7} />
           </button>
 
           <button
             type="button"
             onClick={() => void ctx.commands.execute('settings.open')}
             title="设置中心 (Ctrl+,)"
-            className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--looma-bg-hover)]"
+            className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--looma-bg-hover)]"
             style={{ color: 'var(--looma-fg-secondary)' }}
           >
-            <Settings size={14} strokeWidth={1.7} />
+            <Settings size={16} strokeWidth={1.7} />
           </button>
 
-          {/* Native-style Windows / Linux window controls */}
           {!isMac && desktop && (
             <div
-              className="ml-1 flex items-center pl-1"
+              className="ml-1 flex items-center gap-0.5 pl-1.5"
               style={{ borderLeft: '1px solid var(--looma-border-subtle)' }}
             >
               <button
                 type="button"
                 onClick={() => void desktop.minimizeWindow()}
                 title="最小化"
-                className="flex h-7 w-8 items-center justify-center rounded transition-colors hover:bg-[var(--looma-bg-hover)]"
+                className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--looma-bg-hover)]"
                 style={{ color: 'var(--looma-fg-secondary)' }}
               >
-                <Minus size={13} />
+                <Minus size={14} />
               </button>
               <button
                 type="button"
                 onClick={() => void desktop.toggleMaximizeWindow()}
                 title={isMaximized ? '还原' : '最大化'}
-                className="flex h-7 w-8 items-center justify-center rounded transition-colors hover:bg-[var(--looma-bg-hover)]"
+                className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--looma-bg-hover)]"
                 style={{ color: 'var(--looma-fg-secondary)' }}
               >
-                <Square size={11} />
+                <Square size={12} />
               </button>
               <button
                 type="button"
                 onClick={() => void desktop.closeWindow()}
                 title="关闭"
-                className="flex h-7 w-8 items-center justify-center rounded transition-colors hover:bg-[#DC2626] hover:text-white"
+                className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[#DC2626] hover:text-white"
                 style={{ color: 'var(--looma-fg-secondary)' }}
               >
-                <X size={14} />
+                <X size={15} />
               </button>
             </div>
           )}
         </div>
       </header>
 
-      {/* Main Body: Resizable Left Sidebar + Main Workspace + Optional Right Panel */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      {/* Main Body: Calm Ambient Sidebar + Floating Rounded Main Canvas Card */}
+      <div className="flex min-h-0 flex-1 overflow-hidden px-2 pb-1">
         {showSidebar && (
           <>
             <aside
-              className="flex shrink-0 flex-col overflow-hidden"
-              style={{
-                width: `${sidebarWidth}px`,
-                background: 'var(--looma-bg-sidebar)',
-                borderRight: '1px solid var(--looma-border-subtle)',
-              }}
+              className="flex shrink-0 flex-col overflow-hidden pr-1"
+              style={{ width: `${sidebarWidth}px` }}
               data-looma-region="sidebar"
             >
               <SlotOutlet
@@ -513,17 +637,18 @@ function DefaultWorkbenchShellView({
               role="separator"
               aria-orientation="vertical"
               onMouseDown={startSidebarDrag}
-              className="w-1 shrink-0 cursor-col-resize transition-colors hover:bg-[var(--looma-accent)]"
-              style={{ marginLeft: '-2px', zIndex: 10 }}
-            />
+              className="group flex w-2 shrink-0 cursor-col-resize items-center justify-center"
+            >
+              <div className="h-10 w-0.5 rounded-full bg-transparent transition-colors group-hover:bg-[var(--looma-accent)]" />
+            </div>
           </>
         )}
 
-        {/* Main Workspace Canvas */}
-        <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Elevated Rounded Modern Canvas Surface */}
+        <main className="looma-canvas-card relative flex min-w-0 flex-1 flex-col overflow-hidden">
           {pluginManager?.isSafeMode() && (
             <div
-              className="flex items-center justify-between px-4 py-1.5 text-xs"
+              className="flex items-center justify-between px-5 py-2 text-xs"
               style={{
                 background: 'rgba(217, 119, 6, 0.14)',
                 borderBottom: '1px solid rgba(217, 119, 6, 0.35)',
@@ -534,7 +659,7 @@ function DefaultWorkbenchShellView({
               <button
                 type="button"
                 onClick={() => void pluginManager.setSafeMode(false)}
-                className="rounded px-2 py-0.5 font-medium underline"
+                className="rounded px-2.5 py-0.5 font-medium underline"
               >
                 退出安全模式
               </button>
@@ -553,11 +678,11 @@ function DefaultWorkbenchShellView({
 
         {rightbarVisible && (
           <aside
-            className="flex shrink-0 flex-col overflow-hidden"
+            className="ml-2 flex shrink-0 flex-col overflow-hidden rounded-xl"
             style={{
               width: `${rightbarWidth}px`,
-              background: 'var(--looma-bg-sidebar)',
-              borderLeft: '1px solid var(--looma-border-subtle)',
+              background: 'var(--looma-bg-elevated)',
+              border: '1px solid var(--looma-border-subtle)',
             }}
           >
             <SlotOutlet
@@ -570,26 +695,29 @@ function DefaultWorkbenchShellView({
         )}
       </div>
 
-      {/* Minimalist Bottom Statusbar */}
+      {/* Ultra-Clean Ambient Bottom Statusbar */}
       <footer
-        className="flex shrink-0 items-center justify-between px-3 text-[11px]"
+        className="flex shrink-0 items-center justify-between px-4 text-xs"
         style={{
-          height: 'var(--looma-statusbar-height, 26px)',
+          height: 'var(--looma-statusbar-height, 28px)',
           background: 'var(--looma-bg-statusbar)',
-          borderTop: '1px solid var(--looma-border-subtle)',
           color: 'var(--looma-fg-muted)',
         }}
       >
         <div className="flex items-center gap-3">
           {portable && (
-            <span>
+            <span className="inline-flex items-center gap-1.5">
+              <span
+                className="h-1.5 w-1.5 rounded-full"
+                style={{ background: portable.isPortable ? '#16A34A' : 'var(--looma-accent)' }}
+              />
               {portable.isPortable ? ctx.i18n.t('status.portable') : ctx.i18n.t('status.installed')}
             </span>
           )}
           <button
             type="button"
             onClick={() => void ctx.commands.execute('plugins.openManager')}
-            className="transition-colors hover:text-[var(--looma-fg-primary)]"
+            className="rounded px-1.5 py-0.5 transition-colors hover:bg-[var(--looma-bg-hover)] hover:text-[var(--looma-fg-primary)]"
           >
             插件 {activePluginsCount}
           </button>
@@ -608,6 +736,35 @@ function DefaultWorkbenchShellView({
             ctx={ctx}
             className="flex items-center gap-3"
           />
+
+          {/* Quick Font Size Zoom Pill */}
+          <div className="flex items-center gap-1 rounded-md px-1 py-0.5 hover:bg-[var(--looma-bg-hover)]">
+            <button
+              type="button"
+              title="缩小正文字号 (Ctrl+-)"
+              onClick={() => void ctx.commands.execute('view.zoomOut')}
+              className="rounded p-0.5 hover:text-[var(--looma-fg-primary)]"
+            >
+              <Minus size={11} />
+            </button>
+            <button
+              type="button"
+              title="重置正文字号 (Ctrl+0)"
+              onClick={() => void ctx.commands.execute('view.zoomReset')}
+              className="min-w-[34px] text-center font-mono text-[11px] hover:text-[var(--looma-fg-primary)]"
+            >
+              {editorFontPx}
+            </button>
+            <button
+              type="button"
+              title="放大正文字号 (Ctrl+=)"
+              onClick={() => void ctx.commands.execute('view.zoomIn')}
+              className="rounded p-0.5 hover:text-[var(--looma-fg-primary)]"
+            >
+              <Plus size={11} />
+            </button>
+          </div>
+
           {activeDoc && (
             <>
               <span>
@@ -703,7 +860,7 @@ export const plugin: IPlugin = {
       }
     };
 
-    // Register core workbench file & view commands
+    // Core file & view commands
     ctx.subscriptions.add(
       ctx.commands.register(
         {
@@ -717,7 +874,6 @@ export const plugin: IPlugin = {
           const workspace = ctx.services.tryGet(WorkspaceServiceToken);
           const vfs = ctx.services.tryGet(VfsServiceToken);
           const rootDir = workspace?.getRootDir();
-          // User requirement: when a workspace folder is open, new file is created directly in that folder!
           if (rootDir && vfs) {
             try {
               const created = await vfs.createFileInDir(rootDir);
@@ -930,11 +1086,10 @@ export const plugin: IPlugin = {
       }),
     );
 
-    // Register Default Workbench Shell at priority 0 (replaceable by Plane A shell plugins!)
     const shell: IWorkbenchShell = {
       id: 'builtin.workbench-shell',
       displayName: 'Looma 默认工作台',
-      description: '现代极简三栏默认外壳，内置无边框标题栏与静默手风琴侧栏',
+      description: '现代悬浮画布极简默认外壳，内置无边框标题栏与静默稳定分区侧栏',
       render: (props: WorkbenchShellProps) => <DefaultWorkbenchShellView ctx={ctx} props={props} />,
     };
 

@@ -189,6 +189,30 @@ function createMainWindow(): void {
               if (shotPath) {
                 const img = await mainWindow.webContents.capturePage();
                 fs.writeFileSync(shotPath, img.toPNG());
+
+                // Also verify outline stability when toggling folder collapse + dark editor preview
+                const stability = await mainWindow.webContents.executeJavaScript(`(async () => {
+                  const k = window.__loomaKernel;
+                  const outlineEl = document.querySelector('[data-looma-sidebar-outline]');
+                  const topBefore = outlineEl ? Math.round(outlineEl.getBoundingClientRect().top) : -1;
+                  k.layout.updateRegion('sidebar.folder', { collapsed: true });
+                  await new Promise(r => setTimeout(r, 120));
+                  const topAfterCollapse = outlineEl ? Math.round(outlineEl.getBoundingClientRect().top) : -1;
+                  k.layout.updateRegion('sidebar.folder', { collapsed: false });
+                  k.styles.setActiveTheme('obsidian-indigo.dark');
+                  k.documents.openDocument({
+                    filePath: null,
+                    name: 'Looma-Guide.md',
+                    content: '# Looma 现代化写作空间\\n\\n默认严格标准 **CommonMark / GFM**，同时将一切能力彻底插件化。\\n\\n## 1. 全粒度视觉自定义\\n\\n- [x] 正文字号支持 11px – 36px 超宽调节\\n- [x] 整体界面字号支持 11px – 24px 等比缩放\\n- [ ] 即将进入 M3 活文档画板与整壳重构\\n\\n## 2. 稳定分区左侧栏\\n\\n> 展开或收起文件夹时，大纲区域始终稳定锚定，零跳动。\\n\\n\`\`\`cpp\\nauto kernel = createKernel();\\n\`\`\`\\n',
+                    activate: true
+                  });
+                  await new Promise(r => setTimeout(r, 260));
+                  return { topBefore, topAfterCollapse, outlineDriftPx: Math.abs(topAfterCollapse - topBefore) };
+                })()`);
+                console.log('[LOOMA_STABILITY_RESULT]', JSON.stringify(stability));
+                const darkShot = shotPath.replace(/\.png$/i, '_dark_editor.png');
+                const img2 = await mainWindow.webContents.capturePage();
+                fs.writeFileSync(darkShot, img2.toPNG());
               }
             }
           } catch (err) {

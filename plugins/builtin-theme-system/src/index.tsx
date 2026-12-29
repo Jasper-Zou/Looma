@@ -22,9 +22,9 @@ export const manifest: PluginManifest = {
   version: '1.0.0',
   apiVersion: '^1.0.0',
   kind: 'builtin',
-  main: 'src/index.ts',
+  main: 'src/index.tsx',
   description:
-    '内置 6 大色系 × 3 明暗模式（18 套主题），支持 F1/F2 像素级文字与面板外观微调及自定义 CSS',
+    '内置 6 大色系 × 3 明暗模式（18 套主题），支持超宽字号/面板像素级实时微调与自定义 CSS',
   author: 'Looma Core',
   capabilities: ['style.tokens', 'ui.slot'],
   essentialInSafeMode: true,
@@ -41,24 +41,23 @@ function ThemeQuickToggle({ ctx }: { readonly ctx: PluginContext }): React.React
       type="button"
       onClick={() => void ctx.commands.execute('theme.cycleMode')}
       title={`切换明暗主题（当前：${preset?.name ?? activeId}）`}
-      className="looma-no-drag flex h-7 w-7 items-center justify-center rounded-md transition-colors"
+      className="looma-no-drag flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--looma-bg-hover)]"
       style={{ color: 'var(--looma-fg-secondary)' }}
-      onMouseEnter={(e) => {
-        e.currentTarget.style.background = 'var(--looma-bg-hover)';
-      }}
-      onMouseLeave={(e) => {
-        e.currentTarget.style.background = 'transparent';
-      }}
     >
       {mode === 'dark' ? (
-        <Moon size={14} strokeWidth={1.7} />
+        <Moon size={16} strokeWidth={1.7} />
       ) : mode === 'eyecare' ? (
-        <Sparkles size={14} strokeWidth={1.7} />
+        <Sparkles size={16} strokeWidth={1.7} />
       ) : (
-        <Sun size={14} strokeWidth={1.7} />
+        <Sun size={16} strokeWidth={1.7} />
       )}
     </button>
   );
+}
+
+function parsePx(raw: string | undefined, fallback: number): number {
+  const n = raw ? parseFloat(raw) : NaN;
+  return Number.isFinite(n) ? n : fallback;
 }
 
 export const plugin: IPlugin = {
@@ -68,7 +67,6 @@ export const plugin: IPlugin = {
       ctx.subscriptions.add(ctx.styles.registerThemePreset(preset, manifest.id));
     }
 
-    // Restore saved theme, user style overrides, and custom CSS
     const savedTheme = ctx.config.get<string>('activeThemeId', DEFAULT_THEME_ID);
     if (savedTheme && !ctx.styles.setActiveTheme(savedTheme)) {
       ctx.styles.setActiveTheme(DEFAULT_THEME_ID);
@@ -93,11 +91,8 @@ export const plugin: IPlugin = {
       }
     };
     applyCustomCss(ctx.config.get<string>('customCss', '') ?? '');
-    ctx.subscriptions.add({
-      dispose: () => customCssDisposable?.dispose(),
-    });
+    ctx.subscriptions.add({ dispose: () => customCssDisposable?.dispose() });
 
-    // Persist changes whenever activeThemeId or userOverrides change
     ctx.subscriptions.add(
       ctx.styles.onDidChange(() => {
         const curTheme = ctx.styles.getActiveThemeId();
@@ -108,7 +103,17 @@ export const plugin: IPlugin = {
       }),
     );
 
-    // Commands
+    const adjustEditorFontSize = (delta: number | 'reset'): void => {
+      if (delta === 'reset') {
+        ctx.styles.setUserOverride('--looma-font-size-editor', null);
+        ctx.notifications.notify('info', '正文字号已恢复默认 (16px)');
+        return;
+      }
+      const cur = parsePx(ctx.styles.getToken('--looma-font-size-editor'), 16);
+      const next = Math.max(11, Math.min(36, Math.round(cur + delta)));
+      ctx.styles.setUserOverride('--looma-font-size-editor', `${next}px`);
+    };
+
     ctx.subscriptions.add(
       ctx.commands.register(
         {
@@ -177,13 +182,58 @@ export const plugin: IPlugin = {
       ),
     );
 
+    // Quick keyboard zoom commands for editor typography
     ctx.subscriptions.add(
       ctx.commands.register(
         {
-          id: 'theme.resetAppearance',
-          title: '重置所有外观与排版微调',
+          id: 'view.zoomIn',
+          title: '放大正文字号',
           category: '外观',
+          defaultKeybinding: 'CmdOrCtrl+=',
         },
+        () => adjustEditorFontSize(1),
+        manifest.id,
+      ),
+    );
+    ctx.subscriptions.add(
+      ctx.keybindings.registerDefault('view.zoomIn', 'CmdOrCtrl+=', { pluginId: manifest.id }),
+    );
+
+    ctx.subscriptions.add(
+      ctx.commands.register(
+        {
+          id: 'view.zoomOut',
+          title: '缩小正文字号',
+          category: '外观',
+          defaultKeybinding: 'CmdOrCtrl+-',
+        },
+        () => adjustEditorFontSize(-1),
+        manifest.id,
+      ),
+    );
+    ctx.subscriptions.add(
+      ctx.keybindings.registerDefault('view.zoomOut', 'CmdOrCtrl+-', { pluginId: manifest.id }),
+    );
+
+    ctx.subscriptions.add(
+      ctx.commands.register(
+        {
+          id: 'view.zoomReset',
+          title: '重置正文字号',
+          category: '外观',
+          defaultKeybinding: 'CmdOrCtrl+0',
+        },
+        () => adjustEditorFontSize('reset'),
+        manifest.id,
+      ),
+    );
+    ctx.subscriptions.add(
+      ctx.keybindings.registerDefault('view.zoomReset', 'CmdOrCtrl+0', { pluginId: manifest.id }),
+    );
+
+    ctx.subscriptions.add(
+      ctx.commands.register(
+        { id: 'theme.resetAppearance', title: '重置所有外观与排版微调', category: '外观' },
         () => {
           ctx.styles.resetUserOverrides();
           ctx.config.set('customCss', '');
@@ -194,7 +244,6 @@ export const plugin: IPlugin = {
       ),
     );
 
-    // Quick theme toggle button in titlebar.right slot
     ctx.subscriptions.add(
       ctx.slots.register({
         id: 'theme.titlebar.toggle',
@@ -205,18 +254,18 @@ export const plugin: IPlugin = {
       }),
     );
 
-    // F2: Declarative Settings Section for Theme, Typography & Panel Geometry Customizer
+    // F2: Wide-range visual typography, color & panel geometry customizer
     ctx.subscriptions.add(
       ctx.settings.registerSection({
         id: 'section.appearance',
         pluginId: manifest.id,
-        title: '外观与排版微调 (F1/F2)',
+        title: '外观与排版微调',
         order: 10,
         fields: [
           {
             key: 'activeThemeId',
             label: '主题色系与明暗模式（6 色系 × 3 模式）',
-            description: '完整内置 18 套预设主题，任何第三方插件主题也会自动出现在此处',
+            description: '内置 18 套预设主题，任何第三方插件主题也会自动汇总在此',
             kind: 'select',
             defaultValue: DEFAULT_THEME_ID,
             options: LOOMA_PALETTES.flatMap((pal) => [
@@ -227,24 +276,24 @@ export const plugin: IPlugin = {
           },
           {
             key: 'token:--looma-font-size-editor',
-            label: '正文字号',
-            description: '实时调节编辑器与阅读模式正文文字大小',
+            label: '正文字号（支持 11px – 36px 超宽调节）',
+            description: '也可用 Ctrl+= / Ctrl+- / Ctrl+0 快捷缩放，或直接在右侧输入数字',
             kind: 'range',
-            defaultValue: 15,
-            min: 12,
-            max: 24,
+            defaultValue: 16,
+            min: 11,
+            max: 36,
             step: 1,
             unit: 'px',
             styleToken: '--looma-font-size-editor',
           },
           {
             key: 'token:--looma-font-size-ui',
-            label: '界面文字大小',
-            description: '实时调节侧栏、标题栏、状态栏与弹窗文字大小',
+            label: '整体界面字号（支持 11px – 24px 全局缩放）',
+            description: '按比例实时缩放侧栏、标题栏、按钮、菜单与弹窗的全部文字与控件',
             kind: 'range',
-            defaultValue: 13,
+            defaultValue: 14,
             min: 11,
-            max: 17,
+            max: 24,
             step: 1,
             unit: 'px',
             styleToken: '--looma-font-size-ui',
@@ -253,10 +302,10 @@ export const plugin: IPlugin = {
             key: 'token:--looma-line-height',
             label: '正文行高',
             kind: 'range',
-            defaultValue: 1.72,
-            min: 1.3,
-            max: 2.2,
-            step: 0.04,
+            defaultValue: 1.75,
+            min: 1.2,
+            max: 2.5,
+            step: 0.05,
             unit: '',
             styleToken: '--looma-line-height',
           },
@@ -264,9 +313,9 @@ export const plugin: IPlugin = {
             key: 'token:--looma-editor-max-width',
             label: '正文阅读版心宽度',
             kind: 'range',
-            defaultValue: 780,
-            min: 560,
-            max: 1280,
+            defaultValue: 800,
+            min: 520,
+            max: 1440,
             step: 20,
             unit: 'px',
             styleToken: '--looma-editor-max-width',
@@ -275,31 +324,31 @@ export const plugin: IPlugin = {
             key: 'token:--looma-heading-scale-h1',
             label: '一级标题（H1）字号倍率',
             kind: 'range',
-            defaultValue: 1.85,
-            min: 1.3,
-            max: 2.6,
+            defaultValue: 1.9,
+            min: 1.2,
+            max: 2.8,
             step: 0.05,
             unit: '',
             styleToken: '--looma-heading-scale-h1',
           },
           {
-            key: 'token:--looma-radius-md',
-            label: '面板与按钮圆角',
+            key: 'token:--looma-radius-lg',
+            label: '主画布与弹窗圆角',
             kind: 'range',
-            defaultValue: 8,
+            defaultValue: 14,
             min: 0,
-            max: 16,
+            max: 24,
             step: 1,
             unit: 'px',
-            styleToken: '--looma-radius-md',
+            styleToken: '--looma-radius-lg',
           },
           {
             key: 'token:--looma-titlebar-height',
             label: '顶部标题栏高度',
             kind: 'range',
-            defaultValue: 38,
-            min: 32,
-            max: 52,
+            defaultValue: 44,
+            min: 34,
+            max: 60,
             step: 2,
             unit: 'px',
             styleToken: '--looma-titlebar-height',
@@ -320,14 +369,14 @@ export const plugin: IPlugin = {
           },
           {
             key: 'token:--looma-bg-canvas',
-            label: '画布背景色（覆盖当前主题）',
+            label: '主画布背景色（覆盖当前主题）',
             kind: 'color',
             defaultValue: '',
             styleToken: '--looma-bg-canvas',
           },
           {
             key: 'token:--looma-bg-sidebar',
-            label: '侧栏面板背景色（覆盖当前主题）',
+            label: '外框与侧栏背景色（覆盖当前主题）',
             kind: 'color',
             defaultValue: '',
             styleToken: '--looma-bg-sidebar',

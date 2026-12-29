@@ -18,7 +18,8 @@ import {
   WidgetType,
 } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
-import { bracketMatching, defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language';
+import { bracketMatching, HighlightStyle, syntaxHighlighting } from '@codemirror/language';
+import { tags as t } from '@lezer/highlight';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { languages } from '@codemirror/language-data';
 import { marked } from 'marked';
@@ -57,6 +58,35 @@ export const manifest: PluginManifest = {
 
 // Configure strict GFM with breaks:false (MarkPad Invariant #1: hard break requires two trailing spaces)
 marked.setOptions({ gfm: true, breaks: false });
+
+/**
+ * Theme-adaptive CodeMirror 6 syntax highlighting driven by `--looma-*` CSS variables.
+ * Eliminates light-only dark-blue tokens and default heading underlines across Light/Dark/Eye-Care.
+ */
+const loomaHighlightStyle = HighlightStyle.define([
+  {
+    tag: t.heading,
+    fontWeight: '700',
+    textDecoration: 'none',
+    color: 'var(--looma-syntax-heading)',
+  },
+  { tag: t.strong, fontWeight: '700' },
+  { tag: t.emphasis, fontStyle: 'italic' },
+  { tag: t.strikethrough, textDecoration: 'line-through', opacity: '0.65' },
+  { tag: t.link, color: 'var(--looma-syntax-link)', textDecoration: 'underline' },
+  { tag: t.url, color: 'var(--looma-fg-muted)' },
+  {
+    tag: [t.keyword, t.operatorKeyword, t.modifier],
+    color: 'var(--looma-accent)',
+    fontWeight: '500',
+  },
+  { tag: [t.string, t.special(t.string)], color: '#10B981' },
+  { tag: [t.number, t.bool, t.atom], color: '#F59E0B' },
+  { tag: [t.comment, t.meta], color: 'var(--looma-fg-muted)', fontStyle: 'italic' },
+  { tag: [t.function(t.variableName), t.className, t.typeName], color: '#38BDF8' },
+  { tag: t.monospace, fontFamily: 'var(--looma-font-mono)', color: 'var(--looma-syntax-code-fg)' },
+  { tag: t.processingInstruction, color: 'var(--looma-fg-muted)' },
+]);
 
 const setSearchHighlightsEffect =
   StateEffect.define<ReadonlyArray<{ from: number; to: number; active: boolean }>>();
@@ -617,7 +647,7 @@ function CodeMirrorWorkspaceView({
         history(),
         bracketMatching(),
         markdown({ base: markdownLanguage, codeLanguages: languages }),
-        syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+        syntaxHighlighting(loomaHighlightStyle, { fallback: true }),
         searchHighlightField,
         wrapComp.of(lineWrap ? EditorView.lineWrapping : []),
         lineNumComp.of(showLineNumbers ? lineNumbers() : []),

@@ -7,9 +7,10 @@ import {
   type PluginManifest,
   type SettingFieldSchema,
   type StyleTokenName,
+  type ThemeMode,
   type WorkspaceProfile,
 } from '@looma/plugin-sdk';
-import { useLoomaRevision } from '@looma/ui-kit';
+import { DEFAULT_THEME_ID, LOOMA_PALETTES, useLoomaRevision } from '@looma/ui-kit';
 
 export const manifest: PluginManifest = {
   id: 'builtin.settings-center',
@@ -255,15 +256,21 @@ function SettingsCenterModal({
     if (field.kind === 'boolean') {
       const checked = Boolean(rawValue ?? field.defaultValue);
       return (
-        <label className="inline-flex cursor-pointer items-center gap-2">
-          <input
-            type="checkbox"
-            checked={checked}
-            onChange={(e) => updateVal(e.target.checked)}
-            className="h-4 w-4 accent-[var(--looma-accent)]"
+        <button
+          type="button"
+          role="switch"
+          aria-checked={checked}
+          onClick={() => updateVal(!checked)}
+          className="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors"
+          style={{
+            background: checked ? 'var(--looma-accent)' : 'var(--looma-border-strong)',
+          }}
+        >
+          <span
+            className="inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform"
+            style={{ transform: checked ? 'translateX(22px)' : 'translateX(4px)' }}
           />
-          <span className="text-xs">{checked ? '已开启' : '已关闭'}</span>
-        </label>
+        </button>
       );
     }
 
@@ -273,7 +280,7 @@ function SettingsCenterModal({
         <select
           value={val}
           onChange={(e) => updateVal(e.target.value)}
-          className="rounded-md px-2.5 py-1.5 text-xs outline-none"
+          className="rounded-lg px-3 py-1.5 text-sm outline-none"
           style={{
             background: 'var(--looma-bg-canvas)',
             border: '1px solid var(--looma-border-strong)',
@@ -303,15 +310,32 @@ function SettingsCenterModal({
             step={field.step ?? 1}
             value={num}
             onChange={(e) => updateVal(Number(e.target.value))}
-            className="w-44 accent-[var(--looma-accent)]"
+            className="looma-slider w-44"
           />
-          <span
-            className="w-16 text-right font-mono text-xs"
-            style={{ color: 'var(--looma-accent)' }}
-          >
-            {num}
-            {field.unit ?? ''}
-          </span>
+          <div className="flex items-center gap-1">
+            <input
+              type="number"
+              min={field.min ?? 0}
+              max={field.max ?? 100}
+              step={field.step ?? 1}
+              value={num}
+              onChange={(e) => {
+                const parsed = Number(e.target.value);
+                if (Number.isFinite(parsed) && parsed > 0) updateVal(parsed);
+              }}
+              className="w-16 rounded-md px-2 py-1 text-right font-mono text-xs outline-none"
+              style={{
+                background: 'var(--looma-bg-canvas)',
+                border: '1px solid var(--looma-border-strong)',
+                color: 'var(--looma-accent)',
+              }}
+            />
+            {field.unit && (
+              <span className="text-xs" style={{ color: 'var(--looma-fg-muted)' }}>
+                {field.unit}
+              </span>
+            )}
+          </div>
         </div>
       );
     }
@@ -434,20 +458,60 @@ function SettingsCenterModal({
       </nav>
 
       {/* Right Fields Area */}
-      <div className="min-w-0 flex-1 overflow-y-auto p-5">
+      <div className="min-w-0 flex-1 overflow-y-auto p-6">
         {activeTab === '__profiles' ? (
           <ProfilesPanel ctx={ctx} />
         ) : currentSection ? (
-          <div className="flex flex-col gap-4">
+          <div className="flex flex-col gap-5">
             <div
-              className="flex items-center justify-between pb-2"
+              className="flex items-center justify-between pb-2.5"
               style={{ borderBottom: '1px solid var(--looma-border-subtle)' }}
             >
-              <h3 className="text-sm font-semibold">{currentSection.title}</h3>
-              <span className="font-mono text-[10px]" style={{ color: 'var(--looma-fg-muted)' }}>
+              <h3 className="text-base font-semibold">{currentSection.title}</h3>
+              <span className="font-mono text-xs" style={{ color: 'var(--looma-fg-muted)' }}>
                 {currentSection.pluginId}
               </span>
             </div>
+
+            {currentSection.id === 'section.appearance' &&
+              (() => {
+                const curId = ctx.styles.getActiveThemeId() ?? DEFAULT_THEME_ID;
+                const curPreset = ctx.styles.getThemePresets().find((p) => p.id === curId);
+                const curPal = curPreset?.paletteId ?? 'obsidian-indigo';
+                const curMode: ThemeMode = curPreset?.mode ?? 'light';
+                return (
+                  <div
+                    className="grid grid-cols-3 gap-2 rounded-xl p-3"
+                    style={{
+                      background: 'var(--looma-bg-sidebar)',
+                      border: '1px solid var(--looma-border-subtle)',
+                    }}
+                  >
+                    {LOOMA_PALETTES.map((pal) => {
+                      const active = pal.id === curPal;
+                      return (
+                        <button
+                          key={pal.id}
+                          type="button"
+                          onClick={() => ctx.styles.setActiveTheme(`${pal.id}.${curMode}`)}
+                          className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-all"
+                          style={{
+                            background: active ? 'var(--looma-bg-elevated)' : 'transparent',
+                            border: `1px solid ${active ? 'var(--looma-accent)' : 'transparent'}`,
+                            color: active ? 'var(--looma-accent)' : 'var(--looma-fg-primary)',
+                          }}
+                        >
+                          <span
+                            className="h-3.5 w-3.5 shrink-0 rounded-full"
+                            style={{ background: pal.previewAccent }}
+                          />
+                          <span className="truncate">{pal.nameZh}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
 
             {currentSection.fields.map((field) => (
               <div
@@ -455,9 +519,9 @@ function SettingsCenterModal({
                 className="flex flex-wrap items-center justify-between gap-3 py-1"
               >
                 <div className="min-w-[200px] flex-1">
-                  <div className="text-xs font-medium">{field.label}</div>
+                  <div className="text-sm font-medium">{field.label}</div>
                   {field.description && (
-                    <div className="mt-0.5 text-[11px]" style={{ color: 'var(--looma-fg-muted)' }}>
+                    <div className="mt-0.5 text-xs" style={{ color: 'var(--looma-fg-muted)' }}>
                       {field.description}
                     </div>
                   )}

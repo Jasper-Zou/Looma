@@ -10,14 +10,15 @@ export const DEFAULT_LAYOUT_BLUEPRINT: LayoutBlueprint = {
   id: 'default',
   version: 1,
   regions: {
-    titlebar: { visible: true, size: 38, order: 0 },
-    sidebar: { visible: true, size: 256, minSize: 180, maxSize: 440, order: 1 },
-    'sidebar.open': { visible: true, collapsed: false, ratio: 0.28, order: 0 },
-    'sidebar.folder': { visible: true, collapsed: false, ratio: 0.42, order: 1 },
-    'sidebar.outline': { visible: true, collapsed: false, ratio: 0.3, order: 2 },
-    main: { visible: true, minSize: 320, order: 2 },
-    rightbar: { visible: false, size: 280, minSize: 200, maxSize: 480, order: 3 },
-    statusbar: { visible: true, size: 26, order: 4 },
+    titlebar: { visible: true, size: 44, order: 0 },
+    sidebar: { visible: true, size: 272, minSize: 200, maxSize: 480, order: 1 },
+    'sidebar.split': { visible: true, ratio: 0.58, order: 0 },
+    'sidebar.open': { visible: true, collapsed: false, ratio: 0.34, order: 0 },
+    'sidebar.folder': { visible: true, collapsed: false, ratio: 0.66, order: 1 },
+    'sidebar.outline': { visible: true, collapsed: false, ratio: 0.42, order: 2 },
+    main: { visible: true, minSize: 360, order: 2 },
+    rightbar: { visible: false, size: 288, minSize: 220, maxSize: 480, order: 3 },
+    statusbar: { visible: true, size: 28, order: 4 },
   },
 };
 

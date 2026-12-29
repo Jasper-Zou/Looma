@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -40,7 +40,7 @@ export const manifest: PluginManifest = {
   kind: 'builtin',
   main: 'src/index.tsx',
   description:
-    '「已打开 / 文件夹 / 大纲」三段可折叠静默左侧栏，支持新建/重命名(F2)/回收站(Del)/拖拽归档/定位与全文检索',
+    '「已打开 / 文件夹」与「大纲」采用稳定上下分区 + 可拖拽分割线，收起文件夹时大纲位置纹丝不动；支持新建/F2重命名/Del回收站/拖拽归档/全文检索',
   author: 'Looma Core',
   capabilities: ['ui.slot', 'vfs.read', 'vfs.write'],
   essentialInSafeMode: true,
@@ -95,7 +95,6 @@ class WorkspaceServiceImpl implements IWorkspaceService {
       this.tree = scan.children;
       this.truncated = scan.truncated;
       this.notify();
-      // Incrementally index markdown files into shared F10 WorkspaceIndex
       void this.syncWorkspaceIndex(scan.children);
     } catch (err) {
       this.ctx.notifications.notify(
@@ -121,7 +120,6 @@ class WorkspaceServiceImpl implements IWorkspaceService {
       }
     };
     walk(nodes);
-    // Index up to 200 files asynchronously to keep startup instant
     for (const file of files.slice(0, 200)) {
       if (this.ctx.workspaceIndex.getEntry(file.path)) continue;
       try {
@@ -174,24 +172,31 @@ function QuietSectionHeader({
 }): React.ReactElement {
   return (
     <div
-      className="group flex h-7 shrink-0 cursor-pointer items-center justify-between px-2.5 text-[11px] font-semibold tracking-wide uppercase transition-colors hover:bg-[var(--looma-bg-hover)]"
-      style={{
-        color: 'var(--looma-fg-muted)',
-        borderTop: '1px solid var(--looma-border-subtle)',
-      }}
+      className="group flex h-8 shrink-0 cursor-pointer items-center justify-between rounded-lg px-2 text-xs font-semibold tracking-wide transition-colors hover:bg-[var(--looma-bg-hover)]"
+      style={{ color: 'var(--looma-fg-secondary)' }}
       onClick={onToggle}
     >
-      <div className="flex min-w-0 items-center gap-1">
-        {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+      <div className="flex min-w-0 items-center gap-1.5">
+        <span style={{ color: 'var(--looma-fg-muted)' }}>
+          {collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+        </span>
         <span className="truncate">{title}</span>
         {typeof count === 'number' && count > 0 && (
-          <span className="ml-0.5 text-[10px] opacity-65">({count})</span>
+          <span
+            className="rounded-full px-1.5 py-0.5 text-[11px] leading-none font-medium"
+            style={{
+              background: 'var(--looma-bg-hover)',
+              color: 'var(--looma-fg-muted)',
+            }}
+          >
+            {count}
+          </span>
         )}
       </div>
-      {/* Quiet hover-reveal actions: hidden at rest, smoothly shown on section hover */}
+      {/* Quiet hover-reveal actions: zero width taken at rest so folder title stays untruncated */}
       {actions && (
         <div
-          className="flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+          className="hidden shrink-0 items-center gap-0.5 group-hover:flex"
           onClick={(e) => e.stopPropagation()}
         >
           {actions}
@@ -213,10 +218,13 @@ function SidebarExplorerView({
   useLoomaRevision((cb) => ctx.layout.onDidChange(cb));
   useLoomaRevision((cb) => ctx.i18n.onDidChange(cb));
 
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const bp = ctx.layout.getBlueprint();
   const openCollapsed = bp.regions['sidebar.open']?.collapsed ?? false;
   const folderCollapsed = bp.regions['sidebar.folder']?.collapsed ?? false;
   const outlineCollapsed = bp.regions['sidebar.outline']?.collapsed ?? false;
+  // Stable percentage ratio for upper files zone vs lower outline zone (MarkPad Invariant #13)
+  const splitRatio = Math.max(0.25, Math.min(0.82, bp.regions['sidebar.split']?.ratio ?? 0.58));
 
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set());
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
@@ -224,13 +232,10 @@ function SidebarExplorerView({
   const [renameDraft, setRenameDraft] = useState('');
   const [dragOverDir, setDragOverDir] = useState<string | null>(null);
 
-  // On-demand workspace filter & full-text search
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [fullTextMode, setFullTextMode] = useState(false);
   const [searchHits, setSearchHits] = useState<ReadonlyArray<VfsSearchHit>>([]);
-
-  // Outline collapse-all toggle (hides h2+ when collapsed)
   const [outlineFolded, setOutlineFolded] = useState(false);
 
   const openDocs = ctx.documents.listDocuments();
@@ -257,6 +262,27 @@ function SidebarExplorerView({
   const toggleSection = (key: 'sidebar.open' | 'sidebar.folder' | 'sidebar.outline'): void => {
     const cur = bp.regions[key]?.collapsed ?? false;
     ctx.layout.updateRegion(key, { collapsed: !cur });
+  };
+
+  // Drag horizontal divider between Upper Files Zone and Lower Outline Zone (percentage persisted)
+  const startVerticalSplitDrag = (e: React.MouseEvent): void => {
+    e.preventDefault();
+    const box = containerRef.current;
+    if (!box) return;
+    const rect = box.getBoundingClientRect();
+    const onMove = (ev: MouseEvent): void => {
+      const nextRatio = Math.max(0.25, Math.min(0.82, (ev.clientY - rect.top) / rect.height));
+      ctx.layout.updateRegion('sidebar.split', {
+        visible: true,
+        ratio: Math.round(nextRatio * 1000) / 1000,
+      });
+    };
+    const onUp = (): void => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
   };
 
   const toggleDir = (dirPath: string): void => {
@@ -356,7 +382,6 @@ function SidebarExplorerView({
     if (!vfs) return;
     try {
       const res = await vfs.trash(targetPath);
-      // Close any open documents that lived inside the trashed path
       const targetNorm = normPath(targetPath);
       for (const d of ctx.documents.listDocuments()) {
         const dn = normPath(d.filePath);
@@ -462,7 +487,7 @@ function SidebarExplorerView({
               if (isDir) toggleDir(node.path);
               else void ctx.commands.execute('file.openPath', node.path);
             }}
-            className="group flex h-7 cursor-pointer items-center gap-1.5 rounded-md pr-1.5 text-xs transition-colors"
+            className="group flex h-8 cursor-pointer items-center gap-1.5 rounded-lg pr-2 text-sm transition-colors"
             style={{
               paddingLeft: `${10 + depth * 14}px`,
               background: isDragTarget
@@ -473,26 +498,27 @@ function SidebarExplorerView({
                     ? 'var(--looma-bg-hover)'
                     : 'transparent',
               color: isActive ? 'var(--looma-accent)' : 'var(--looma-fg-primary)',
+              fontWeight: isActive ? 500 : 400,
               outline: isDragTarget ? '1px dashed var(--looma-accent)' : 'none',
             }}
           >
             {isDir ? (
               <>
                 {isExpanded ? (
-                  <ChevronDown size={12} style={{ color: 'var(--looma-fg-muted)' }} />
+                  <ChevronDown size={13} style={{ color: 'var(--looma-fg-muted)' }} />
                 ) : (
-                  <ChevronRight size={12} style={{ color: 'var(--looma-fg-muted)' }} />
+                  <ChevronRight size={13} style={{ color: 'var(--looma-fg-muted)' }} />
                 )}
                 {isExpanded ? (
-                  <FolderOpen size={13} style={{ color: 'var(--looma-accent)' }} />
+                  <FolderOpen size={15} style={{ color: 'var(--looma-accent)' }} />
                 ) : (
-                  <Folder size={13} style={{ color: 'var(--looma-fg-muted)' }} />
+                  <Folder size={15} style={{ color: 'var(--looma-fg-muted)' }} />
                 )}
               </>
             ) : (
               <FileText
-                size={13}
-                className="ml-3 shrink-0"
+                size={15}
+                className="ml-3.5 shrink-0"
                 style={{ color: isActive ? 'var(--looma-accent)' : 'var(--looma-fg-muted)' }}
               />
             )}
@@ -508,7 +534,7 @@ function SidebarExplorerView({
                   if (e.key === 'Escape') setRenamingPath(null);
                 }}
                 onClick={(e) => e.stopPropagation()}
-                className="min-w-0 flex-1 rounded px-1 py-0.5 text-xs outline-none"
+                className="min-w-0 flex-1 rounded px-1.5 py-0.5 text-sm outline-none"
                 style={{
                   background: 'var(--looma-bg-canvas)',
                   border: '1px solid var(--looma-accent)',
@@ -529,10 +555,10 @@ function SidebarExplorerView({
                     type="button"
                     title="在此文件夹下新建文档"
                     onClick={() => void createFileIn(node.path)}
-                    className="rounded p-0.5 hover:bg-[var(--looma-bg-hover)]"
+                    className="rounded p-1 hover:bg-[var(--looma-bg-hover)]"
                     style={{ color: 'var(--looma-fg-muted)' }}
                   >
-                    <FilePlus size={11} />
+                    <FilePlus size={12} />
                   </button>
                 )}
                 <button
@@ -542,19 +568,19 @@ function SidebarExplorerView({
                     setRenamingPath(node.path);
                     setRenameDraft(node.name);
                   }}
-                  className="rounded p-0.5 hover:bg-[var(--looma-bg-hover)]"
+                  className="rounded p-1 hover:bg-[var(--looma-bg-hover)]"
                   style={{ color: 'var(--looma-fg-muted)' }}
                 >
-                  <Pencil size={11} />
+                  <Pencil size={12} />
                 </button>
                 <button
                   type="button"
                   title="移入回收站 (Del)"
                   onClick={() => void trashItem(node.path, node.name)}
-                  className="rounded p-0.5 hover:bg-[var(--looma-bg-hover)]"
+                  className="rounded p-1 hover:bg-[var(--looma-bg-hover)]"
                   style={{ color: 'var(--looma-fg-muted)' }}
                 >
-                  <Trash2 size={11} />
+                  <Trash2 size={12} />
                 </button>
               </div>
             )}
@@ -568,198 +594,202 @@ function SidebarExplorerView({
 
   return (
     <div
-      className="flex min-h-0 flex-1 flex-col overflow-hidden"
+      ref={containerRef}
+      className="flex min-h-0 flex-1 flex-col overflow-hidden px-1 py-1"
       data-looma-sidebar-explorer="true"
     >
-      {/* Section 1: Open Documents */}
+      {/*
+        UPPER STABLE ZONE: 「已打开」 + 「文件夹」
+        Height is anchored to `splitRatio` whenever Outline is open, so collapsing/expanding
+        「文件夹」 or 「已打开」 NEVER jumps 「大纲」's position!
+      */}
       <div
-        className="flex min-h-0 flex-col"
-        style={{
-          flex: openCollapsed ? '0 0 auto' : '0 1 auto',
-          maxHeight: openCollapsed ? undefined : '28%',
-        }}
-      >
-        <QuietSectionHeader
-          title={ctx.i18n.t('sidebar.openFiles')}
-          count={openDocs.length}
-          collapsed={openCollapsed}
-          onToggle={() => toggleSection('sidebar.open')}
-          actions={
-            <>
-              <button
-                type="button"
-                title="新建文档 (Ctrl+N)"
-                onClick={() => void ctx.commands.execute('file.new')}
-                className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
-              >
-                <FilePlus size={12} />
-              </button>
-              <button
-                type="button"
-                title="打开文件 (Ctrl+O)"
-                onClick={() => void ctx.commands.execute('file.open')}
-                className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
-              >
-                <FolderOpen size={12} />
-              </button>
-            </>
-          }
-        />
-        {!openCollapsed && (
-          <div className="min-h-0 flex-1 overflow-y-auto px-1.5 py-1">
-            {openDocs.length === 0 ? (
-              <div className="px-2 py-2 text-[11px]" style={{ color: 'var(--looma-fg-muted)' }}>
-                {ctx.i18n.t('sidebar.emptyOpen')}
-              </div>
-            ) : (
-              openDocs.map((doc) => {
-                const isActive = activeDoc?.id === doc.id;
-                return (
-                  <div
-                    key={doc.id}
-                    onClick={() => ctx.documents.setActiveDocument(doc.id)}
-                    onMouseDown={(e) => {
-                      if (e.button === 1) {
-                        e.preventDefault();
-                        void ctx.commands.execute('file.close', doc.id);
-                      }
-                    }}
-                    className="group flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs transition-colors"
-                    style={{
-                      background: isActive ? 'var(--looma-bg-active)' : 'transparent',
-                      color: isActive ? 'var(--looma-accent)' : 'var(--looma-fg-primary)',
-                      fontWeight: isActive ? 500 : 400,
-                    }}
-                  >
-                    <FileText
-                      size={13}
-                      className="shrink-0"
-                      style={{ color: isActive ? 'var(--looma-accent)' : 'var(--looma-fg-muted)' }}
-                    />
-                    <span className="min-w-0 flex-1 truncate">{doc.name}</span>
-                    {doc.dirty && (
-                      <span
-                        className="h-1.5 w-1.5 shrink-0 rounded-full group-hover:hidden"
-                        style={{ background: 'var(--looma-accent)' }}
-                      />
-                    )}
-                    <button
-                      type="button"
-                      title="关闭"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void ctx.commands.execute('file.close', doc.id);
-                      }}
-                      className="hidden rounded p-0.5 hover:bg-[var(--looma-bg-hover)] group-hover:flex"
-                      style={{ color: 'var(--looma-fg-muted)' }}
-                    >
-                      <X size={11} />
-                    </button>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Section 2: Workspace Folder */}
-      <div
-        className="flex min-h-0 flex-col"
-        style={{ flex: folderCollapsed ? '0 0 auto' : '1 1 0%' }}
+        className="flex min-h-0 flex-col gap-1 overflow-y-auto"
+        style={
+          outlineCollapsed
+            ? { flex: '1 1 0%' }
+            : { flex: `0 0 ${Math.round(splitRatio * 1000) / 10}%` }
+        }
         tabIndex={0}
         onKeyDown={handleTreeKeyDown}
+        data-looma-sidebar-upper="true"
       >
-        <QuietSectionHeader
-          title={
-            rootName
-              ? `${ctx.i18n.t('sidebar.folder')} · ${rootName}`
-              : ctx.i18n.t('sidebar.folder')
-          }
-          collapsed={folderCollapsed}
-          onToggle={() => toggleSection('sidebar.folder')}
-          actions={
-            <>
-              {rootDir && (
-                <>
-                  <button
-                    type="button"
-                    title="在工作区新建文档"
-                    onClick={() => void createFileIn(rootDir)}
-                    className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
-                  >
-                    <FilePlus size={12} />
-                  </button>
-                  <button
-                    type="button"
-                    title="新建子文件夹"
-                    onClick={() => void createSubfolderIn(rootDir)}
-                    className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
-                  >
-                    <FolderPlus size={12} />
-                  </button>
-                  <button
-                    type="button"
-                    title="展开 / 隐藏过滤与全文检索"
-                    onClick={() => setShowSearch((v) => !v)}
-                    className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
-                    style={{ color: showSearch ? 'var(--looma-accent)' : undefined }}
-                  >
-                    <Search size={12} />
-                  </button>
-                  <button
-                    type="button"
-                    title="定位当前打开的文件"
-                    onClick={locateActiveFile}
-                    className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
-                  >
-                    <Crosshair size={12} />
-                  </button>
-                  <button
-                    type="button"
-                    title="刷新目录"
-                    onClick={() => void workspace.refresh()}
-                    className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
-                  >
-                    <RefreshCw size={12} />
-                  </button>
-                </>
+        {/* Section 1: Open Documents */}
+        <div className="flex shrink-0 flex-col">
+          <QuietSectionHeader
+            title={ctx.i18n.t('sidebar.openFiles')}
+            count={openDocs.length}
+            collapsed={openCollapsed}
+            onToggle={() => toggleSection('sidebar.open')}
+            actions={
+              <>
+                <button
+                  type="button"
+                  title="新建文档 (Ctrl+N)"
+                  onClick={() => void ctx.commands.execute('file.new')}
+                  className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
+                >
+                  <FilePlus size={13} />
+                </button>
+                <button
+                  type="button"
+                  title="打开文件 (Ctrl+O)"
+                  onClick={() => void ctx.commands.execute('file.open')}
+                  className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
+                >
+                  <FolderOpen size={13} />
+                </button>
+              </>
+            }
+          />
+          {!openCollapsed && (
+            <div className="flex flex-col gap-0.5 px-0.5 py-0.5">
+              {openDocs.length === 0 ? (
+                <div className="px-3 py-1.5 text-xs" style={{ color: 'var(--looma-fg-muted)' }}>
+                  {ctx.i18n.t('sidebar.emptyOpen')}
+                </div>
+              ) : (
+                openDocs.map((doc) => {
+                  const isActive = activeDoc?.id === doc.id;
+                  return (
+                    <div
+                      key={doc.id}
+                      onClick={() => ctx.documents.setActiveDocument(doc.id)}
+                      onMouseDown={(e) => {
+                        if (e.button === 1) {
+                          e.preventDefault();
+                          void ctx.commands.execute('file.close', doc.id);
+                        }
+                      }}
+                      className="group flex h-8 cursor-pointer items-center gap-2 rounded-lg px-2.5 text-sm transition-colors"
+                      style={{
+                        background: isActive ? 'var(--looma-bg-active)' : 'transparent',
+                        color: isActive ? 'var(--looma-accent)' : 'var(--looma-fg-primary)',
+                        fontWeight: isActive ? 500 : 400,
+                      }}
+                    >
+                      <FileText
+                        size={15}
+                        className="shrink-0"
+                        style={{
+                          color: isActive ? 'var(--looma-accent)' : 'var(--looma-fg-muted)',
+                        }}
+                      />
+                      <span className="min-w-0 flex-1 truncate">{doc.name}</span>
+                      {doc.dirty && (
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full group-hover:hidden"
+                          style={{ background: 'var(--looma-accent)' }}
+                        />
+                      )}
+                      <button
+                        type="button"
+                        title="关闭"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void ctx.commands.execute('file.close', doc.id);
+                        }}
+                        className="hidden rounded p-1 hover:bg-[var(--looma-bg-hover)] group-hover:flex"
+                        style={{ color: 'var(--looma-fg-muted)' }}
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  );
+                })
               )}
-              <button
-                type="button"
-                title="打开其他文件夹"
-                onClick={() => void ctx.commands.execute('workspace.openFolder')}
-                className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
-              >
-                <FolderOpen size={12} />
-              </button>
-            </>
-          }
-        />
+            </div>
+          )}
+        </div>
 
-        {!folderCollapsed && (
-          <div
-            className="flex min-h-0 flex-1 flex-col overflow-hidden"
-            onDragOver={(e) => {
-              if (rootDir && e.dataTransfer.types.includes('text/looma-fs-path')) {
-                e.preventDefault();
-              }
-            }}
-            onDrop={(e) => {
-              if (!rootDir) return;
-              const src = e.dataTransfer.getData('text/looma-fs-path');
-              if (src) {
-                e.preventDefault();
-                void moveItem(src, rootDir);
-              }
-            }}
-          >
-            {showSearch && rootDir && (
-              <div
-                className="flex flex-col gap-1.5 px-2 py-1.5"
-                style={{ borderBottom: '1px solid var(--looma-border-subtle)' }}
-              >
-                <div className="flex items-center gap-1">
+        {/* Section 2: Workspace Folder */}
+        <div
+          className="flex min-h-0 flex-1 flex-col"
+          onDragOver={(e) => {
+            if (rootDir && e.dataTransfer.types.includes('text/looma-fs-path')) {
+              e.preventDefault();
+            }
+          }}
+          onDrop={(e) => {
+            if (!rootDir) return;
+            const src = e.dataTransfer.getData('text/looma-fs-path');
+            if (src) {
+              e.preventDefault();
+              void moveItem(src, rootDir);
+            }
+          }}
+        >
+          <QuietSectionHeader
+            title={
+              rootName
+                ? `${ctx.i18n.t('sidebar.folder')} · ${rootName}`
+                : ctx.i18n.t('sidebar.folder')
+            }
+            collapsed={folderCollapsed}
+            onToggle={() => toggleSection('sidebar.folder')}
+            actions={
+              <>
+                {rootDir && (
+                  <>
+                    <button
+                      type="button"
+                      title="在工作区新建文档"
+                      onClick={() => void createFileIn(rootDir)}
+                      className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
+                    >
+                      <FilePlus size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      title="新建子文件夹"
+                      onClick={() => void createSubfolderIn(rootDir)}
+                      className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
+                    >
+                      <FolderPlus size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      title="展开 / 隐藏过滤与全文检索"
+                      onClick={() => setShowSearch((v) => !v)}
+                      className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
+                      style={{ color: showSearch ? 'var(--looma-accent)' : undefined }}
+                    >
+                      <Search size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      title="定位当前打开的文件"
+                      onClick={locateActiveFile}
+                      className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
+                    >
+                      <Crosshair size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      title="刷新目录"
+                      onClick={() => void workspace.refresh()}
+                      className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
+                    >
+                      <RefreshCw size={13} />
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  title="打开其他文件夹"
+                  onClick={() => void ctx.commands.execute('workspace.openFolder')}
+                  className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
+                >
+                  <FolderOpen size={13} />
+                </button>
+              </>
+            }
+          />
+
+          {!folderCollapsed && (
+            <div className="flex flex-col px-0.5 py-0.5">
+              {showSearch && rootDir && (
+                <div className="mb-1.5 flex items-center gap-1.5 px-1">
                   <input
                     value={searchQuery}
                     onChange={(e) => {
@@ -768,7 +798,7 @@ function SidebarExplorerView({
                       if (fullTextMode) void runFullTextSearch(val);
                     }}
                     placeholder={ctx.i18n.t('sidebar.searchPlaceholder')}
-                    className="min-w-0 flex-1 rounded px-2 py-1 text-xs outline-none"
+                    className="min-w-0 flex-1 rounded-lg px-2.5 py-1 text-xs outline-none"
                     style={{
                       background: 'var(--looma-bg-canvas)',
                       border: '1px solid var(--looma-border-strong)',
@@ -784,7 +814,7 @@ function SidebarExplorerView({
                       if (next) void runFullTextSearch(searchQuery);
                       else setSearchHits([]);
                     }}
-                    className="rounded px-1.5 py-1 text-[10px] font-medium"
+                    className="rounded-lg px-2 py-1 text-xs font-medium"
                     style={{
                       background: fullTextMode ? 'var(--looma-accent)' : 'var(--looma-bg-canvas)',
                       color: fullTextMode ? 'var(--looma-accent-fg)' : 'var(--looma-fg-secondary)',
@@ -794,20 +824,18 @@ function SidebarExplorerView({
                     全文
                   </button>
                 </div>
-              </div>
-            )}
+              )}
 
-            <div className="min-h-0 flex-1 overflow-y-auto px-1.5 py-1">
               {!rootDir ? (
                 <div
-                  className="flex flex-col items-start gap-2 px-2 py-2.5 text-[11px]"
+                  className="flex flex-col items-start gap-2.5 px-3 py-2 text-xs"
                   style={{ color: 'var(--looma-fg-muted)' }}
                 >
                   <span>{ctx.i18n.t('sidebar.emptyFolder')}</span>
                   <button
                     type="button"
                     onClick={() => void ctx.commands.execute('workspace.openFolder')}
-                    className="rounded-md px-2.5 py-1 text-xs font-medium transition-colors"
+                    className="rounded-lg px-3 py-1.5 text-xs font-medium transition-colors"
                     style={{
                       background: 'var(--looma-accent-soft)',
                       color: 'var(--looma-accent)',
@@ -818,7 +846,7 @@ function SidebarExplorerView({
                 </div>
               ) : showSearch && fullTextMode ? (
                 searchHits.length === 0 ? (
-                  <div className="px-2 py-2 text-[11px]" style={{ color: 'var(--looma-fg-muted)' }}>
+                  <div className="px-3 py-2 text-xs" style={{ color: 'var(--looma-fg-muted)' }}>
                     {searchQuery.trim() ? '未找到匹配内容' : '输入关键词进行全文检索'}
                   </div>
                 ) : (
@@ -833,21 +861,21 @@ function SidebarExplorerView({
                             await ctx.commands.execute('editor.goToLine', hit.line);
                           }
                         }}
-                        className="flex flex-col rounded-md px-2 py-1.5 text-left transition-colors hover:bg-[var(--looma-bg-hover)]"
+                        className="flex flex-col rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--looma-bg-hover)]"
                       >
-                        <div className="flex items-center justify-between text-[11px] font-medium">
+                        <div className="flex items-center justify-between text-xs font-medium">
                           <span className="truncate" style={{ color: 'var(--looma-accent)' }}>
                             {hit.name}
                           </span>
                           <span
-                            className="font-mono text-[10px]"
+                            className="font-mono text-[11px]"
                             style={{ color: 'var(--looma-fg-muted)' }}
                           >
                             L{hit.line}
                           </span>
                         </div>
                         <div
-                          className="truncate text-[11px]"
+                          className="truncate text-xs"
                           style={{ color: 'var(--looma-fg-secondary)' }}
                         >
                           {hit.preview}
@@ -857,21 +885,41 @@ function SidebarExplorerView({
                   </div>
                 )
               ) : displayedTree.length === 0 ? (
-                <div className="px-2 py-2 text-[11px]" style={{ color: 'var(--looma-fg-muted)' }}>
+                <div className="px-3 py-2 text-xs" style={{ color: 'var(--looma-fg-muted)' }}>
                   暂无 Markdown 文档
                 </div>
               ) : (
                 renderTreeNodes(displayedTree, 0)
               )}
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
-      {/* Section 3: Global Single Outline (MarkPad Invariant #13) */}
+      {/* Draggable Subtle Horizontal Splitter (keeps Outline stably anchored!) */}
+      {!outlineCollapsed && (
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          onMouseDown={startVerticalSplitDrag}
+          title="拖动调节文件区与大纲区比例"
+          className="group my-1 flex h-2 shrink-0 cursor-row-resize items-center justify-center px-2"
+        >
+          <div
+            className="h-px w-full transition-all group-hover:h-0.5 group-hover:bg-[var(--looma-accent)]"
+            style={{ background: 'var(--looma-border-subtle)' }}
+          />
+        </div>
+      )}
+
+      {/* LOWER STABLE ZONE: Global Single Outline (never teleports when Folder collapses!) */}
       <div
         className="flex min-h-0 flex-col"
-        style={{ flex: outlineCollapsed ? '0 0 auto' : '0 1 32%' }}
+        style={{
+          flex: outlineCollapsed ? '0 0 auto' : '1 1 0%',
+          borderTop: outlineCollapsed ? '1px solid var(--looma-border-subtle)' : undefined,
+        }}
+        data-looma-sidebar-outline="true"
       >
         <QuietSectionHeader
           title={ctx.i18n.t('sidebar.outline')}
@@ -886,15 +934,15 @@ function SidebarExplorerView({
                 onClick={() => setOutlineFolded((v) => !v)}
                 className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
               >
-                {outlineFolded ? <ChevronsUpDown size={12} /> : <ChevronsDownUp size={12} />}
+                {outlineFolded ? <ChevronsUpDown size={13} /> : <ChevronsDownUp size={13} />}
               </button>
             ) : undefined
           }
         />
         {!outlineCollapsed && (
-          <div className="min-h-0 flex-1 overflow-y-auto px-1.5 py-1">
+          <div className="min-h-0 flex-1 overflow-y-auto px-0.5 py-0.5">
             {visibleHeadings.length === 0 ? (
-              <div className="px-2 py-2 text-[11px]" style={{ color: 'var(--looma-fg-muted)' }}>
+              <div className="px-3 py-2 text-xs" style={{ color: 'var(--looma-fg-muted)' }}>
                 {ctx.i18n.t('sidebar.emptyOutline')}
               </div>
             ) : (
@@ -907,9 +955,9 @@ function SidebarExplorerView({
                       void ctx.commands.execute('editor.goToLine', h.line);
                     }
                   }}
-                  className="flex h-6 w-full items-center truncate rounded px-2 text-left text-xs transition-colors hover:bg-[var(--looma-bg-hover)]"
+                  className="flex h-7 w-full items-center truncate rounded-lg px-2 text-left text-sm transition-colors hover:bg-[var(--looma-bg-hover)]"
                   style={{
-                    paddingLeft: `${8 + (h.level - 1) * 12}px`,
+                    paddingLeft: `${10 + (h.level - 1) * 12}px`,
                     color: h.level === 1 ? 'var(--looma-fg-primary)' : 'var(--looma-fg-secondary)',
                     fontWeight: h.level === 1 ? 500 : 400,
                   }}
