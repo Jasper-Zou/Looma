@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WorkspaceServiceToken, type IPlugin, type PluginManifest } from '@looma/plugin-sdk';
-import { createKernel } from '@looma/kernel';
+import { createKernel, normalizeCombo } from '@looma/kernel';
 import { NodeVfsService } from '@looma/kernel/node';
 
 import * as builtinI18n from '@looma/plugins/builtin-i18n/src/index.ts';
@@ -153,5 +153,36 @@ describe('M2 — All 11 Built-in Workbench Plugins Integration', () => {
         regex: true,
       }).error,
     ).not.toBeNull();
+  });
+
+  it('regresses sidebar toggle with open folder, zoom commands, plus-key combo, and editorFocus guard', async () => {
+    const kernel = createKernel();
+    for (const mod of ALL_11_BUILTINS) {
+      kernel.plugins.registerPlugin(mod.manifest, mod.plugin);
+    }
+    await kernel.plugins.activateAll();
+
+    // Sidebar toggle works cleanly
+    expect(kernel.layout.getBlueprint().regions.sidebar?.visible).toBe(true);
+    await kernel.commands.execute('view.toggleSidebar');
+    expect(kernel.layout.getBlueprint().regions.sidebar?.visible).toBe(false);
+    await kernel.commands.execute('view.toggleSidebar');
+    expect(kernel.layout.getBlueprint().regions.sidebar?.visible).toBe(true);
+
+    // Zoom commands scale editor font within 11px..36px and reset cleanly
+    expect(normalizeCombo('Ctrl++')).toBe('ctrl+=');
+    await kernel.commands.execute('view.zoomIn');
+    expect(kernel.styles.getToken('--looma-font-size-editor')).toBe('17px');
+    await kernel.commands.execute('view.zoomOut');
+    expect(kernel.styles.getToken('--looma-font-size-editor')).toBe('16px');
+    await kernel.commands.execute('view.zoomReset');
+    expect(kernel.styles.getToken('--looma-font-size-editor')).toBe('16px');
+
+    // Formatting commands require editorFocus so typing in inputs is never hijacked
+    kernel.documents.createUntitled('test.md', 'hello');
+    kernel.contextKeys.set('editorFocus', false);
+    expect(kernel.commands.canExecute('fmt.bold')).toBe(false);
+    kernel.contextKeys.set('editorFocus', true);
+    expect(kernel.commands.canExecute('fmt.bold')).toBe(true);
   });
 });

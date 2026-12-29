@@ -186,15 +186,12 @@ export const plugin: IPlugin = {
       },
     });
 
-    // Clean close confirmation: persist session and remove clean drafts
-    if (desktop) {
-      ctx.subscriptions.add(
-        desktop.onWindowBeforeClose(() => {
-          persistSession();
-          void desktop.confirmWindowClose();
-        }),
-      );
-    }
+    // Flush session cleanly via app:before-close event before host confirms window close
+    ctx.subscriptions.add(
+      ctx.events.onBefore('app:before-close', () => {
+        persistSession();
+      }),
+    );
 
     // Restore previous session & crash drafts asynchronously on startup
     if (ctx.config.get<boolean>('restoreSession', true)) {

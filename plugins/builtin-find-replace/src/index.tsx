@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Replace, X } from 'lucide-react';
 import type { IPlugin, PluginContext, PluginManifest } from '@looma/plugin-sdk';
 import { useLoomaRevision } from '@looma/ui-kit';
@@ -50,6 +50,7 @@ export function computeMatches(
 interface FindBarController {
   open: boolean;
   showReplace: boolean;
+  focusSeq: number;
   listeners: Set<() => void>;
   notify(): void;
 }
@@ -61,6 +62,7 @@ function FindReplaceBar({
   readonly ctx: PluginContext;
   readonly state: FindBarController;
 }): React.ReactElement | null {
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const [, setTick] = useState(0);
   useEffect(() => {
     const fn = (): void => setTick((t) => t + 1);
@@ -69,6 +71,13 @@ function FindReplaceBar({
       state.listeners.delete(fn);
     };
   }, [state]);
+
+  useEffect(() => {
+    if (state.open && inputRef.current) {
+      inputRef.current.focus();
+      inputRef.current.select();
+    }
+  }, [state.open, state.focusSeq]);
 
   useLoomaRevision((cb) => ctx.documents.onDidChange(cb));
   const doc = ctx.documents.getActiveDocument();
@@ -153,6 +162,7 @@ function FindReplaceBar({
     >
       <div className="flex items-center gap-1">
         <input
+          ref={inputRef}
           autoFocus
           value={query}
           onChange={(e) => {
@@ -306,6 +316,7 @@ export const plugin: IPlugin = {
     const state: FindBarController = {
       open: false,
       showReplace: false,
+      focusSeq: 0,
       listeners: new Set(),
       notify() {
         for (const fn of [...this.listeners]) fn();
@@ -334,6 +345,7 @@ export const plugin: IPlugin = {
         () => {
           state.open = true;
           state.showReplace = false;
+          state.focusSeq++;
           state.notify();
         },
         manifest.id,
@@ -358,6 +370,7 @@ export const plugin: IPlugin = {
         () => {
           state.open = true;
           state.showReplace = true;
+          state.focusSeq++;
           state.notify();
         },
         manifest.id,

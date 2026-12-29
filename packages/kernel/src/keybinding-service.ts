@@ -19,7 +19,9 @@ const MODIFIER_ORDER = ['ctrl', 'alt', 'shift', 'meta'] as const;
 export function normalizeCombo(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  const parts = trimmed
+  // Preserve trailing literal '+' key (e.g. "Ctrl++" -> "ctrl+=")
+  const protectedPlus = trimmed.replace(/\+\+$/, '+=').replace(/^\+$/, '=');
+  const parts = protectedPlus
     .split('+')
     .map((p) => p.trim().toLowerCase())
     .filter(Boolean);
@@ -35,6 +37,8 @@ export function normalizeCombo(raw: string): string {
       mods.add('shift');
     } else if (part === 'cmd' || part === 'command' || part === 'meta' || part === 'super') {
       mods.add('meta');
+    } else if (part === 'plus') {
+      key = '=';
     } else {
       key = part;
     }

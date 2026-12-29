@@ -247,7 +247,6 @@ function SettingsCenterModal({
               ? `${val}${field.unit}`
               : String(val);
         ctx.styles.setUserOverride(tokenName, strVal);
-        ctx.settings.setValue(pluginId, field.key, strVal);
       } else {
         ctx.settings.setValue(pluginId, field.key, val);
       }

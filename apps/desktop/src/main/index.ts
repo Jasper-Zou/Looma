@@ -199,15 +199,16 @@ function createMainWindow(): void {
                   await new Promise(r => setTimeout(r, 120));
                   const topAfterCollapse = outlineEl ? Math.round(outlineEl.getBoundingClientRect().top) : -1;
                   k.layout.updateRegion('sidebar.folder', { collapsed: false });
-                  k.styles.setActiveTheme('obsidian-indigo.dark');
-                  k.documents.openDocument({
-                    filePath: null,
-                    name: 'Looma-Guide.md',
-                    content: '# Looma 现代化写作空间\\n\\n默认严格标准 **CommonMark / GFM**，同时将一切能力彻底插件化。\\n\\n## 1. 全粒度视觉自定义\\n\\n- [x] 正文字号支持 11px – 36px 超宽调节\\n- [x] 整体界面字号支持 11px – 24px 等比缩放\\n- [ ] 即将进入 M3 活文档画板与整壳重构\\n\\n## 2. 稳定分区左侧栏\\n\\n> 展开或收起文件夹时，大纲区域始终稳定锚定，零跳动。\\n\\n\`\`\`cpp\\nauto kernel = createKernel();\\n\`\`\`\\n',
-                    activate: true
-                  });
-                  await new Promise(r => setTimeout(r, 260));
-                  return { topBefore, topAfterCollapse, outlineDriftPx: Math.abs(topAfterCollapse - topBefore) };
+
+                  // Verify real sidebar toggle button works even when folder is open & no doc is open
+                  await k.commands.execute('view.toggleSidebar');
+                  await new Promise(r => setTimeout(r, 120));
+                  const sidebarHiddenWorked = !document.querySelector('[data-looma-region="sidebar"]');
+                  await k.commands.execute('view.toggleSidebar');
+                  await new Promise(r => setTimeout(r, 120));
+                  const sidebarRestoreWorked = Boolean(document.querySelector('[data-looma-region="sidebar"]'));
+
+                  return { topBefore, topAfterCollapse, outlineDriftPx: Math.abs(topAfterCollapse - topBefore), sidebarHiddenWorked, sidebarRestoreWorked };
                 })()`);
                 console.log('[LOOMA_STABILITY_RESULT]', JSON.stringify(stability));
                 const darkShot = shotPath.replace(/\.png$/i, '_dark_editor.png');
@@ -235,6 +236,13 @@ function createMainWindow(): void {
     if (allowImmediateClose) return;
     e.preventDefault();
     mainWindow?.webContents.send('win:before-close');
+    // Safety fallback: never trap the user unable to close window if a plugin is disabled or renderer hangs
+    setTimeout(() => {
+      if (mainWindow && !mainWindow.isDestroyed() && !allowImmediateClose) {
+        allowImmediateClose = true;
+        mainWindow.close();
+      }
+    }, 800);
   });
 
   mainWindow.on('closed', () => {

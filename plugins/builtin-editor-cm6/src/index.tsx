@@ -90,6 +90,7 @@ const loomaHighlightStyle = HighlightStyle.define([
 
 const setSearchHighlightsEffect =
   StateEffect.define<ReadonlyArray<{ from: number; to: number; active: boolean }>>();
+const refreshLiveEffect = StateEffect.define<null>();
 
 const searchHighlightField = StateField.define<DecorationSet>({
   create: () => Decoration.none,
@@ -280,7 +281,9 @@ function buildLiveAndWidgetPlugin(
           update.docChanged ||
           update.selectionSet ||
           update.viewportChanged ||
-          update.transactions.some((t) => t.reconfigured)
+          update.transactions.some(
+            (t) => t.reconfigured || t.effects.some((e) => e.is(refreshLiveEffect)),
+          )
         ) {
           this.decorations = this.build(update.view);
         }
@@ -389,9 +392,14 @@ function buildLiveAndWidgetPlugin(
             });
           }
 
-          // Inline formatting decorations (bold, italic, strike, inline code)
+          // Inline formatting decorations (bold, italic, strike, inline code, links)
           const inlinePatterns: Array<{ re: RegExp; cls: string; markLen: number }> = [
             { re: /\*\*([^*\n]+)\*\*/g, cls: 'cm-lp-bold', markLen: 2 },
+            {
+              re: /(?<!\*)\*(?!\*)([^*\s][^*\n]*?)(?<!\s)\*(?!\*)/g,
+              cls: 'cm-lp-italic',
+              markLen: 1,
+            },
             { re: /~~([^~\n]+)~~/g, cls: 'cm-lp-strike', markLen: 2 },
             { re: /`([^`\n]+)`/g, cls: 'cm-lp-code', markLen: 1 },
           ];
@@ -413,6 +421,31 @@ function buildLiveAndWidgetPlugin(
                   deco: Decoration.mark({ class: 'cm-lp-syntax-muted' }),
                 });
               }
+            }
+          }
+
+          // Inline Markdown links [text](url)
+          const linkRe = /\[([^\]\n]+)\]\(([^)\n]+)\)/g;
+          let lm: RegExpExecArray | null;
+          while ((lm = linkRe.exec(line.text)) !== null) {
+            const start = line.from + lm.index;
+            const labelLen = (lm[1] ?? '').length;
+            items.push({
+              from: start + 1,
+              to: start + 1 + labelLen,
+              deco: Decoration.mark({ class: 'cm-lp-link' }),
+            });
+            if (!isCursorLine) {
+              items.push({
+                from: start,
+                to: start + 1,
+                deco: Decoration.mark({ class: 'cm-lp-syntax-muted' }),
+              });
+              items.push({
+                from: start + 1 + labelLen,
+                to: start + lm[0].length,
+                deco: Decoration.mark({ class: 'cm-lp-syntax-muted' }),
+              });
             }
           }
         }
@@ -530,6 +563,8 @@ function MarkdownPreviewPane({
           if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
           textNode.parentNode?.replaceChild(frag, textNode);
         }
+        const activeMark = el.querySelector<HTMLElement>('mark.looma-find-hit-active');
+        activeMark?.scrollIntoView({ block: 'center', behavior: 'smooth' });
       } catch {
         // Ignore invalid regex during typing
       }
@@ -577,6 +612,7 @@ function CodeMirrorWorkspaceView({
 }): React.ReactElement {
   useLoomaRevision((cb) => ctx.documents.onDidChange(cb));
   useLoomaRevision((cb) => ctx.docExtensions.onDidChange(cb));
+  useLoomaRevision((cb) => ctx.config.onDidChange(cb));
 
   const doc = ctx.documents.getDocument(docId);
   const cmHostRef = useRef<HTMLDivElement | null>(null);
@@ -869,6 +905,25 @@ function CodeMirrorWorkspaceView({
     }
   }, [doc?.content]);
 
+  // Keep controller available even in Reading mode so Find highlights work in ALL 4 modes
+  useEffect(() => {
+    if (viewMode !== 'reading') return;
+    controllerRef.current = {
+      getView: () => null,
+      goToLine() {},
+      wrapSelection() {},
+      insertLink() {},
+      insertCodeBlock() {},
+      prefixSelectedLines() {},
+      setSearchHighlights(_ranges, queryState) {
+        setPreviewFind(queryState ?? null);
+      },
+    };
+    return () => {
+      controllerRef.current = null;
+    };
+  }, [viewMode, controllerRef]);
+
   // Reconfigure wrap, line numbers & live decorations cleanly on option or mode change
   useEffect(() => {
     const view = viewRef.current;
@@ -877,6 +932,7 @@ function CodeMirrorWorkspaceView({
       effects: [
         wrapComp.reconfigure(lineWrap ? EditorView.lineWrapping : []),
         lineNumComp.reconfigure(showLineNumbers ? lineNumbers() : []),
+        refreshLiveEffect.of(null),
       ],
     });
   }, [lineWrap, showLineNumbers, viewMode]);
@@ -1264,7 +1320,7 @@ export const plugin: IPlugin = {
     const regFmt = (id: string, title: string, combo: string, fn: () => void): void => {
       ctx.subscriptions.add(
         ctx.commands.register(
-          { id, title, category: '格式', when: 'hasActiveDoc', defaultKeybinding: combo },
+          { id, title, category: '格式', when: 'editorFocus', defaultKeybinding: combo },
           fn,
           manifest.id,
         ),
@@ -1272,7 +1328,7 @@ export const plugin: IPlugin = {
       if (combo) {
         ctx.subscriptions.add(
           ctx.keybindings.registerDefault(id, combo, {
-            when: 'hasActiveDoc',
+            when: 'editorFocus',
             pluginId: manifest.id,
           }),
         );

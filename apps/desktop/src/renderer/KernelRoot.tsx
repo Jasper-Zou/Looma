@@ -58,16 +58,17 @@ function eventToCombo(e: KeyboardEvent): string | null {
   const parts: string[] = [];
   if (e.ctrlKey || e.metaKey) parts.push('ctrl');
   if (e.altKey) parts.push('alt');
-  if (e.shiftKey) parts.push('shift');
+  // Avoid adding shift when '+' was produced by Shift+= so Ctrl++ matches Ctrl+=
+  if (e.shiftKey && key !== '+') parts.push('shift');
   const normKey =
     key === ' '
       ? 'space'
-      : key === 'Escape'
-        ? 'esc'
-        : key === 'Delete'
-          ? 'delete'
-          : key.length === 1
-            ? key.toLowerCase()
+      : key === '+'
+        ? '='
+        : key === 'Escape'
+          ? 'esc'
+          : key === 'Delete'
+            ? 'delete'
             : key.toLowerCase();
   parts.push(normKey);
   return normalizeCombo(parts.join('+'));

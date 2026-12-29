@@ -45,6 +45,20 @@ async function bootstrap(): Promise<void> {
   const api = window.loomaDesktop;
   const persistedRaw = api ? await api.storage.load() : {};
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingConfigData: Record<string, Record<string, unknown>> | null = null;
+
+  const flushConfigSave = async (): Promise<void> => {
+    if (!api) return;
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    if (pendingConfigData) {
+      const payload = pendingConfigData;
+      pendingConfigData = null;
+      await api.storage.save({ ...persistedRaw, config: payload });
+    }
+  };
 
   const configSnapshot =
     (persistedRaw.config as Record<string, Record<string, unknown>> | undefined) ?? {};
@@ -66,9 +80,10 @@ async function bootstrap(): Promise<void> {
       load: () => configSnapshot,
       save: (data) => {
         if (!api) return;
+        pendingConfigData = data;
         if (saveTimer) clearTimeout(saveTimer);
         saveTimer = setTimeout(() => {
-          void api.storage.save({ ...persistedRaw, config: data });
+          void flushConfigSave();
         }, 200);
       },
     },
@@ -86,6 +101,15 @@ async function bootstrap(): Promise<void> {
         priority: 0,
       });
     }
+
+    // Guarantee session & config flush completes cleanly even if session-guard is disabled
+    bridge.onWindowBeforeClose(() => {
+      void (async () => {
+        await kernel.events.emit('app:before-close', {});
+        await flushConfigSave();
+        await bridge.confirmWindowClose();
+      })();
+    });
 
     bridge.onDeepLink((url) => {
       void kernel.deepLinks.handleUrl(url).then((res) => {

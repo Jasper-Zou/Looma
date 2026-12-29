@@ -356,6 +356,16 @@ function SidebarExplorerView({
     }
   };
 
+  const pruneIndexUnder = (targetPath: string, isDir: boolean): void => {
+    const targetNorm = normPath(targetPath);
+    for (const entry of ctx.workspaceIndex.listEntries()) {
+      const en = normPath(entry.path);
+      if (en === targetNorm || (isDir && en.startsWith(targetNorm + '/'))) {
+        ctx.workspaceIndex.removeDocument(entry.path);
+      }
+    }
+  };
+
   const commitRename = async (): Promise<void> => {
     const target = renamingPath;
     const nextName = renameDraft.trim();
@@ -366,6 +376,7 @@ function SidebarExplorerView({
     try {
       const res = await vfs.rename(target, nextName);
       if (!res.unchanged) {
+        pruneIndexUnder(res.oldPath, res.isDir);
         ctx.documents.updatePathPrefix(res.oldPath, res.newPath, res.isDir);
         await workspace.refresh();
       }
@@ -389,7 +400,7 @@ function SidebarExplorerView({
           ctx.documents.closeDocument(d.id);
         }
       }
-      ctx.workspaceIndex.removeDocument(targetPath);
+      pruneIndexUnder(targetPath, res.isDir);
       await workspace.refresh();
       ctx.notifications.notify('info', `已移入回收站：${label}`);
     } catch (err) {
@@ -406,6 +417,7 @@ function SidebarExplorerView({
     try {
       const res = await vfs.move(srcPath, destDir);
       if (!res.unchanged) {
+        pruneIndexUnder(res.oldPath, res.isDir);
         ctx.documents.updatePathPrefix(res.oldPath, res.newPath, res.isDir);
         setExpandedDirs((prev) => new Set(prev).add(destDir));
         await workspace.refresh();
@@ -994,6 +1006,7 @@ export const plugin: IPlugin = {
         async (dirArg?: unknown) => {
           if (typeof dirArg === 'string' && dirArg) {
             await workspace.setRootDir(dirArg);
+            ctx.layout.updateRegion('sidebar', { visible: true });
             return;
           }
           const desktop = ctx.services.tryGet(DesktopBridgeToken);

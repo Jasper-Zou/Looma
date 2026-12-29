@@ -335,14 +335,12 @@ function DefaultWorkbenchShellView({
 
   const blueprint = props.layout.getBlueprint();
   const activeDoc = ctx.documents.getActiveDocument();
-  const hasFolder = Boolean(workspace?.getRootDir());
 
-  // User requirement: when no document is open BUT a folder IS open, keep left sidebar visible!
-  const sidebarVisible = blueprint.regions.sidebar?.visible ?? true;
+  // Always honor explicit user toggle for sidebar visibility (opening a folder sets visible=true)
+  const showSidebar = blueprint.regions.sidebar?.visible ?? true;
   const sidebarWidth = Math.round(blueprint.regions.sidebar?.size ?? 272);
   const rightbarVisible = blueprint.regions.rightbar?.visible ?? false;
   const rightbarWidth = Math.round(blueprint.regions.rightbar?.size ?? 288);
-  const showSidebar = sidebarVisible || (!activeDoc && hasFolder);
 
   // Pixel-rounded sidebar drag resizer (MarkPad Invariant #12)
   const startSidebarDrag = (e: React.MouseEvent): void => {
@@ -395,7 +393,10 @@ function DefaultWorkbenchShellView({
           background: 'var(--looma-bg-titlebar)',
           paddingLeft: isMac ? '78px' : '12px',
         }}
-        onDoubleClick={() => void desktop?.toggleMaximizeWindow()}
+        onDoubleClick={(e) => {
+          if ((e.target as HTMLElement | null)?.closest('.looma-no-drag, button, input, a')) return;
+          void desktop?.toggleMaximizeWindow();
+        }}
       >
         {/* Left: Brand Lockup + Primary Controls */}
         <div className="looma-no-drag flex items-center gap-1">
@@ -1003,7 +1004,9 @@ export const plugin: IPlugin = {
               : ctx.documents.getActiveDocument();
           if (!doc) return;
           const vfs = ctx.services.tryGet(VfsServiceToken);
+          const desktop = ctx.services.tryGet(DesktopBridgeToken);
           if (doc.filePath) vfs?.unwatchFile(doc.filePath);
+          void desktop?.removeDraft(doc.id);
           ctx.documents.closeDocument(doc.id);
         },
         manifest.id,
