@@ -1,0 +1,13 @@
+{
+  "name": "@looma/kernel",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "L0 Microkernel runtime for Looma",
+  "license": "MIT",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "dependencies": {
+    "@looma/plugin-sdk": "workspace:*"
+  }
+}

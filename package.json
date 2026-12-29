@@ -1,0 +1,41 @@
+{
+  "name": "looma-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Looma — A minimalist, strictly plugin-first cross-platform Markdown editor",
+  "license": "MIT",
+  "packageManager": "pnpm@10.34.10",
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "icons:build": "node assets/scripts/generate-icons.mjs",
+    "verify": "pnpm typecheck && pnpm lint && pnpm test"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.23.0",
+    "@resvg/resvg-js": "^2.6.2",
+    "@types/node": "^22.14.0",
+    "eslint": "^9.23.0",
+    "globals": "^16.0.0",
+    "prettier": "^3.5.0",
+    "typescript": "^5.8.2",
+    "typescript-eslint": "^8.29.0",
+    "vitest": "^3.1.1"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild",
+      "electron",
+      "@resvg/resvg-js"
+    ]
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "@looma/ui-kit",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Shared design tokens and minimalist UI primitives for Looma plugins",
+  "license": "MIT",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "dependencies": {
+    "@looma/plugin-sdk": "workspace:*"
+  }
+}

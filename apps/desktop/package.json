@@ -1,0 +1,13 @@
+{
+  "name": "@looma/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Looma cross-platform Electron desktop shell",
+  "license": "MIT",
+  "dependencies": {
+    "@looma/kernel": "workspace:*",
+    "@looma/plugin-sdk": "workspace:*",
+    "@looma/ui-kit": "workspace:*"
+  }
+}

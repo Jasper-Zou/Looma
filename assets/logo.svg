@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <title>Looma Brand Mark</title>
+  <defs>
+    <!-- Primary Obsidian Indigo vertical warp gradient -->
+    <linearGradient id="looma-warp" x1="108" y1="99" x2="196" y2="387" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8F9BFF"/>
+      <stop offset="55%" stop-color="#5E6AD2"/>
+      <stop offset="100%" stop-color="#4853B8"/>
+    </linearGradient>
+    <!-- Primary Obsidian Indigo horizontal weft gradient -->
+    <linearGradient id="looma-weft" x1="144" y1="325" x2="404" y2="413" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#535FC6"/>
+      <stop offset="55%" stop-color="#7C86F7"/>
+      <stop offset="100%" stop-color="#B4BCFF"/>
+    </linearGradient>
+
+    <!-- Exact crossing clip regions for contour-following masks -->
+    <clipPath id="clip-upper-crossing">
+      <rect x="170" y="280" width="66" height="72"/>
+    </clipPath>
+    <clipPath id="clip-lower-crossing">
+      <rect x="90" y="300" width="84" height="135"/>
+    </clipPath>
+
+    <!-- Mask 1: Contour-parallel gap in horizontal weft where vertical warp passes OVER -->
+    <mask id="looma-weft-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <rect width="512" height="512" fill="white"/>
+      <g clip-path="url(#clip-upper-crossing)">
+        <rect x="108" y="99" width="88" height="288" rx="44" stroke="black" stroke-width="48"/>
+      </g>
+    </mask>
+
+    <!-- Mask 2: Contour-parallel gap in vertical warp where horizontal weft passes OVER -->
+    <mask id="looma-warp-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <rect width="512" height="512" fill="white"/>
+      <g clip-path="url(#clip-lower-crossing)">
+        <rect x="144" y="325" width="260" height="88" rx="44" stroke="black" stroke-width="48"/>
+      </g>
+    </mask>
+  </defs>
+
+  <!-- Vertical warp stadium loop -->
+  <rect
+    x="108"
+    y="99"
+    width="88"
+    height="288"
+    rx="44"
+    stroke="url(#looma-warp)"
+    stroke-width="34"
+    mask="url(#looma-warp-mask)"
+  />
+
+  <!-- Horizontal weft stadium loop -->
+  <rect
+    x="144"
+    y="325"
+    width="260"
+    height="88"
+    rx="44"
+    stroke="url(#looma-weft)"
+    stroke-width="34"
+    mask="url(#looma-weft-mask)"
+  />
+</svg>
