@@ -34,6 +34,10 @@ export interface LoomaDesktopPreloadApi {
     reveal(targetPath: string): Promise<void>;
     openExternal(url: string): Promise<void>;
   };
+  clipboard: {
+    readText(): Promise<string>;
+    writeText(text: string): Promise<void>;
+  };
   vfs: {
     read(filePath: string): Promise<VfsFilePayload>;
     write(
@@ -144,6 +148,10 @@ const api: LoomaDesktopPreloadApi = {
   shell: {
     reveal: (targetPath) => ipcRenderer.invoke('shell:reveal', targetPath),
     openExternal: (url) => ipcRenderer.invoke('shell:open-external', url),
+  },
+  clipboard: {
+    readText: () => ipcRenderer.invoke('clipboard:read-text'),
+    writeText: (text) => ipcRenderer.invoke('clipboard:write-text', text),
   },
   vfs: {
     read: (p) => ipcRenderer.invoke('vfs:read', p),

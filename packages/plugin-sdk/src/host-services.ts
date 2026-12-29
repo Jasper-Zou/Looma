@@ -41,6 +41,8 @@ export interface IDesktopHostBridge {
   pickPluginDirectoryDialog(): Promise<string | null>;
   revealInExplorer(targetPath: string): Promise<void>;
   openExternalUrl(url: string): Promise<void>;
+  readClipboardText(): Promise<string>;
+  writeClipboardText(text: string): Promise<void>;
   readImageAsDataUrl(filePath: string): Promise<string | null>;
   saveImageAsset(options: {
     baseDir: string | null;

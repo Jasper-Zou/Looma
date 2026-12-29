@@ -65,6 +65,8 @@ export function createDesktopHostBridge(api: LoomaDesktopPreloadApi): IDesktopHo
     pickPluginDirectoryDialog: () => api.dialog.pickPluginDir(),
     revealInExplorer: (p) => api.shell.reveal(p),
     openExternalUrl: (url) => api.shell.openExternal(url),
+    readClipboardText: () => api.clipboard.readText(),
+    writeClipboardText: (text) => api.clipboard.writeText(text),
     readImageAsDataUrl: (p) => api.assets.readDataUrl(p),
     saveImageAsset: (opts) => api.assets.saveImage(opts),
     saveDraft: async (d) => {

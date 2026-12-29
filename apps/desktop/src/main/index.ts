@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, shell } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -347,6 +347,10 @@ function registerIpcHandlers(): void {
   });
   ipcMain.handle('shell:open-external', async (_e, url: string) => {
     if (/^https?:/i.test(url)) await shell.openExternal(url);
+  });
+  ipcMain.handle('clipboard:read-text', () => clipboard.readText());
+  ipcMain.handle('clipboard:write-text', (_e, text: string) => {
+    clipboard.writeText(typeof text === 'string' ? text : '');
   });
 
   // VFS Operations (backed directly by @looma/kernel NodeVfsService)

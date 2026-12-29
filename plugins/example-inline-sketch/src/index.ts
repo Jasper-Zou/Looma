@@ -382,6 +382,21 @@ export const plugin: IPlugin = {
         manifest.id,
       ),
     );
+
+    // Plane B: Contribute sketch insertion into editor right-click menu
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'example.sketch.ctxInsert',
+        menuId: 'editor',
+        pluginId: manifest.id,
+        label: '插入原位矢量画板 (.draw.svg)',
+        group: '40.living',
+        order: 30,
+        action: async () => {
+          await ctx.commands.execute('sketch.insert');
+        },
+      }),
+    );
   },
 };
 

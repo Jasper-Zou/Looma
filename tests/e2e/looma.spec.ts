@@ -407,4 +407,107 @@ test.describe('Looma V1.0 Real Electron E2E Suite (M3)', () => {
 
     await expect(badge).toContainText('热重载成功');
   });
+
+  test('7. Plane B: Unified right-click context menus (file-tree rename, preview code copy, editor plugins) & hover copy button', async () => {
+    // Ensure workspace folder is open & file tree is expanded
+    await page.evaluate(async (dir) => {
+      const k = (
+        window as unknown as {
+          __loomaKernel: {
+            layout: { updateRegion: (id: string, patch: Record<string, unknown>) => void };
+            commands: { execute: (id: string, ...a: unknown[]) => Promise<unknown> };
+          };
+        }
+      ).__loomaKernel;
+      k.layout.updateRegion('sidebar', { visible: true });
+      k.layout.updateRegion('sidebar.folder', { collapsed: false });
+      await k.commands.execute('workspace.openFolder', dir);
+    }, workspaceDir);
+
+    // 7a. File-tree right-click -> "重命名" opens inline rename input cleanly
+    const treeNode = page.locator('[data-looma-tree-path]').first();
+    await expect(treeNode).toBeVisible();
+    await treeNode.click({ button: 'right' });
+    const fileMenu = page.locator('[data-looma-context-menu="file-tree"]');
+    await expect(fileMenu).toBeVisible();
+    await fileMenu.locator('[data-looma-context-item="sidebar.fileTree.rename"]').click();
+    await expect(fileMenu).toHaveCount(0);
+    await expect(treeNode.locator('input')).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    // 7b. Rendered preview hover "复制代码" button & right-click "复制整个代码块"
+    await page.evaluate(async () => {
+      const k = (
+        window as unknown as {
+          __loomaKernel: {
+            documents: {
+              openDocument: (input: {
+                filePath: null;
+                name: string;
+                content: string;
+                activate: true;
+              }) => void;
+            };
+            commands: { execute: (id: string) => Promise<unknown> };
+          };
+        }
+      ).__loomaKernel;
+      k.documents.openDocument({
+        filePath: null,
+        name: 'code-copy-test.md',
+        content: '# 代码复制实测\n\n```cpp\nint answer = 42;\n```\n',
+        activate: true,
+      });
+      await k.commands.execute('view.mode.reading');
+    });
+
+    const preBlock = page.locator('[data-looma-preview-pane="true"] pre').first();
+    await expect(preBlock).toBeVisible();
+    const copyBtn = preBlock.locator('[data-looma-code-copy="true"]');
+    await expect(copyBtn).toBeAttached();
+    await copyBtn.click({ force: true });
+    await expect(copyBtn).toHaveText('已复制 ✓');
+
+    const copiedViaBtn = await page.evaluate(async () => {
+      const desktop = (
+        window as unknown as {
+          loomaDesktop: { clipboard: { readText: () => Promise<string> } };
+        }
+      ).loomaDesktop;
+      return desktop.clipboard.readText();
+    });
+    expect(copiedViaBtn.trim()).toBe('int answer = 42;');
+
+    // Right-click on the rendered code block -> "复制整个代码块"
+    await preBlock.locator('code').click({ button: 'right' });
+    const previewMenu = page.locator('[data-looma-context-menu="preview"]');
+    await expect(previewMenu).toBeVisible();
+    await expect(
+      previewMenu.locator('[data-looma-context-item="preview.ctx.copyCodeBlock"]'),
+    ).toBeVisible();
+    await previewMenu.locator('[data-looma-context-item="preview.ctx.copyCodeBlock"]').click();
+    await expect(previewMenu).toHaveCount(0);
+
+    // 7c. Editor right-click includes both core clipboard actions & plugin-contributed living-doc actions
+    await page.evaluate(async () => {
+      const k = (
+        window as unknown as {
+          __loomaKernel: { commands: { execute: (id: string) => Promise<unknown> } };
+        }
+      ).__loomaKernel;
+      await k.commands.execute('view.mode.live');
+    });
+    await page.locator('[data-looma-editor="cm6"]').click({ button: 'right' });
+    const editorMenu = page.locator('[data-looma-context-menu="editor"]');
+    await expect(editorMenu).toBeVisible();
+    await expect(editorMenu.locator('[data-looma-context-item="editor.ctx.paste"]')).toBeVisible();
+    await expect(
+      editorMenu.locator('[data-looma-context-item="example.actions.ctxInsertToolbar"]'),
+    ).toBeVisible();
+    await expect(
+      editorMenu.locator('[data-looma-context-item="example.sketch.ctxInsert"]'),
+    ).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(editorMenu).toHaveCount(0);
+  });
 });

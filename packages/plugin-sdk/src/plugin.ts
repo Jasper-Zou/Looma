@@ -19,7 +19,7 @@ import type {
   IViewRegistry,
   IWorkspaceIndexService,
 } from './views-and-extensions.ts';
-import type { ILayoutEngine, IShellHost, ISlotRegistry } from './workbench.ts';
+import type { IContextMenuService, ILayoutEngine, IShellHost, ISlotRegistry } from './workbench.ts';
 
 export const LOOMA_SDK_API_VERSION = '1.0.0' as const;
 
@@ -92,6 +92,7 @@ export interface PluginContext {
   readonly events: IEventBus;
   readonly contextKeys: IContextKeyService;
   readonly slots: ISlotRegistry;
+  readonly contextMenu: IContextMenuService;
   readonly layout: ILayoutEngine;
   readonly shellHost: IShellHost;
   readonly styles: IStyleTokenService;

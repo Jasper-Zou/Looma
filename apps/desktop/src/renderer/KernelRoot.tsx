@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   DesktopBridgeToken,
   ModalHostToken,
+  type ContextMenuSession,
   type IWorkbenchShell,
   type ModalDescriptor,
   type NotificationMessage,
@@ -81,12 +82,187 @@ const MODAL_WIDTHS: Record<NonNullable<ModalDescriptor['width']>, string> = {
   xl: '920px',
 };
 
+const TEXT_INPUT_TYPES = new Set([
+  '',
+  'text',
+  'search',
+  'url',
+  'email',
+  'tel',
+  'number',
+  'password',
+]);
+
+function ContextMenuOverlay({
+  session,
+  onClose,
+  onError,
+}: {
+  readonly session: ContextMenuSession;
+  readonly onClose: () => void;
+  readonly onError: (msg: string) => void;
+}): React.ReactElement {
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState({ left: session.x, top: session.y });
+  const [activeIdx, setActiveIdx] = useState<number>(-1);
+
+  // Clamp floating menu inside viewport bounds so bottom/right edge clicks never clip
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const pad = 8;
+    const left = Math.max(pad, Math.min(session.x, window.innerWidth - rect.width - pad));
+    const top = Math.max(pad, Math.min(session.y, window.innerHeight - rect.height - pad));
+    setPos({ left: Math.round(left), top: Math.round(top) });
+    setActiveIdx(-1);
+  }, [session]);
+
+  useEffect(() => {
+    const onPointerDown = (e: MouseEvent): void => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        onClose();
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+        return;
+      }
+      const enabledIndices = session.items
+        .map((it, i) => (it.disabled ? -1 : i))
+        .filter((i) => i >= 0);
+      if (enabledIndices.length === 0) return;
+
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopPropagation();
+        const curPos = enabledIndices.indexOf(activeIdx);
+        setActiveIdx(enabledIndices[(curPos + 1) % enabledIndices.length]!);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        const curPos = enabledIndices.indexOf(activeIdx);
+        const nextPos = curPos <= 0 ? enabledIndices.length - 1 : curPos - 1;
+        setActiveIdx(enabledIndices[nextPos]!);
+      } else if (e.key === 'Enter' && activeIdx >= 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        const chosen = session.items[activeIdx];
+        if (chosen && !chosen.disabled) {
+          onClose();
+          void Promise.resolve(chosen.action()).catch((err) => {
+            onError(err instanceof Error ? err.message : String(err));
+          });
+        }
+      }
+    };
+    const onDismiss = (): void => onClose();
+
+    window.addEventListener('mousedown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('resize', onDismiss);
+    window.addEventListener('blur', onDismiss);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('resize', onDismiss);
+      window.removeEventListener('blur', onDismiss);
+    };
+  }, [session, activeIdx, onClose, onError]);
+
+  return (
+    <div
+      ref={menuRef}
+      role="menu"
+      data-looma-context-menu={session.menuId}
+      className="fixed z-[70] min-w-[208px] overflow-hidden py-1.5 shadow-2xl"
+      style={{
+        left: `${pos.left}px`,
+        top: `${pos.top}px`,
+        background: 'var(--looma-bg-elevated)',
+        border: '1px solid var(--looma-border-strong)',
+        borderRadius: 'var(--looma-radius-md, 10px)',
+        color: 'var(--looma-fg-primary)',
+        backdropFilter: 'blur(12px)',
+      }}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      {session.items.map((item, idx) => {
+        const prev = idx > 0 ? session.items[idx - 1] : null;
+        const showDivider = Boolean(prev && prev.group !== item.group);
+        const isActive = idx === activeIdx;
+
+        return (
+          <React.Fragment key={item.id}>
+            {showDivider && (
+              <div
+                className="my-1 h-px"
+                style={{ background: 'var(--looma-border-subtle)' }}
+                role="separator"
+              />
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              disabled={item.disabled}
+              data-looma-context-item={item.id}
+              onMouseEnter={() => {
+                if (!item.disabled) setActiveIdx(idx);
+              }}
+              onMouseDown={(e) => {
+                // Keep current editor/input selection intact while invoking menu action
+                e.preventDefault();
+              }}
+              onClick={() => {
+                if (item.disabled) return;
+                onClose();
+                void Promise.resolve(item.action()).catch((err) => {
+                  onError(err instanceof Error ? err.message : String(err));
+                });
+              }}
+              className="mx-1 flex w-[calc(100%-8px)] items-center justify-between gap-5 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-40"
+              style={{
+                background: isActive
+                  ? item.danger
+                    ? 'rgba(220, 38, 38, 0.14)'
+                    : 'var(--looma-bg-hover)'
+                  : 'transparent',
+                color: item.danger
+                  ? 'var(--looma-danger, #DC2626)'
+                  : isActive
+                    ? 'var(--looma-fg-primary)'
+                    : 'var(--looma-fg-primary)',
+              }}
+            >
+              <span className="truncate font-medium">{item.label}</span>
+              {item.shortcut && (
+                <span
+                  className="shrink-0 font-mono text-[11px]"
+                  style={{ color: 'var(--looma-fg-muted)' }}
+                >
+                  {item.shortcut}
+                </span>
+              )}
+            </button>
+          </React.Fragment>
+        );
+      })}
+    </div>
+  );
+}
+
 export function KernelRoot({ kernel }: { readonly kernel: LoomaKernel }): React.ReactElement {
   useLoomaRevision((cb) => kernel.shellHost.onDidChange(cb));
   useLoomaRevision((cb) => kernel.styles.onDidChange(cb));
   const [toasts, setToasts] = useState<NotificationMessage[]>([]);
   const [activeModal, setActiveModal] = useState<ModalDescriptor | null>(() =>
     kernel.modals.getActiveModal(),
+  );
+  const [activeMenu, setActiveMenu] = useState<ContextMenuSession | null>(() =>
+    kernel.contextMenu.getActiveSession(),
   );
 
   // Sync F1 five-layer CSS tokens + scoped plugin stylesheets to DOM root
@@ -135,12 +311,18 @@ export function KernelRoot({ kernel }: { readonly kernel: LoomaKernel }): React.
     return () => sub.dispose();
   }, [kernel]);
 
-  // Subscribe to ModalHost
+  // Subscribe to ModalHost & ContextMenuService
   useEffect(() => {
     const modalHost = kernel.services.tryGet(ModalHostToken);
     if (!modalHost) return;
     setActiveModal(modalHost.getActiveModal());
     const sub = modalHost.onDidChange((m) => setActiveModal(m));
+    return () => sub.dispose();
+  }, [kernel]);
+
+  useEffect(() => {
+    setActiveMenu(kernel.contextMenu.getActiveSession());
+    const sub = kernel.contextMenu.onDidChange((s) => setActiveMenu(s));
     return () => sub.dispose();
   }, [kernel]);
 
@@ -159,6 +341,11 @@ export function KernelRoot({ kernel }: { readonly kernel: LoomaKernel }): React.
   // Global keyboard shortcut router (F4 `when` aware + Invariant #21 unbind safe)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape' && kernel.contextMenu.getActiveSession()) {
+        e.preventDefault();
+        kernel.contextMenu.close();
+        return;
+      }
       if (e.key === 'Escape' && kernel.modals.getActiveModal()) {
         e.preventDefault();
         kernel.modals.close();
@@ -228,6 +415,31 @@ export function KernelRoot({ kernel }: { readonly kernel: LoomaKernel }): React.
     <DomOrReact value={shell.render(shellProps)} />
   );
 
+  const handleRootContextMenu = (e: React.MouseEvent<HTMLDivElement>): void => {
+    if (e.defaultPrevented) return;
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+    const isTextInput =
+      target instanceof HTMLTextAreaElement ||
+      (target instanceof HTMLInputElement && TEXT_INPUT_TYPES.has(target.type.toLowerCase()));
+    if (!isTextInput) return;
+
+    e.preventDefault();
+    const start = target.selectionStart ?? 0;
+    const end = target.selectionEnd ?? 0;
+    const selectedText = start !== end ? target.value.slice(start, end) : '';
+    kernel.contextMenu.show(
+      'input',
+      {
+        element: target,
+        hasSelection: selectedText.length > 0,
+        selectedText,
+        readOnly: target.readOnly || target.disabled,
+      },
+      { x: e.clientX, y: e.clientY },
+    );
+  };
+
   return (
     <div
       className="relative h-full w-full overflow-hidden"
@@ -235,6 +447,7 @@ export function KernelRoot({ kernel }: { readonly kernel: LoomaKernel }): React.
         background: 'var(--looma-bg-canvas)',
         color: 'var(--looma-fg-primary)',
       }}
+      onContextMenu={handleRootContextMenu}
     >
       {active ? (
         <ShellErrorBoundary
@@ -296,6 +509,15 @@ export function KernelRoot({ kernel }: { readonly kernel: LoomaKernel }): React.
             </div>
           </div>
         </div>
+      )}
+
+      {/* Unified Theme-Aware Context Menu Overlay */}
+      {activeMenu && (
+        <ContextMenuOverlay
+          session={activeMenu}
+          onClose={() => kernel.contextMenu.close()}
+          onError={(msg) => kernel.notifications.notify('error', msg)}
+        />
       )}
 
       {/* Non-blocking Toast Notifications */}

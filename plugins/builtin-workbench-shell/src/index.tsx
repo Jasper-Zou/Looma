@@ -1106,5 +1106,119 @@ export const plugin: IPlugin = {
         priority: 0,
       }),
     );
+
+    // Universal fallback context menu for all text inputs & textareas (Find, Rename, Settings)
+    const setNativeInputValue = (
+      el: HTMLInputElement | HTMLTextAreaElement,
+      nextValue: string,
+      caretPos: number,
+    ): void => {
+      const proto =
+        el instanceof HTMLTextAreaElement
+          ? HTMLTextAreaElement.prototype
+          : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (setter) setter.call(el, nextValue);
+      else el.value = nextValue;
+      el.setSelectionRange(caretPos, caretPos);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.focus();
+    };
+
+    const readClip = async (): Promise<string> => {
+      const desktop = ctx.services.tryGet(DesktopBridgeToken);
+      if (desktop) return desktop.readClipboardText();
+      if (typeof navigator !== 'undefined' && navigator.clipboard) {
+        return navigator.clipboard.readText();
+      }
+      return '';
+    };
+
+    const writeClip = async (text: string): Promise<void> => {
+      const desktop = ctx.services.tryGet(DesktopBridgeToken);
+      if (desktop) await desktop.writeClipboardText(text);
+      else if (typeof navigator !== 'undefined' && navigator.clipboard) {
+        await navigator.clipboard.writeText(text);
+      }
+    };
+
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'shell.input.cut',
+        menuId: 'input',
+        pluginId: manifest.id,
+        label: '剪切',
+        shortcut: 'Ctrl+X',
+        group: '10.clipboard',
+        order: 10,
+        isEnabled: (t) => Boolean(t.hasSelection) && !t.readOnly,
+        action: async (t) => {
+          const el = t.element as HTMLInputElement | HTMLTextAreaElement | undefined;
+          if (!el) return;
+          const start = el.selectionStart ?? 0;
+          const end = el.selectionEnd ?? 0;
+          if (start === end) return;
+          await writeClip(el.value.slice(start, end));
+          setNativeInputValue(el, el.value.slice(0, start) + el.value.slice(end), start);
+        },
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'shell.input.copy',
+        menuId: 'input',
+        pluginId: manifest.id,
+        label: '复制',
+        shortcut: 'Ctrl+C',
+        group: '10.clipboard',
+        order: 20,
+        isEnabled: (t) => Boolean(t.hasSelection),
+        action: async (t) => {
+          const text = String(t.selectedText ?? '');
+          if (text) await writeClip(text);
+        },
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'shell.input.paste',
+        menuId: 'input',
+        pluginId: manifest.id,
+        label: '粘贴',
+        shortcut: 'Ctrl+V',
+        group: '10.clipboard',
+        order: 30,
+        isEnabled: (t) => !t.readOnly,
+        action: async (t) => {
+          const el = t.element as HTMLInputElement | HTMLTextAreaElement | undefined;
+          if (!el) return;
+          const text = await readClip();
+          if (!text) return;
+          const start = el.selectionStart ?? el.value.length;
+          const end = el.selectionEnd ?? start;
+          setNativeInputValue(
+            el,
+            el.value.slice(0, start) + text + el.value.slice(end),
+            start + text.length,
+          );
+        },
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'shell.input.selectAll',
+        menuId: 'input',
+        pluginId: manifest.id,
+        label: '全选',
+        shortcut: 'Ctrl+A',
+        group: '20.select',
+        order: 10,
+        action: (t) => {
+          const el = t.element as HTMLInputElement | HTMLTextAreaElement | undefined;
+          el?.focus();
+          el?.select();
+        },
+      }),
+    );
   },
 };

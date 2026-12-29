@@ -230,4 +230,38 @@ describe('M3 Flexibility-Proof Example Plugins & External Package Spec', () => {
     );
     expect(kernel.plugins.getPluginInfo('community.future-v2-plugin')?.status).toBe('incompatible');
   });
+
+  it('Plane B: IContextMenuService resolves plugin-contributed menu items with RAII cleanup on deactivate', async () => {
+    const kernel = createKernel();
+    kernel.plugins.registerPlugin(builtinEditorCm6.manifest, builtinEditorCm6.plugin);
+    kernel.plugins.registerPlugin(exampleInlineActions.manifest, exampleInlineActions.plugin);
+    kernel.plugins.registerPlugin(exampleInlineSketch.manifest, exampleInlineSketch.plugin);
+    await kernel.plugins.activateAll();
+
+    // Editor menu aggregates core items + plugin-contributed living-doc items
+    const itemsBefore = kernel.contextMenu.resolveItems('editor', { hasSelection: true });
+    expect(itemsBefore.some((i) => i.id === 'editor.ctx.copy' && !i.disabled)).toBe(true);
+    expect(itemsBefore.some((i) => i.id === 'example.actions.ctxInsertToolbar')).toBe(true);
+    expect(itemsBefore.some((i) => i.id === 'example.sketch.ctxInsert')).toBe(true);
+
+    // Preview menu conditionally reveals "复制整个代码块" only inside a code block
+    const previewPlain = kernel.contextMenu.resolveItems('preview', {
+      hasSelection: false,
+      inCodeBlock: false,
+    });
+    expect(previewPlain.some((i) => i.id === 'preview.ctx.copyCodeBlock')).toBe(false);
+
+    const previewCode = kernel.contextMenu.resolveItems('preview', {
+      hasSelection: false,
+      inCodeBlock: true,
+      codeText: 'const x = 1;',
+    });
+    expect(previewCode.some((i) => i.id === 'preview.ctx.copyCodeBlock')).toBe(true);
+
+    // Deactivating example.inline-actions automatically strips its right-click menu items (RAII)
+    await kernel.plugins.deactivate('example.inline-actions');
+    const itemsAfter = kernel.contextMenu.resolveItems('editor', { hasSelection: false });
+    expect(itemsAfter.some((i) => i.id === 'example.actions.ctxInsertToolbar')).toBe(false);
+    expect(itemsAfter.some((i) => i.id === 'example.sketch.ctxInsert')).toBe(true);
+  });
 });

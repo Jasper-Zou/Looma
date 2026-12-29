@@ -114,3 +114,63 @@ export interface IShellHost {
 
 export const WorkbenchShellToken = createServiceToken<IWorkbenchShell>('looma.workbench.shell');
 export const LayoutEngineToken = createServiceToken<ILayoutEngine>('looma.workbench.layout');
+
+/**
+ * Plane B: Declarative, Theme-Aware, Plugin-Extensible Context Menu Service.
+ */
+export type StandardContextMenuId = 'file-tree' | 'open-tabs' | 'editor' | 'preview' | 'input';
+
+export type ContextMenuId = StandardContextMenuId | (string & {});
+
+export interface ContextMenuItem {
+  readonly id: string;
+  readonly menuId: ContextMenuId;
+  readonly pluginId: string;
+  readonly label: string;
+  /** Group key sorted lexicographically; dividers render automatically between groups. */
+  readonly group?: string;
+  readonly order?: number;
+  readonly shortcut?: string;
+  readonly danger?: boolean;
+  readonly when?: string;
+  readonly isVisible?: (target: Readonly<Record<string, unknown>>) => boolean;
+  readonly isEnabled?: (target: Readonly<Record<string, unknown>>) => boolean;
+  readonly action: (target: Readonly<Record<string, unknown>>) => void | Promise<void>;
+}
+
+export interface ResolvedContextMenuItem {
+  readonly id: string;
+  readonly label: string;
+  readonly group: string;
+  readonly shortcut?: string;
+  readonly danger?: boolean;
+  readonly disabled: boolean;
+  readonly action: () => void | Promise<void>;
+}
+
+export interface ContextMenuSession {
+  readonly menuId: ContextMenuId;
+  readonly x: number;
+  readonly y: number;
+  readonly target: Readonly<Record<string, unknown>>;
+  readonly items: ReadonlyArray<ResolvedContextMenuItem>;
+}
+
+export interface IContextMenuService {
+  registerItem(item: ContextMenuItem): Disposable;
+  show(
+    menuId: ContextMenuId,
+    target: Readonly<Record<string, unknown>>,
+    pos: { readonly x: number; readonly y: number },
+  ): void;
+  close(): void;
+  getActiveSession(): ContextMenuSession | null;
+  resolveItems(
+    menuId: ContextMenuId,
+    target: Readonly<Record<string, unknown>>,
+  ): ReadonlyArray<ResolvedContextMenuItem>;
+  onDidChange(listener: (session: ContextMenuSession | null) => void): Disposable;
+}
+
+export const ContextMenuServiceToken =
+  createServiceToken<IContextMenuService>('looma.ui.context-menu');

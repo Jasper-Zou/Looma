@@ -1,4 +1,5 @@
 import {
+  ContextMenuServiceToken,
   DeepLinkServiceToken,
   I18nServiceToken,
   LayoutEngineToken,
@@ -19,6 +20,7 @@ import {
 } from '@looma/plugin-sdk';
 import { CommandRegistry } from './command-registry.ts';
 import { ConfigStore, type ConfigPersistenceAdapter } from './config-store.ts';
+import { ContextMenuService } from './context-menu-service.ts';
 import { ContextKeyService } from './context-key-service.ts';
 import { DeepLinkService } from './deep-link-service.ts';
 import { DocExtensionBridge, MarkdownPipeline } from './doc-extension-bridge.ts';
@@ -68,6 +70,7 @@ export class LoomaKernel {
   readonly commands: CommandRegistry;
   readonly keybindings: KeybindingService;
   readonly slots: SlotRegistry;
+  readonly contextMenu: ContextMenuService;
   readonly layout: LayoutEngine;
   readonly notifications: NotificationService;
   readonly settings: SettingsRegistry;
@@ -94,6 +97,7 @@ export class LoomaKernel {
     this.commands = new CommandRegistry(this.contextKeys);
     this.keybindings = new KeybindingService(this.contextKeys);
     this.slots = new SlotRegistry(this.contextKeys);
+    this.contextMenu = new ContextMenuService(this.contextKeys);
     this.layout = new LayoutEngine(options.initialLayout);
     this.configStore = new ConfigStore(options.configAdapter);
     this.notifications = new NotificationService();
@@ -157,6 +161,10 @@ export class LoomaKernel {
       pluginId: 'kernel',
       priority: -100,
     });
+    this.services.register(ContextMenuServiceToken, this.contextMenu, {
+      pluginId: 'kernel',
+      priority: -100,
+    });
     this.services.register(PluginManagerToken, this.plugins, {
       pluginId: 'kernel',
       priority: -100,
@@ -187,6 +195,7 @@ export class LoomaKernel {
       events: this.events,
       contextKeys: this.contextKeys,
       slots: this.slots,
+      contextMenu: this.contextMenu,
       layout: this.layout,
       shellHost: this.shellHost,
       styles: this.styles,

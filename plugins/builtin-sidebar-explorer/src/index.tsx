@@ -206,12 +206,22 @@ function QuietSectionHeader({
   );
 }
 
+interface SidebarController {
+  startRename(targetPath: string, currentName: string): void;
+  createFileIn(dir: string): Promise<void>;
+  createSubfolderIn(dir: string): Promise<void>;
+  trashItem(targetPath: string, name: string): Promise<void>;
+  locatePath(targetPath: string): void;
+}
+
 function SidebarExplorerView({
   ctx,
   workspace,
+  controllerRef,
 }: {
   readonly ctx: PluginContext;
   readonly workspace: WorkspaceServiceImpl;
+  readonly controllerRef: React.MutableRefObject<SidebarController | null>;
 }): React.ReactElement {
   useLoomaRevision((cb) => ctx.documents.onDidChange(cb));
   useLoomaRevision((cb) => workspace.onDidChange(cb));
@@ -294,13 +304,13 @@ function SidebarExplorerView({
     });
   };
 
-  const locateActiveFile = (): void => {
-    if (!activeDoc?.filePath || !rootDir) return;
-    const normActive = normPath(activeDoc.filePath);
+  const locatePath = (targetPath: string): void => {
+    if (!targetPath || !rootDir) return;
+    const normTarget = normPath(targetPath);
     const toExpand = new Set(expandedDirs);
     const findAncestors = (nodes: ReadonlyArray<VfsTreeNode>): boolean => {
       for (const n of nodes) {
-        if (normPath(n.path) === normActive) return true;
+        if (normPath(n.path) === normTarget) return true;
         if (n.type === 'dir' && n.children && findAncestors(n.children)) {
           toExpand.add(n.path);
           return true;
@@ -310,9 +320,14 @@ function SidebarExplorerView({
     };
     if (findAncestors(rawTree)) {
       setExpandedDirs(toExpand);
-      setSelectedPath(activeDoc.filePath);
-      if (folderCollapsed) ctx.layout.updateRegion('sidebar.folder', { collapsed: false });
+      setSelectedPath(targetPath);
+      ctx.layout.updateRegion('sidebar.folder', { collapsed: false });
     }
+  };
+
+  const locateActiveFile = (): void => {
+    if (!activeDoc?.filePath) return;
+    locatePath(activeDoc.filePath);
   };
 
   const createFileIn = async (targetDir: string): Promise<void> => {
@@ -455,6 +470,18 @@ function SidebarExplorerView({
     }
   };
 
+  controllerRef.current = {
+    startRename(targetPath: string, currentName: string) {
+      setSelectedPath(targetPath);
+      setRenamingPath(targetPath);
+      setRenameDraft(currentName);
+    },
+    createFileIn,
+    createSubfolderIn,
+    trashItem,
+    locatePath,
+  };
+
   const renderTreeNodes = (nodes: ReadonlyArray<VfsTreeNode>, depth: number): React.ReactNode =>
     nodes.map((node) => {
       const isDir = node.type === 'dir';
@@ -499,6 +526,23 @@ function SidebarExplorerView({
               if (isDir) toggleDir(node.path);
               else void ctx.commands.execute('file.openPath', node.path);
             }}
+            onContextMenu={(e) => {
+              if (isRenaming) return;
+              e.preventDefault();
+              e.stopPropagation();
+              setSelectedPath(node.path);
+              ctx.contextMenu.show(
+                'file-tree',
+                {
+                  nodeType: isDir ? 'dir' : 'file',
+                  path: node.path,
+                  name: node.name,
+                  rootDir,
+                },
+                { x: e.clientX, y: e.clientY },
+              );
+            }}
+            data-looma-tree-path={node.path}
             className="group flex h-8 cursor-pointer items-center gap-1.5 rounded-lg pr-2 text-sm transition-colors"
             style={{
               paddingLeft: `${10 + depth * 14}px`,
@@ -666,7 +710,23 @@ function SidebarExplorerView({
                   return (
                     <div
                       key={doc.id}
+                      data-looma-open-doc={doc.id}
                       onClick={() => ctx.documents.setActiveDocument(doc.id)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        ctx.contextMenu.show(
+                          'open-tabs',
+                          {
+                            docId: doc.id,
+                            filePath: doc.filePath,
+                            name: doc.name,
+                            dirty: doc.dirty,
+                            totalOpen: openDocs.length,
+                          },
+                          { x: e.clientX, y: e.clientY },
+                        );
+                      }}
                       onMouseDown={(e) => {
                         if (e.button === 1) {
                           e.preventDefault();
@@ -717,6 +777,21 @@ function SidebarExplorerView({
         {/* Section 2: Workspace Folder */}
         <div
           className="flex min-h-0 flex-1 flex-col"
+          onContextMenu={(e) => {
+            if (!rootDir || e.defaultPrevented) return;
+            e.preventDefault();
+            e.stopPropagation();
+            ctx.contextMenu.show(
+              'file-tree',
+              {
+                nodeType: 'root',
+                path: rootDir,
+                name: rootName ?? rootDir,
+                rootDir,
+              },
+              { x: e.clientX, y: e.clientY },
+            );
+          }}
           onDragOver={(e) => {
             if (rootDir && e.dataTransfer.types.includes('text/looma-fs-path')) {
               e.preventDefault();
@@ -988,6 +1063,17 @@ function SidebarExplorerView({
 export const plugin: IPlugin = {
   activate(ctx: PluginContext): void {
     const workspace = new WorkspaceServiceImpl(ctx);
+    const controllerRef: React.MutableRefObject<SidebarController | null> = { current: null };
+
+    const writeClipboard = async (text: string): Promise<void> => {
+      const desktop = ctx.services.tryGet(DesktopBridgeToken);
+      if (desktop) {
+        await desktop.writeClipboardText(text);
+      } else if (typeof navigator !== 'undefined' && navigator.clipboard) {
+        await navigator.clipboard.writeText(text);
+      }
+    };
+
     ctx.subscriptions.add(
       ctx.services.register(WorkspaceServiceToken, workspace, {
         pluginId: manifest.id,
@@ -1039,7 +1125,256 @@ export const plugin: IPlugin = {
         slot: 'sidebar.section',
         pluginId: manifest.id,
         order: 10,
-        render: () => <SidebarExplorerView ctx={ctx} workspace={workspace} />,
+        render: () => (
+          <SidebarExplorerView ctx={ctx} workspace={workspace} controllerRef={controllerRef} />
+        ),
+      }),
+    );
+
+    // Plane B: File-tree context menu items (all extensible by third-party plugins!)
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'sidebar.fileTree.open',
+        menuId: 'file-tree',
+        pluginId: manifest.id,
+        label: '打开文件',
+        group: '10.primary',
+        order: 10,
+        isVisible: (t) => t.nodeType === 'file',
+        action: async (t) => {
+          if (typeof t.path === 'string') await ctx.commands.execute('file.openPath', t.path);
+        },
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'sidebar.fileTree.newFile',
+        menuId: 'file-tree',
+        pluginId: manifest.id,
+        label: '在此新建文档',
+        group: '10.primary',
+        order: 20,
+        isVisible: (t) => t.nodeType === 'dir' || t.nodeType === 'root',
+        action: async (t) => {
+          if (typeof t.path === 'string') await controllerRef.current?.createFileIn(t.path);
+        },
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'sidebar.fileTree.newFolder',
+        menuId: 'file-tree',
+        pluginId: manifest.id,
+        label: '在此新建子文件夹',
+        group: '10.primary',
+        order: 30,
+        isVisible: (t) => t.nodeType === 'dir' || t.nodeType === 'root',
+        action: async (t) => {
+          if (typeof t.path === 'string') await controllerRef.current?.createSubfolderIn(t.path);
+        },
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'sidebar.fileTree.rename',
+        menuId: 'file-tree',
+        pluginId: manifest.id,
+        label: '重命名',
+        shortcut: 'F2',
+        group: '20.edit',
+        order: 10,
+        isVisible: (t) => t.nodeType === 'file' || t.nodeType === 'dir',
+        action: (t) => {
+          if (typeof t.path === 'string' && typeof t.name === 'string') {
+            controllerRef.current?.startRename(t.path, t.name);
+          }
+        },
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'sidebar.fileTree.copyPath',
+        menuId: 'file-tree',
+        pluginId: manifest.id,
+        label: '复制绝对路径',
+        group: '30.copy',
+        order: 10,
+        isVisible: (t) => typeof t.path === 'string',
+        action: async (t) => {
+          if (typeof t.path === 'string') {
+            await writeClipboard(t.path);
+            ctx.notifications.notify('info', '已复制路径');
+          }
+        },
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'sidebar.fileTree.copyRelPath',
+        menuId: 'file-tree',
+        pluginId: manifest.id,
+        label: '复制相对路径',
+        group: '30.copy',
+        order: 20,
+        isVisible: (t) =>
+          (t.nodeType === 'file' || t.nodeType === 'dir') &&
+          typeof t.path === 'string' &&
+          typeof t.rootDir === 'string',
+        action: async (t) => {
+          const full = String(t.path ?? '');
+          const root = String(t.rootDir ?? '').replace(/[\\/]+$/, '');
+          const rel = full.toLowerCase().startsWith(root.toLowerCase())
+            ? full
+                .slice(root.length)
+                .replace(/^[\\/]+/, '')
+                .replace(/\\/g, '/')
+            : full;
+          await writeClipboard(rel);
+          ctx.notifications.notify('info', `已复制相对路径：${rel}`);
+        },
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'sidebar.fileTree.reveal',
+        menuId: 'file-tree',
+        pluginId: manifest.id,
+        label: '在系统文件管理器中显示',
+        group: '40.system',
+        order: 10,
+        isVisible: (t) => typeof t.path === 'string',
+        action: async (t) => {
+          if (typeof t.path === 'string') {
+            await ctx.services.tryGet(DesktopBridgeToken)?.revealInExplorer(t.path);
+          }
+        },
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'sidebar.fileTree.refresh',
+        menuId: 'file-tree',
+        pluginId: manifest.id,
+        label: '刷新工作区',
+        group: '40.system',
+        order: 20,
+        isVisible: (t) => t.nodeType === 'dir' || t.nodeType === 'root',
+        action: async () => {
+          await workspace.refresh();
+        },
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'sidebar.fileTree.trash',
+        menuId: 'file-tree',
+        pluginId: manifest.id,
+        label: '移入回收站',
+        shortcut: 'Del',
+        danger: true,
+        group: '90.danger',
+        order: 10,
+        isVisible: (t) => t.nodeType === 'file' || t.nodeType === 'dir',
+        action: async (t) => {
+          if (typeof t.path === 'string' && typeof t.name === 'string') {
+            await controllerRef.current?.trashItem(t.path, t.name);
+          }
+        },
+      }),
+    );
+
+    // Plane B: Open-tabs context menu items
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'sidebar.openTabs.save',
+        menuId: 'open-tabs',
+        pluginId: manifest.id,
+        label: '保存文档',
+        shortcut: 'Ctrl+S',
+        group: '10.file',
+        order: 10,
+        action: async (t) => {
+          if (typeof t.docId === 'string') await ctx.commands.execute('file.save', t.docId);
+        },
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'sidebar.openTabs.locate',
+        menuId: 'open-tabs',
+        pluginId: manifest.id,
+        label: '在文件夹树中定位',
+        group: '20.nav',
+        order: 10,
+        isVisible: (t) => typeof t.filePath === 'string' && Boolean(workspace.getRootDir()),
+        action: (t) => {
+          if (typeof t.filePath === 'string') controllerRef.current?.locatePath(t.filePath);
+        },
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'sidebar.openTabs.copyPath',
+        menuId: 'open-tabs',
+        pluginId: manifest.id,
+        label: '复制文件路径',
+        group: '20.nav',
+        order: 20,
+        isVisible: (t) => typeof t.filePath === 'string',
+        action: async (t) => {
+          if (typeof t.filePath === 'string') {
+            await writeClipboard(t.filePath);
+            ctx.notifications.notify('info', '已复制文件路径');
+          }
+        },
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'sidebar.openTabs.close',
+        menuId: 'open-tabs',
+        pluginId: manifest.id,
+        label: '关闭',
+        shortcut: 'Ctrl+W',
+        group: '90.close',
+        order: 10,
+        action: async (t) => {
+          if (typeof t.docId === 'string') await ctx.commands.execute('file.close', t.docId);
+        },
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'sidebar.openTabs.closeOthers',
+        menuId: 'open-tabs',
+        pluginId: manifest.id,
+        label: '关闭其他文档',
+        group: '90.close',
+        order: 20,
+        isVisible: (t) => Number(t.totalOpen ?? 0) > 1,
+        action: async (t) => {
+          const keepId = String(t.docId ?? '');
+          for (const d of ctx.documents.listDocuments()) {
+            if (d.id !== keepId) await ctx.commands.execute('file.close', d.id);
+          }
+        },
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'sidebar.openTabs.closeAll',
+        menuId: 'open-tabs',
+        pluginId: manifest.id,
+        label: '关闭全部文档',
+        danger: true,
+        group: '90.close',
+        order: 30,
+        isVisible: (t) => Number(t.totalOpen ?? 0) > 1,
+        action: async () => {
+          for (const d of ctx.documents.listDocuments()) {
+            await ctx.commands.execute('file.close', d.id);
+          }
+        },
       }),
     );
   },

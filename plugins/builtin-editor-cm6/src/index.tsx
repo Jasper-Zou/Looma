@@ -528,12 +528,16 @@ function buildLiveAndWidgetPlugin(
  */
 function MarkdownPreviewPane({
   ctx,
+  docId,
+  viewMode,
   content,
   docPath,
   findQuery,
   findActiveIdx,
 }: {
   readonly ctx: PluginContext;
+  readonly docId: string;
+  readonly viewMode: DocumentViewMode;
   readonly content: string;
   readonly docPath: string | null;
   readonly findQuery?: {
@@ -626,10 +630,75 @@ function MarkdownPreviewPane({
         // Ignore invalid regex during typing
       }
     }
+
+    // Add quiet hover "复制代码" button onto every rendered <pre> code block (after find walker!)
+    const preBlocks = el.querySelectorAll<HTMLPreElement>('pre');
+    preBlocks.forEach((pre) => {
+      if (pre.querySelector('.looma-code-copy-btn')) return;
+      const codeEl = pre.querySelector('code');
+      const codeText = codeEl ? (codeEl.textContent ?? '') : (pre.textContent ?? '');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'looma-code-copy-btn';
+      btn.textContent = '复制代码';
+      btn.setAttribute('data-looma-code-copy', 'true');
+      let resetTimer: number | null = null;
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        void (async () => {
+          if (desktop) {
+            await desktop.writeClipboardText(codeText);
+          } else if (typeof navigator !== 'undefined' && navigator.clipboard) {
+            await navigator.clipboard.writeText(codeText);
+          }
+          btn.textContent = '已复制 ✓';
+          btn.classList.add('is-copied');
+          if (resetTimer) window.clearTimeout(resetTimer);
+          resetTimer = window.setTimeout(() => {
+            btn.textContent = '复制代码';
+            btn.classList.remove('is-copied');
+          }, 1500);
+        })();
+      });
+      pre.appendChild(btn);
+    });
   }, [safeHtml, docPath, findQuery, findActiveIdx, ctx]);
 
+  const handlePreviewContextMenu = (e: React.MouseEvent<HTMLDivElement>): void => {
+    e.preventDefault();
+    e.stopPropagation();
+    const targetEl = e.target as HTMLElement | null;
+    const preEl = targetEl?.closest('pre') ?? null;
+    const codeEl = preEl?.querySelector('code') ?? null;
+    const codeText = preEl ? (codeEl ? (codeEl.textContent ?? '') : (preEl.textContent ?? '')) : '';
+    const linkEl = targetEl?.closest('a[href]') as HTMLAnchorElement | null;
+    const linkHref = linkEl?.getAttribute('href') ?? '';
+    const selectedText = window.getSelection()?.toString() ?? '';
+
+    ctx.contextMenu.show(
+      'preview',
+      {
+        docId,
+        viewMode,
+        selectedText,
+        hasSelection: selectedText.length > 0,
+        inCodeBlock: Boolean(preEl && codeText.length > 0),
+        codeText,
+        linkHref,
+        previewEl: containerRef.current,
+      },
+      { x: e.clientX, y: e.clientY },
+    );
+  };
+
   return (
-    <div className="h-full w-full overflow-y-auto" style={{ background: 'var(--looma-bg-canvas)' }}>
+    <div
+      className="h-full w-full overflow-y-auto"
+      style={{ background: 'var(--looma-bg-canvas)' }}
+      onContextMenu={handlePreviewContextMenu}
+      data-looma-preview-pane="true"
+    >
       <article
         ref={containerRef}
         className="looma-markdown"
@@ -646,6 +715,10 @@ interface EditorController {
   insertLink(): void;
   insertCodeBlock(): void;
   prefixSelectedLines(prefix: string): void;
+  cut(): Promise<void>;
+  copy(): Promise<void>;
+  paste(): Promise<void>;
+  selectAll(): void;
   setSearchHighlights(
     ranges: ReadonlyArray<{ from: number; to: number; active: boolean }>,
     queryState?: {
@@ -935,6 +1008,51 @@ function CodeMirrorWorkspaceView({
         view.dispatch({ changes });
         view.focus();
       },
+      async cut() {
+        const sel = view.state.selection.main;
+        if (sel.empty) return;
+        const text = view.state.sliceDoc(sel.from, sel.to);
+        const desktop = ctx.services.tryGet(DesktopBridgeToken);
+        if (desktop) await desktop.writeClipboardText(text);
+        else if (typeof navigator !== 'undefined' && navigator.clipboard) {
+          await navigator.clipboard.writeText(text);
+        }
+        view.dispatch({
+          changes: { from: sel.from, to: sel.to, insert: '' },
+          selection: { anchor: sel.from },
+        });
+        view.focus();
+      },
+      async copy() {
+        const sel = view.state.selection.main;
+        if (sel.empty) return;
+        const text = view.state.sliceDoc(sel.from, sel.to);
+        const desktop = ctx.services.tryGet(DesktopBridgeToken);
+        if (desktop) await desktop.writeClipboardText(text);
+        else if (typeof navigator !== 'undefined' && navigator.clipboard) {
+          await navigator.clipboard.writeText(text);
+        }
+        view.focus();
+      },
+      async paste() {
+        const desktop = ctx.services.tryGet(DesktopBridgeToken);
+        let text = '';
+        if (desktop) text = await desktop.readClipboardText();
+        else if (typeof navigator !== 'undefined' && navigator.clipboard) {
+          text = await navigator.clipboard.readText();
+        }
+        if (!text) return;
+        const sel = view.state.selection.main;
+        view.dispatch({
+          changes: { from: sel.from, to: sel.to, insert: text },
+          selection: { anchor: sel.from + text.length },
+        });
+        view.focus();
+      },
+      selectAll() {
+        view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+        view.focus();
+      },
       setSearchHighlights(ranges, queryState) {
         view.dispatch({ effects: setSearchHighlightsEffect.of(ranges) });
         setPreviewFind(queryState ?? null);
@@ -985,6 +1103,10 @@ function CodeMirrorWorkspaceView({
       insertLink() {},
       insertCodeBlock() {},
       prefixSelectedLines() {},
+      async cut() {},
+      async copy() {},
+      async paste() {},
+      selectAll() {},
       setSearchHighlights(_ranges, queryState) {
         setPreviewFind(queryState ?? null);
       },
@@ -1075,6 +1197,8 @@ function CodeMirrorWorkspaceView({
     return (
       <MarkdownPreviewPane
         ctx={ctx}
+        docId={doc.id}
+        viewMode={viewMode}
         content={doc.content}
         docPath={doc.filePath}
         findQuery={previewFind ?? undefined}
@@ -1082,6 +1206,27 @@ function CodeMirrorWorkspaceView({
       />
     );
   }
+
+  const handleEditorContextMenu = (e: React.MouseEvent<HTMLDivElement>): void => {
+    // Allow interactive widget inputs inside the editor to fall back to input menu if needed
+    const t = e.target as HTMLElement | null;
+    if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const view = viewRef.current;
+    const sel = view?.state.selection.main;
+    const selectedText = sel && !sel.empty && view ? view.state.sliceDoc(sel.from, sel.to) : '';
+    ctx.contextMenu.show(
+      'editor',
+      {
+        docId: doc.id,
+        viewMode,
+        selectedText,
+        hasSelection: selectedText.length > 0,
+      },
+      { x: e.clientX, y: e.clientY },
+    );
+  };
 
   return (
     <div ref={splitContainerRef} className="relative flex h-full w-full overflow-hidden">
@@ -1092,6 +1237,7 @@ function CodeMirrorWorkspaceView({
           width: viewMode === 'split' ? `${Math.round(splitRatio * 1000) / 10}%` : '100%',
         }}
         ref={cmHostRef}
+        onContextMenu={handleEditorContextMenu}
         data-looma-editor="cm6"
         data-looma-view-mode={viewMode}
       />
@@ -1109,6 +1255,8 @@ function CodeMirrorWorkspaceView({
           <div className="min-w-0 flex-1 overflow-hidden">
             <MarkdownPreviewPane
               ctx={ctx}
+              docId={doc.id}
+              viewMode={viewMode}
               content={doc.content}
               docPath={doc.filePath}
               findQuery={previewFind ?? undefined}
@@ -1498,6 +1646,278 @@ export const plugin: IPlugin = {
             defaultValue: false,
           },
         ],
+      }),
+    );
+
+    // Helper for clipboard writes in preview context menu
+    const writeClipboard = async (text: string): Promise<void> => {
+      const desktop = ctx.services.tryGet(DesktopBridgeToken);
+      if (desktop) await desktop.writeClipboardText(text);
+      else if (typeof navigator !== 'undefined' && navigator.clipboard) {
+        await navigator.clipboard.writeText(text);
+      }
+    };
+
+    // Plane B: Editor right-click context menu items
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'editor.ctx.cut',
+        menuId: 'editor',
+        pluginId: manifest.id,
+        label: '剪切',
+        shortcut: 'Ctrl+X',
+        group: '10.clipboard',
+        order: 10,
+        isEnabled: (t) => Boolean(t.hasSelection),
+        action: () => controllerRef.current?.cut(),
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'editor.ctx.copy',
+        menuId: 'editor',
+        pluginId: manifest.id,
+        label: '复制',
+        shortcut: 'Ctrl+C',
+        group: '10.clipboard',
+        order: 20,
+        isEnabled: (t) => Boolean(t.hasSelection),
+        action: () => controllerRef.current?.copy(),
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'editor.ctx.paste',
+        menuId: 'editor',
+        pluginId: manifest.id,
+        label: '粘贴',
+        shortcut: 'Ctrl+V',
+        group: '10.clipboard',
+        order: 30,
+        action: () => controllerRef.current?.paste(),
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'editor.ctx.selectAll',
+        menuId: 'editor',
+        pluginId: manifest.id,
+        label: '全选',
+        shortcut: 'Ctrl+A',
+        group: '10.clipboard',
+        order: 40,
+        action: () => controllerRef.current?.selectAll(),
+      }),
+    );
+
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'editor.ctx.bold',
+        menuId: 'editor',
+        pluginId: manifest.id,
+        label: '加粗',
+        shortcut: 'Ctrl+B',
+        group: '20.format',
+        order: 10,
+        action: () => controllerRef.current?.wrapSelection('**'),
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'editor.ctx.italic',
+        menuId: 'editor',
+        pluginId: manifest.id,
+        label: '斜体',
+        shortcut: 'Ctrl+I',
+        group: '20.format',
+        order: 20,
+        action: () => controllerRef.current?.wrapSelection('*'),
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'editor.ctx.code',
+        menuId: 'editor',
+        pluginId: manifest.id,
+        label: '行内代码',
+        shortcut: 'Ctrl+`',
+        group: '20.format',
+        order: 30,
+        action: () => controllerRef.current?.wrapSelection('`'),
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'editor.ctx.link',
+        menuId: 'editor',
+        pluginId: manifest.id,
+        label: '插入链接',
+        shortcut: 'Ctrl+K',
+        group: '20.format',
+        order: 40,
+        action: () => controllerRef.current?.insertLink(),
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'editor.ctx.codeblock',
+        menuId: 'editor',
+        pluginId: manifest.id,
+        label: '插入代码块',
+        shortcut: 'Ctrl+Shift+C',
+        group: '20.format',
+        order: 50,
+        action: () => controllerRef.current?.insertCodeBlock(),
+      }),
+    );
+
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'editor.ctx.find',
+        menuId: 'editor',
+        pluginId: manifest.id,
+        label: '在当前文档查找',
+        shortcut: 'Ctrl+F',
+        group: '30.tools',
+        order: 10,
+        action: async () => {
+          if (ctx.commands.has('edit.find')) await ctx.commands.execute('edit.find');
+        },
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'editor.ctx.toggleWrap',
+        menuId: 'editor',
+        pluginId: manifest.id,
+        label: '切换自动换行',
+        shortcut: 'Alt+Z',
+        group: '30.tools',
+        order: 20,
+        action: async () => {
+          await ctx.commands.execute('view.toggleWrap');
+        },
+      }),
+    );
+
+    // Plane B: Rendered Preview / Reading Mode right-click context menu items
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'preview.ctx.copySelection',
+        menuId: 'preview',
+        pluginId: manifest.id,
+        label: '复制选中文本',
+        shortcut: 'Ctrl+C',
+        group: '10.copy',
+        order: 10,
+        isEnabled: (t) => Boolean(t.hasSelection),
+        action: async (t) => {
+          const text = String(t.selectedText ?? '');
+          if (text) {
+            await writeClipboard(text);
+            ctx.notifications.notify('info', '已复制选中文本');
+          }
+        },
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'preview.ctx.copyCodeBlock',
+        menuId: 'preview',
+        pluginId: manifest.id,
+        label: '复制整个代码块',
+        group: '10.copy',
+        order: 20,
+        isVisible: (t) => Boolean(t.inCodeBlock),
+        action: async (t) => {
+          const code = String(t.codeText ?? '');
+          if (code) {
+            await writeClipboard(code);
+            ctx.notifications.notify('success', '已复制代码块内容');
+          }
+        },
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'preview.ctx.copyLink',
+        menuId: 'preview',
+        pluginId: manifest.id,
+        label: '复制链接地址',
+        group: '15.link',
+        order: 10,
+        isVisible: (t) => typeof t.linkHref === 'string' && t.linkHref.length > 0,
+        action: async (t) => {
+          const href = String(t.linkHref ?? '');
+          if (href) {
+            await writeClipboard(href);
+            ctx.notifications.notify('info', '已复制链接地址');
+          }
+        },
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'preview.ctx.openLink',
+        menuId: 'preview',
+        pluginId: manifest.id,
+        label: '在浏览器中打开链接',
+        group: '15.link',
+        order: 20,
+        isVisible: (t) => typeof t.linkHref === 'string' && /^https?:/i.test(t.linkHref),
+        action: async (t) => {
+          const href = String(t.linkHref ?? '');
+          if (href) await ctx.services.tryGet(DesktopBridgeToken)?.openExternalUrl(href);
+        },
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'preview.ctx.selectAll',
+        menuId: 'preview',
+        pluginId: manifest.id,
+        label: '全选预览内容',
+        shortcut: 'Ctrl+A',
+        group: '20.select',
+        order: 10,
+        action: (t) => {
+          const el = t.previewEl as HTMLElement | null | undefined;
+          if (!el) return;
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const sel = window.getSelection();
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+        },
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'preview.ctx.find',
+        menuId: 'preview',
+        pluginId: manifest.id,
+        label: '在当前文档查找',
+        shortcut: 'Ctrl+F',
+        group: '30.nav',
+        order: 10,
+        action: async () => {
+          if (ctx.commands.has('edit.find')) await ctx.commands.execute('edit.find');
+        },
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'preview.ctx.switchToLive',
+        menuId: 'preview',
+        pluginId: manifest.id,
+        label: '切换到实时编辑模式',
+        shortcut: 'Ctrl+1',
+        group: '30.nav',
+        order: 20,
+        isVisible: (t) => t.viewMode === 'reading',
+        action: async () => {
+          await ctx.commands.execute('view.mode.live');
+        },
       }),
     );
   },

@@ -592,5 +592,33 @@ export const plugin: IPlugin = {
         manifest.id,
       ),
     );
+
+    // Plane B: Contribute living-doc insertion actions into editor right-click menu
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'example.actions.ctxInsertToolbar',
+        menuId: 'editor',
+        pluginId: manifest.id,
+        label: '插入多按钮交互操作栏 (:::actions)',
+        group: '40.living',
+        order: 10,
+        action: async () => {
+          await ctx.commands.execute('actions.insertToolbar');
+        },
+      }),
+    );
+    ctx.subscriptions.add(
+      ctx.contextMenu.registerItem({
+        id: 'example.actions.ctxInsertStatus',
+        menuId: 'editor',
+        pluginId: manifest.id,
+        label: '插入行内状态胶囊 ([status:TODO])',
+        group: '40.living',
+        order: 20,
+        action: async () => {
+          await ctx.commands.execute('actions.insertStatusPill');
+        },
+      }),
+    );
   },
 };

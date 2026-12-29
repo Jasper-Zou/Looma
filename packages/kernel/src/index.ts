@@ -4,6 +4,7 @@ export * from './context-key-service.ts';
 export * from './command-registry.ts';
 export * from './keybinding-service.ts';
 export * from './slot-registry.ts';
+export * from './context-menu-service.ts';
 export * from './layout-engine.ts';
 export * from './modal-host-service.ts';
 export * from './shell-host.ts';
