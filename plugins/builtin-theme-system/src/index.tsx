@@ -1,0 +1,361 @@
+import React from 'react';
+import { Moon, Sparkles, Sun } from 'lucide-react';
+import type {
+  Disposable,
+  IPlugin,
+  PluginContext,
+  PluginManifest,
+  StyleTokenMap,
+  StyleTokenName,
+  ThemeMode,
+} from '@looma/plugin-sdk';
+import {
+  BUILTIN_THEME_PRESETS,
+  DEFAULT_THEME_ID,
+  LOOMA_PALETTES,
+  useLoomaRevision,
+} from '@looma/ui-kit';
+
+export const manifest: PluginManifest = {
+  id: 'builtin.theme-system',
+  name: '多色系主题与像素级外观引擎',
+  version: '1.0.0',
+  apiVersion: '^1.0.0',
+  kind: 'builtin',
+  main: 'src/index.ts',
+  description:
+    '内置 6 大色系 × 3 明暗模式（18 套主题），支持 F1/F2 像素级文字与面板外观微调及自定义 CSS',
+  author: 'Looma Core',
+  capabilities: ['style.tokens', 'ui.slot'],
+  essentialInSafeMode: true,
+};
+
+function ThemeQuickToggle({ ctx }: { readonly ctx: PluginContext }): React.ReactElement {
+  useLoomaRevision((cb) => ctx.styles.onDidChange(cb));
+  const activeId = ctx.styles.getActiveThemeId() ?? DEFAULT_THEME_ID;
+  const preset = ctx.styles.getThemePresets().find((p) => p.id === activeId);
+  const mode: ThemeMode = preset?.mode ?? 'light';
+
+  return (
+    <button
+      type="button"
+      onClick={() => void ctx.commands.execute('theme.cycleMode')}
+      title={`切换明暗主题（当前：${preset?.name ?? activeId}）`}
+      className="looma-no-drag flex h-7 w-7 items-center justify-center rounded-md transition-colors"
+      style={{ color: 'var(--looma-fg-secondary)' }}
+      onMouseEnter={(e) => {
+        e.currentTarget.style.background = 'var(--looma-bg-hover)';
+      }}
+      onMouseLeave={(e) => {
+        e.currentTarget.style.background = 'transparent';
+      }}
+    >
+      {mode === 'dark' ? (
+        <Moon size={14} strokeWidth={1.7} />
+      ) : mode === 'eyecare' ? (
+        <Sparkles size={14} strokeWidth={1.7} />
+      ) : (
+        <Sun size={14} strokeWidth={1.7} />
+      )}
+    </button>
+  );
+}
+
+export const plugin: IPlugin = {
+  activate(ctx: PluginContext): void {
+    // Register all 18 curated presets (6 palettes × 3 modes)
+    for (const preset of BUILTIN_THEME_PRESETS) {
+      ctx.subscriptions.add(ctx.styles.registerThemePreset(preset, manifest.id));
+    }
+
+    // Restore saved theme, user style overrides, and custom CSS
+    const savedTheme = ctx.config.get<string>('activeThemeId', DEFAULT_THEME_ID);
+    if (savedTheme && !ctx.styles.setActiveTheme(savedTheme)) {
+      ctx.styles.setActiveTheme(DEFAULT_THEME_ID);
+    }
+
+    const savedOverrides = ctx.config.get<StyleTokenMap>('userOverrides');
+    if (savedOverrides && typeof savedOverrides === 'object') {
+      ctx.styles.setUserOverrides(savedOverrides);
+    }
+
+    let customCssDisposable: Disposable | null = null;
+    const applyCustomCss = (css: string): void => {
+      customCssDisposable?.dispose();
+      customCssDisposable = null;
+      if (css.trim()) {
+        customCssDisposable = ctx.styles.registerScopedCss(
+          'user-custom-css',
+          css,
+          manifest.id,
+          'custom-css',
+        );
+      }
+    };
+    applyCustomCss(ctx.config.get<string>('customCss', '') ?? '');
+    ctx.subscriptions.add({
+      dispose: () => customCssDisposable?.dispose(),
+    });
+
+    // Persist changes whenever activeThemeId or userOverrides change
+    ctx.subscriptions.add(
+      ctx.styles.onDidChange(() => {
+        const curTheme = ctx.styles.getActiveThemeId();
+        if (curTheme && curTheme !== ctx.config.get<string>('activeThemeId')) {
+          ctx.config.set('activeThemeId', curTheme);
+        }
+        ctx.config.set('userOverrides', ctx.styles.getUserOverrides());
+      }),
+    );
+
+    // Commands
+    ctx.subscriptions.add(
+      ctx.commands.register(
+        {
+          id: 'theme.set',
+          title: '切换指定主题预设',
+          category: '外观',
+          allowExternalDeepLink: true,
+        },
+        (themeArg?: unknown) => {
+          const targetId =
+            typeof themeArg === 'string'
+              ? themeArg
+              : typeof themeArg === 'object' && themeArg && 'id' in themeArg
+                ? String((themeArg as { id: unknown }).id)
+                : DEFAULT_THEME_ID;
+          if (ctx.styles.setActiveTheme(targetId)) {
+            const p = ctx.styles.getThemePresets().find((item) => item.id === targetId);
+            ctx.notifications.notify('info', `已切换主题：${p?.name ?? targetId}`);
+          }
+        },
+        manifest.id,
+      ),
+    );
+
+    ctx.subscriptions.add(
+      ctx.commands.register(
+        {
+          id: 'theme.cycleMode',
+          title: '切换浅色 / 深色 / 护眼模式',
+          category: '外观',
+          allowExternalDeepLink: true,
+        },
+        () => {
+          const curId = ctx.styles.getActiveThemeId() ?? DEFAULT_THEME_ID;
+          const cur = ctx.styles.getThemePresets().find((p) => p.id === curId);
+          const paletteId = cur?.paletteId ?? 'obsidian-indigo';
+          const order: ThemeMode[] = ['light', 'dark', 'eyecare'];
+          const nextMode = order[(order.indexOf(cur?.mode ?? 'light') + 1) % order.length]!;
+          const nextId = `${paletteId}.${nextMode}`;
+          if (ctx.styles.setActiveTheme(nextId)) {
+            const p = ctx.styles.getThemePresets().find((item) => item.id === nextId);
+            ctx.notifications.notify('info', `已切换至 ${p?.name ?? nextId}`);
+          }
+        },
+        manifest.id,
+      ),
+    );
+
+    ctx.subscriptions.add(
+      ctx.commands.register(
+        {
+          id: 'theme.setPalette',
+          title: '切换配色色系（6 套精选）',
+          category: '外观',
+          allowExternalDeepLink: true,
+        },
+        (paletteIdArg?: unknown) => {
+          const paletteId = typeof paletteIdArg === 'string' ? paletteIdArg : 'obsidian-indigo';
+          const cur = ctx.styles
+            .getThemePresets()
+            .find((p) => p.id === ctx.styles.getActiveThemeId());
+          const mode = cur?.mode ?? 'light';
+          ctx.styles.setActiveTheme(`${paletteId}.${mode}`);
+        },
+        manifest.id,
+      ),
+    );
+
+    ctx.subscriptions.add(
+      ctx.commands.register(
+        {
+          id: 'theme.resetAppearance',
+          title: '重置所有外观与排版微调',
+          category: '外观',
+        },
+        () => {
+          ctx.styles.resetUserOverrides();
+          ctx.config.set('customCss', '');
+          applyCustomCss('');
+          ctx.notifications.notify('success', '已恢复主题默认外观与排版参数');
+        },
+        manifest.id,
+      ),
+    );
+
+    // Quick theme toggle button in titlebar.right slot
+    ctx.subscriptions.add(
+      ctx.slots.register({
+        id: 'theme.titlebar.toggle',
+        slot: 'titlebar.right',
+        pluginId: manifest.id,
+        order: 10,
+        render: () => <ThemeQuickToggle ctx={ctx} />,
+      }),
+    );
+
+    // F2: Declarative Settings Section for Theme, Typography & Panel Geometry Customizer
+    ctx.subscriptions.add(
+      ctx.settings.registerSection({
+        id: 'section.appearance',
+        pluginId: manifest.id,
+        title: '外观与排版微调 (F1/F2)',
+        order: 10,
+        fields: [
+          {
+            key: 'activeThemeId',
+            label: '主题色系与明暗模式（6 色系 × 3 模式）',
+            description: '完整内置 18 套预设主题，任何第三方插件主题也会自动出现在此处',
+            kind: 'select',
+            defaultValue: DEFAULT_THEME_ID,
+            options: LOOMA_PALETTES.flatMap((pal) => [
+              { value: `${pal.id}.light`, label: `${pal.nameZh} · 浅色 Light` },
+              { value: `${pal.id}.dark`, label: `${pal.nameZh} · 深色 Dark` },
+              { value: `${pal.id}.eyecare`, label: `${pal.nameZh} · 护眼 Eye-Care` },
+            ]),
+          },
+          {
+            key: 'token:--looma-font-size-editor',
+            label: '正文字号',
+            description: '实时调节编辑器与阅读模式正文文字大小',
+            kind: 'range',
+            defaultValue: 15,
+            min: 12,
+            max: 24,
+            step: 1,
+            unit: 'px',
+            styleToken: '--looma-font-size-editor',
+          },
+          {
+            key: 'token:--looma-font-size-ui',
+            label: '界面文字大小',
+            description: '实时调节侧栏、标题栏、状态栏与弹窗文字大小',
+            kind: 'range',
+            defaultValue: 13,
+            min: 11,
+            max: 17,
+            step: 1,
+            unit: 'px',
+            styleToken: '--looma-font-size-ui',
+          },
+          {
+            key: 'token:--looma-line-height',
+            label: '正文行高',
+            kind: 'range',
+            defaultValue: 1.72,
+            min: 1.3,
+            max: 2.2,
+            step: 0.04,
+            unit: '',
+            styleToken: '--looma-line-height',
+          },
+          {
+            key: 'token:--looma-editor-max-width',
+            label: '正文阅读版心宽度',
+            kind: 'range',
+            defaultValue: 780,
+            min: 560,
+            max: 1280,
+            step: 20,
+            unit: 'px',
+            styleToken: '--looma-editor-max-width',
+          },
+          {
+            key: 'token:--looma-heading-scale-h1',
+            label: '一级标题（H1）字号倍率',
+            kind: 'range',
+            defaultValue: 1.85,
+            min: 1.3,
+            max: 2.6,
+            step: 0.05,
+            unit: '',
+            styleToken: '--looma-heading-scale-h1',
+          },
+          {
+            key: 'token:--looma-radius-md',
+            label: '面板与按钮圆角',
+            kind: 'range',
+            defaultValue: 8,
+            min: 0,
+            max: 16,
+            step: 1,
+            unit: 'px',
+            styleToken: '--looma-radius-md',
+          },
+          {
+            key: 'token:--looma-titlebar-height',
+            label: '顶部标题栏高度',
+            kind: 'range',
+            defaultValue: 38,
+            min: 32,
+            max: 52,
+            step: 2,
+            unit: 'px',
+            styleToken: '--looma-titlebar-height',
+          },
+          {
+            key: 'token:--looma-fg-primary',
+            label: '正文文字颜色（覆盖当前主题）',
+            kind: 'color',
+            defaultValue: '',
+            styleToken: '--looma-fg-primary',
+          },
+          {
+            key: 'token:--looma-accent',
+            label: '全局强调色（覆盖当前主题）',
+            kind: 'color',
+            defaultValue: '',
+            styleToken: '--looma-accent',
+          },
+          {
+            key: 'token:--looma-bg-canvas',
+            label: '画布背景色（覆盖当前主题）',
+            kind: 'color',
+            defaultValue: '',
+            styleToken: '--looma-bg-canvas',
+          },
+          {
+            key: 'token:--looma-bg-sidebar',
+            label: '侧栏面板背景色（覆盖当前主题）',
+            kind: 'color',
+            defaultValue: '',
+            styleToken: '--looma-bg-sidebar',
+          },
+          {
+            key: 'customCss',
+            label: '自定义 CSS（Layer 4 最高优先级）',
+            description: '支持任意自定义样式，随时清空立即还原',
+            kind: 'string',
+            defaultValue: '',
+          },
+        ],
+      }),
+    );
+
+    ctx.subscriptions.add(
+      ctx.config.onDidChange((key) => {
+        if (key === 'activeThemeId') {
+          const id = ctx.config.get<string>('activeThemeId');
+          if (id) ctx.styles.setActiveTheme(id);
+        } else if (key === 'customCss') {
+          applyCustomCss(ctx.config.get<string>('customCss', '') ?? '');
+        } else if (key.startsWith('token:')) {
+          const token = key.slice(6) as StyleTokenName;
+          const val = ctx.config.get<string | null>(key);
+          ctx.styles.setUserOverride(token, val ?? null);
+        }
+      }),
+    );
+  },
+};

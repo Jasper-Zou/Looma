@@ -9,4 +9,5 @@ export * from './document.ts';
 export * from './vfs.ts';
 export * from './views-and-extensions.ts';
 export * from './plugin.ts';
+export * from './host-services.ts';
 export * from './markdown-rules.ts';

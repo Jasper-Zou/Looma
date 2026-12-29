@@ -3,7 +3,9 @@ import {
   I18nServiceToken,
   LayoutEngineToken,
   LOOMA_SDK_API_VERSION,
+  ModalHostToken,
   NotificationServiceToken,
+  PluginManagerToken,
   ProfileServiceToken,
   SettingsRegistryToken,
   VfsServiceToken,
@@ -25,6 +27,7 @@ import { DocumentService } from './document-service.ts';
 import { EventBus } from './event-bus.ts';
 import { KeybindingService } from './keybinding-service.ts';
 import { LayoutEngine } from './layout-engine.ts';
+import { ModalHostService } from './modal-host-service.ts';
 import { PluginManager } from './plugin-manager.ts';
 import { ProfileService } from './profile-service.ts';
 import { ServiceRegistry } from './service-registry.ts';
@@ -78,6 +81,7 @@ export class LoomaKernel {
   readonly workspaceIndex: WorkspaceIndexService;
   readonly deepLinks: DeepLinkService;
   readonly configStore: ConfigStore;
+  readonly modals: ModalHostService;
   readonly shellHost: ShellHost;
   readonly profiles: ProfileService;
   readonly plugins: PluginManager;
@@ -90,8 +94,12 @@ export class LoomaKernel {
     this.keybindings = new KeybindingService(this.contextKeys);
     this.slots = new SlotRegistry(this.contextKeys);
     this.layout = new LayoutEngine(options.initialLayout);
+    this.configStore = new ConfigStore(options.configAdapter);
     this.notifications = new NotificationService();
-    this.settings = new SettingsRegistry();
+    this.settings = new SettingsRegistry({
+      get: (pluginId, key, def) => this.configStore.forPlugin(pluginId).get(key, def),
+      set: (pluginId, key, value) => this.configStore.forPlugin(pluginId).set(key, value),
+    });
     this.i18n = new I18nService();
     this.styles = new StyleTokenService();
     this.documents = new DocumentService();
@@ -101,7 +109,7 @@ export class LoomaKernel {
     this.views = new ViewRegistry();
     this.workspaceIndex = new WorkspaceIndexService();
     this.deepLinks = new DeepLinkService(this.commands);
-    this.configStore = new ConfigStore(options.configAdapter);
+    this.modals = new ModalHostService(this.contextKeys);
 
     this.plugins = new PluginManager({
       sdkVersion: options.sdkVersion,
@@ -141,6 +149,14 @@ export class LoomaKernel {
       priority: -100,
     });
     this.services.register(DeepLinkServiceToken, this.deepLinks, {
+      pluginId: 'kernel',
+      priority: -100,
+    });
+    this.services.register(ModalHostToken, this.modals, {
+      pluginId: 'kernel',
+      priority: -100,
+    });
+    this.services.register(PluginManagerToken, this.plugins, {
       pluginId: 'kernel',
       priority: -100,
     });

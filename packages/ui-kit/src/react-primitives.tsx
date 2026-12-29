@@ -1,0 +1,115 @@
+import React, { useEffect, useState } from 'react';
+import type { Disposable, ISlotRegistry, SlotId } from '@looma/plugin-sdk';
+
+/**
+ * Lightweight React hook subscribing to any Looma SDK `onDidChange` source.
+ */
+export function useLoomaRevision(subscribe: (listener: () => void) => Disposable): number {
+  const [rev, setRev] = useState(0);
+  useEffect(() => {
+    const sub = subscribe(() => setRev((v) => v + 1));
+    return () => sub.dispose();
+  }, [subscribe]);
+  return rev;
+}
+
+/**
+ * Renders all active plugin contributions registered for a given Plane B SlotId.
+ */
+export function SlotOutlet({
+  slots,
+  slot,
+  ctx,
+  className,
+}: {
+  readonly slots: ISlotRegistry;
+  readonly slot: SlotId;
+  readonly ctx?: unknown;
+  readonly className?: string;
+}): React.ReactElement | null {
+  useLoomaRevision((listener) =>
+    slots.onDidChange((changed) => {
+      if (!changed || changed === slot) listener();
+    }),
+  );
+
+  const items = slots.getItems(slot);
+  if (items.length === 0) return null;
+
+  return (
+    <div className={className} data-looma-slot={slot}>
+      {items.map((item) => (
+        <React.Fragment key={item.id}>{item.render(ctx) as React.ReactNode}</React.Fragment>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Precision inline SVG vector Looma brand mark (matches assets/logo.svg exactly).
+ */
+export function LoomaBrandMark({
+  size = 20,
+  className,
+}: {
+  readonly size?: number;
+  readonly className?: string;
+}): React.ReactElement {
+  const uid = React.useId().replace(/:/g, '');
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 512 512"
+      fill="none"
+      className={className}
+      aria-label="Looma"
+    >
+      <defs>
+        <linearGradient
+          id={`${uid}-rib`}
+          x1="104"
+          y1="104"
+          x2="408"
+          y2="408"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0%" stopColor="var(--looma-accent, #8B96FF)" />
+          <stop offset="52%" stopColor="var(--looma-accent, #5E6AD2)" />
+          <stop offset="100%" stopColor="var(--looma-accent, #ABB3FF)" stopOpacity="0.82" />
+        </linearGradient>
+        <linearGradient
+          id={`${uid}-sa`}
+          x1="196"
+          y1="299"
+          x2="196"
+          y2="265"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0%" stopColor="#0B0E24" stopOpacity="0.45" />
+          <stop offset="100%" stopColor="#0B0E24" stopOpacity="0" />
+        </linearGradient>
+        <linearGradient
+          id={`${uid}-sb`}
+          x1="196"
+          y1="333"
+          x2="196"
+          y2="367"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0%" stopColor="#0B0E24" stopOpacity="0.45" />
+          <stop offset="100%" stopColor="#0B0E24" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M 196 316 L 196 150 A 46 46 0 0 0 104 150 L 104 270 A 46 46 0 0 0 150 316 L 362 316 A 46 46 0 0 1 362 408 L 242 408 A 46 46 0 0 1 196 362 Z"
+        stroke={`url(#${uid}-rib)`}
+        strokeWidth="36"
+        strokeLinejoin="round"
+      />
+      <rect x="178" y="265" width="36" height="34" fill={`url(#${uid}-sa)`} />
+      <rect x="178" y="333" width="36" height="34" fill={`url(#${uid}-sb)`} />
+      <line x1="150" y1="316" x2="250" y2="316" stroke={`url(#${uid}-rib)`} strokeWidth="36" />
+    </svg>
+  );
+}

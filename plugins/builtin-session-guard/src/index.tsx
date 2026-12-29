@@ -1,0 +1,245 @@
+import React from 'react';
+import { AlertTriangle, RefreshCw } from 'lucide-react';
+import {
+  DesktopBridgeToken,
+  VfsServiceToken,
+  WorkspaceServiceToken,
+  type IPlugin,
+  type PluginContext,
+  type PluginManifest,
+} from '@looma/plugin-sdk';
+import { useLoomaRevision } from '@looma/ui-kit';
+
+export const manifest: PluginManifest = {
+  id: 'builtin.session-guard',
+  name: '会话恢复、自动保存与外部变更守护',
+  version: '1.0.0',
+  apiVersion: '^1.0.0',
+  kind: 'builtin',
+  main: 'src/index.tsx',
+  description: '自动恢复上次打开文件与文件夹、可选自动保存、崩溃草稿快照以及外部磁盘修改顶部提醒条',
+  author: 'Looma Core',
+  capabilities: ['ui.slot', 'vfs.read', 'vfs.write'],
+  essentialInSafeMode: true,
+};
+
+function ExternalChangeBanner({ ctx }: { readonly ctx: PluginContext }): React.ReactElement | null {
+  useLoomaRevision((cb) => ctx.documents.onDidChange(cb));
+  const active = ctx.documents.getActiveDocument();
+  if (!active || active.externalState === 'clean') return null;
+
+  return (
+    <div
+      className="flex items-center justify-between gap-3 px-4 py-2 text-xs"
+      style={{
+        background: 'rgba(217, 119, 6, 0.14)',
+        borderBottom: '1px solid rgba(217, 119, 6, 0.35)',
+        color: 'var(--looma-warning, #D97706)',
+      }}
+      data-looma-external-banner="true"
+    >
+      <div className="flex items-center gap-2 font-medium">
+        <AlertTriangle size={14} />
+        <span>
+          {active.externalState === 'deleted'
+            ? `文件「${active.name}」已在外部被删除或移动，当前编辑内容仍保留在内存中。`
+            : `文件「${active.name}」已在磁盘上被其他程序修改。`}
+        </span>
+      </div>
+      <div className="flex items-center gap-2">
+        {active.externalState === 'changed' && (
+          <button
+            type="button"
+            onClick={() => void ctx.commands.execute('file.reload', active.id)}
+            className="inline-flex items-center gap-1 rounded px-2.5 py-1 font-medium"
+            style={{ background: 'var(--looma-accent)', color: 'var(--looma-accent-fg)' }}
+          >
+            <RefreshCw size={12} /> 从磁盘重新加载
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => ctx.documents.setExternalState(active.id, 'clean')}
+          className="rounded px-2.5 py-1 font-medium"
+          style={{
+            background: 'var(--looma-bg-elevated)',
+            color: 'var(--looma-fg-primary)',
+            border: '1px solid var(--looma-border-subtle)',
+          }}
+        >
+          保留当前内容
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export const plugin: IPlugin = {
+  activate(ctx: PluginContext): void {
+    const vfs = ctx.services.tryGet(VfsServiceToken);
+    const desktop = ctx.services.tryGet(DesktopBridgeToken);
+
+    ctx.subscriptions.add(
+      ctx.slots.register({
+        id: 'session-guard.external-banner',
+        slot: 'main.banner',
+        pluginId: manifest.id,
+        order: 5,
+        render: () => <ExternalChangeBanner ctx={ctx} />,
+      }),
+    );
+
+    ctx.subscriptions.add(
+      ctx.settings.registerSection({
+        id: 'section.session',
+        pluginId: manifest.id,
+        title: '文件与会话守护',
+        order: 30,
+        fields: [
+          {
+            key: 'restoreSession',
+            label: '启动时恢复上次会话',
+            description: '重新打开上次离开时的工作区文件夹与文档列表',
+            kind: 'boolean',
+            defaultValue: true,
+          },
+          {
+            key: 'autoSave',
+            label: '自动保存已绑定路径的文档',
+            description: '停止输入 1.2 秒后静默写盘，不弹窗打扰',
+            kind: 'boolean',
+            defaultValue: false,
+          },
+        ],
+      }),
+    );
+
+    // Subscribe to external VFS change notifications
+    if (vfs) {
+      ctx.subscriptions.add(
+        vfs.onExternalChange((event) => {
+          const doc = ctx.documents.findByPath(event.path);
+          if (!doc) return;
+          ctx.documents.setExternalState(doc.id, event.kind);
+        }),
+      );
+    }
+
+    // Debounced auto-save & crash recovery draft persistence
+    let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
+    let draftTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const persistSession = (): void => {
+      const workspace = ctx.services.tryGet(WorkspaceServiceToken);
+      const openPaths = ctx.documents
+        .listDocuments()
+        .map((d) => d.filePath)
+        .filter((p): p is string => Boolean(p));
+      const activePath = ctx.documents.getActiveDocument()?.filePath ?? null;
+      ctx.config.set('lastSession', {
+        workspaceDir: workspace?.getRootDir() ?? null,
+        openPaths,
+        activePath,
+      });
+    };
+
+    ctx.subscriptions.add(
+      ctx.documents.onDidChange(() => {
+        persistSession();
+
+        const active = ctx.documents.getActiveDocument();
+        if (!active) return;
+
+        // Auto-save backed dirty files when enabled
+        if (ctx.config.get<boolean>('autoSave', false) && active.dirty && active.filePath) {
+          if (autoSaveTimer) clearTimeout(autoSaveTimer);
+          autoSaveTimer = setTimeout(() => {
+            void ctx.commands.execute('file.save', active.id);
+          }, 1200);
+        }
+
+        // Crash recovery draft snapshot for dirty docs
+        if (desktop) {
+          if (draftTimer) clearTimeout(draftTimer);
+          draftTimer = setTimeout(() => {
+            if (active.dirty) {
+              void desktop.saveDraft({
+                id: active.id,
+                filePath: active.filePath,
+                name: active.name,
+                content: active.content,
+                eol: active.eol,
+                updatedAt: Date.now(),
+              });
+            } else {
+              void desktop.removeDraft(active.id);
+            }
+          }, 1500);
+        }
+      }),
+    );
+
+    ctx.subscriptions.add({
+      dispose() {
+        if (autoSaveTimer) clearTimeout(autoSaveTimer);
+        if (draftTimer) clearTimeout(draftTimer);
+      },
+    });
+
+    // Clean close confirmation: persist session and remove clean drafts
+    if (desktop) {
+      ctx.subscriptions.add(
+        desktop.onWindowBeforeClose(() => {
+          persistSession();
+          void desktop.confirmWindowClose();
+        }),
+      );
+    }
+
+    // Restore previous session & crash drafts asynchronously on startup
+    if (ctx.config.get<boolean>('restoreSession', true)) {
+      void (async () => {
+        const last = ctx.config.get<{
+          workspaceDir?: string | null;
+          openPaths?: string[];
+          activePath?: string | null;
+        }>('lastSession');
+        if (last?.workspaceDir) {
+          const workspace = ctx.services.tryGet(WorkspaceServiceToken);
+          await workspace?.setRootDir(last.workspaceDir);
+        }
+        if (last?.openPaths && last.openPaths.length > 0 && ctx.commands.has('file.openPath')) {
+          for (const p of last.openPaths) {
+            await ctx.commands.execute('file.openPath', p);
+          }
+          if (last.activePath) {
+            const match = ctx.documents.findByPath(last.activePath);
+            if (match) ctx.documents.setActiveDocument(match.id);
+          }
+        }
+
+        // Recover unsaved crash drafts if any remain from an abnormal exit
+        if (desktop) {
+          const drafts = await desktop.listDrafts();
+          for (const draft of drafts) {
+            if (draft.filePath && ctx.documents.findByPath(draft.filePath)) continue;
+            ctx.documents.openDocument({
+              filePath: draft.filePath,
+              name: `[恢复草稿] ${draft.name}`,
+              content: draft.content,
+              eol: draft.eol,
+              activate: false,
+            });
+            await desktop.removeDraft(draft.id);
+          }
+          if (drafts.length > 0) {
+            ctx.notifications.notify(
+              'info',
+              `已从上次异常退出自动恢复 ${drafts.length} 份未保存草稿`,
+            );
+          }
+        }
+      })();
+    }
+  },
+};

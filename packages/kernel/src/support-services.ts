@@ -39,6 +39,13 @@ export class SettingsRegistry implements ISettingsRegistry {
   private readonly sections = new Map<string, SettingsSectionSchema>();
   private readonly listeners = new Set<() => void>();
 
+  constructor(
+    private readonly configAccessor?: {
+      get: (pluginId: string, key: string, def?: unknown) => unknown;
+      set: (pluginId: string, key: string, value: unknown) => void;
+    },
+  ) {}
+
   registerSection(section: SettingsSectionSchema): Disposable {
     this.sections.set(section.id, section);
     this.notify();
@@ -52,6 +59,16 @@ export class SettingsRegistry implements ISettingsRegistry {
 
   listSections(): ReadonlyArray<SettingsSectionSchema> {
     return Array.from(this.sections.values()).sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+  }
+
+  getValue<T = unknown>(pluginId: string, key: string, defaultValue?: T): T | undefined {
+    if (!this.configAccessor) return defaultValue;
+    return this.configAccessor.get(pluginId, key, defaultValue) as T | undefined;
+  }
+
+  setValue<T = unknown>(pluginId: string, key: string, value: T): void {
+    this.configAccessor?.set(pluginId, key, value);
+    this.notify();
   }
 
   onDidChange(listener: () => void): Disposable {

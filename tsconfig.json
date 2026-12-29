@@ -6,7 +6,9 @@
     "paths": {
       "@looma/plugin-sdk": ["packages/plugin-sdk/src/index.ts"],
       "@looma/kernel": ["packages/kernel/src/index.ts"],
-      "@looma/ui-kit": ["packages/ui-kit/src/index.ts"]
+      "@looma/kernel/node": ["packages/kernel/src/node.ts"],
+      "@looma/ui-kit": ["packages/ui-kit/src/index.ts"],
+      "@looma/plugins/*": ["plugins/*"]
     }
   },
   "include": [

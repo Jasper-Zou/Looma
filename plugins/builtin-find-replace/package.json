@@ -1,0 +1,11 @@
+{
+  "name": "@looma/plugin-builtin-find-replace",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.tsx",
+  "dependencies": {
+    "@looma/plugin-sdk": "workspace:*",
+    "@looma/ui-kit": "workspace:*"
+  }
+}

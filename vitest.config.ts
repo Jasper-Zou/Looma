@@ -8,8 +8,10 @@ export default defineConfig({
   resolve: {
     alias: {
       '@looma/plugin-sdk': path.resolve(rootDir, 'packages/plugin-sdk/src/index.ts'),
+      '@looma/kernel/node': path.resolve(rootDir, 'packages/kernel/src/node.ts'),
       '@looma/kernel': path.resolve(rootDir, 'packages/kernel/src/index.ts'),
       '@looma/ui-kit': path.resolve(rootDir, 'packages/ui-kit/src/index.ts'),
+      '@looma/plugins': path.resolve(rootDir, 'plugins'),
     },
   },
   test: {

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { detectPortableMode, NodeVfsService } from '@looma/kernel';
+import { detectPortableMode, NodeVfsService } from '@looma/kernel/node';
 
 describe('NodeVfsService (MarkPad Invariants #3, #14–#19)', () => {
   let tmpRoot: string;

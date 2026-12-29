@@ -1,0 +1,275 @@
+import React, { useMemo, useState } from 'react';
+import { AlertTriangle, Keyboard, RotateCcw, Unlink } from 'lucide-react';
+import {
+  ModalHostToken,
+  type IPlugin,
+  type PluginContext,
+  type PluginManifest,
+} from '@looma/plugin-sdk';
+import { useLoomaRevision } from '@looma/ui-kit';
+
+export const manifest: PluginManifest = {
+  id: 'builtin.keybindings',
+  name: '可视化快捷键管理器',
+  version: '1.0.0',
+  apiVersion: '^1.0.0',
+  kind: 'builtin',
+  main: 'src/index.tsx',
+  description: '支持按键录制、严格区分「解除绑定」与「恢复默认」，并实时检测快捷键冲突',
+  author: 'Looma Core',
+  capabilities: ['ui.slot'],
+  essentialInSafeMode: false,
+};
+
+function KeybindingsModal({ ctx }: { readonly ctx: PluginContext }): React.ReactElement {
+  useLoomaRevision((cb) => ctx.keybindings.onDidChange(cb));
+  useLoomaRevision((cb) => ctx.commands.onDidChange(cb));
+
+  const [filter, setFilter] = useState('');
+  const [recordingId, setRecordingId] = useState<string | null>(null);
+
+  const entries = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    return ctx.keybindings
+      .list()
+      .map((entry) => {
+        const cmd = ctx.commands.get(entry.commandId);
+        return {
+          ...entry,
+          title: cmd?.descriptor.title ?? entry.commandId,
+          category: cmd?.descriptor.category ?? '其它',
+        };
+      })
+      .filter(
+        (e) =>
+          !q ||
+          `${e.category} ${e.title} ${e.commandId} ${e.effectiveCombo}`.toLowerCase().includes(q),
+      )
+      .sort(
+        (a, b) =>
+          a.category.localeCompare(b.category, 'zh-CN') || a.title.localeCompare(b.title, 'zh-CN'),
+      );
+  }, [ctx, filter]);
+
+  const conflicts = ctx.keybindings.findConflicts();
+  const conflictCommandSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of conflicts) for (const id of c.commandIds) set.add(id);
+    return set;
+  }, [conflicts]);
+
+  const handleRecordKey = (commandId: string, e: React.KeyboardEvent): void => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === 'Escape') {
+      setRecordingId(null);
+      return;
+    }
+    if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+    const parts: string[] = [];
+    if (e.ctrlKey || e.metaKey) parts.push('ctrl');
+    if (e.altKey) parts.push('alt');
+    if (e.shiftKey) parts.push('shift');
+    parts.push(e.key === ' ' ? 'space' : e.key.toLowerCase());
+    ctx.keybindings.setOverride(commandId, parts.join('+'));
+    setRecordingId(null);
+  };
+
+  return (
+    <div className="flex flex-col gap-3 p-4" data-looma-keybindings="true">
+      <div className="flex items-center justify-between gap-2">
+        <input
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+          placeholder="搜索命令名称、分组或按键组合…"
+          className="min-w-0 flex-1 rounded-md px-3 py-1.5 text-xs outline-none"
+          style={{
+            background: 'var(--looma-bg-canvas)',
+            border: '1px solid var(--looma-border-strong)',
+            color: 'var(--looma-fg-primary)',
+          }}
+        />
+        <button
+          type="button"
+          onClick={() => {
+            ctx.keybindings.resetAllOverrides();
+            ctx.notifications.notify('info', '已恢复全部默认快捷键');
+          }}
+          className="flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium"
+          style={{
+            background: 'var(--looma-bg-sidebar)',
+            border: '1px solid var(--looma-border-subtle)',
+          }}
+        >
+          <RotateCcw size={12} /> 全部恢复默认
+        </button>
+      </div>
+
+      {conflicts.length > 0 && (
+        <div
+          className="flex items-center gap-2 rounded-md px-3 py-2 text-xs"
+          style={{
+            background: 'rgba(217, 119, 6, 0.14)',
+            border: '1px solid rgba(217, 119, 6, 0.35)',
+            color: 'var(--looma-warning, #D97706)',
+          }}
+        >
+          <AlertTriangle size={14} />
+          <span>
+            检测到 {conflicts.length} 组快捷键冲突（
+            {conflicts.map((c) => c.combo).join('、')}），请重新录制或解除其中一项绑定。
+          </span>
+        </div>
+      )}
+
+      <div
+        className="max-h-[52vh] overflow-y-auto rounded-lg"
+        style={{ border: '1px solid var(--looma-border-subtle)' }}
+      >
+        <table className="w-full border-collapse text-xs">
+          <thead>
+            <tr style={{ background: 'var(--looma-bg-sidebar)', color: 'var(--looma-fg-muted)' }}>
+              <th className="px-3 py-2 text-left font-medium">命令</th>
+              <th className="px-3 py-2 text-left font-medium">当前按键</th>
+              <th className="px-3 py-2 text-right font-medium">操作（解绑 ≠ 恢复默认）</th>
+            </tr>
+          </thead>
+          <tbody>
+            {entries.map((entry) => {
+              const isRecording = recordingId === entry.commandId;
+              const hasConflict = conflictCommandSet.has(entry.commandId);
+              return (
+                <tr
+                  key={entry.commandId}
+                  style={{ borderTop: '1px solid var(--looma-border-subtle)' }}
+                >
+                  <td className="px-3 py-2">
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className="rounded px-1.5 py-0.5 text-[10px]"
+                        style={{
+                          background: 'var(--looma-bg-sidebar)',
+                          color: 'var(--looma-fg-muted)',
+                        }}
+                      >
+                        {entry.category}
+                      </span>
+                      <span className="font-medium">{entry.title}</span>
+                    </div>
+                  </td>
+                  <td className="px-3 py-2">
+                    {isRecording ? (
+                      <input
+                        autoFocus
+                        readOnly
+                        value="请直接按下组合键… (Esc 取消)"
+                        onKeyDown={(e) => handleRecordKey(entry.commandId, e)}
+                        onBlur={() => setRecordingId(null)}
+                        className="w-44 rounded px-2 py-0.5 text-[11px] outline-none"
+                        style={{
+                          background: 'var(--looma-accent-soft)',
+                          border: '1px solid var(--looma-accent)',
+                          color: 'var(--looma-accent)',
+                        }}
+                      />
+                    ) : entry.effectiveCombo ? (
+                      <span className="inline-flex items-center gap-1.5">
+                        <kbd
+                          className="rounded px-2 py-0.5 font-mono text-[11px]"
+                          style={{
+                            background: hasConflict
+                              ? 'rgba(220, 38, 38, 0.14)'
+                              : 'var(--looma-bg-sidebar)',
+                            color: hasConflict ? 'var(--looma-danger)' : 'var(--looma-fg-primary)',
+                            border: `1px solid ${hasConflict ? 'var(--looma-danger)' : 'var(--looma-border-subtle)'}`,
+                          }}
+                        >
+                          {entry.effectiveCombo}
+                        </kbd>
+                        {entry.customized && (
+                          <span className="text-[10px]" style={{ color: 'var(--looma-accent)' }}>
+                            已自定义
+                          </span>
+                        )}
+                      </span>
+                    ) : (
+                      <span
+                        className="text-[11px] italic"
+                        style={{ color: 'var(--looma-fg-muted)' }}
+                      >
+                        已解除绑定
+                      </span>
+                    )}
+                  </td>
+                  <td className="px-3 py-2 text-right">
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setRecordingId(entry.commandId)}
+                        className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] hover:bg-[var(--looma-bg-hover)]"
+                        style={{ color: 'var(--looma-accent)' }}
+                      >
+                        <Keyboard size={11} /> 录制
+                      </button>
+                      <button
+                        type="button"
+                        title="解除绑定（设为空，不会恢复默认）"
+                        onClick={() => ctx.keybindings.setOverride(entry.commandId, '')}
+                        className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] hover:bg-[var(--looma-bg-hover)]"
+                        style={{ color: 'var(--looma-fg-secondary)' }}
+                      >
+                        <Unlink size={11} /> 解绑
+                      </button>
+                      {entry.customized && (
+                        <button
+                          type="button"
+                          title={`恢复默认 (${entry.defaultCombo || '无'})`}
+                          onClick={() => ctx.keybindings.resetOverride(entry.commandId)}
+                          className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] hover:bg-[var(--looma-bg-hover)]"
+                          style={{ color: 'var(--looma-fg-muted)' }}
+                        >
+                          <RotateCcw size={11} /> 恢复默认
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+export const plugin: IPlugin = {
+  activate(ctx: PluginContext): void {
+    const saved = ctx.config.get<Record<string, string>>('overrides');
+    if (saved && typeof saved === 'object') {
+      ctx.keybindings.loadOverrides(saved);
+    }
+
+    ctx.subscriptions.add(
+      ctx.keybindings.onDidChange(() => {
+        ctx.config.set('overrides', ctx.keybindings.getOverrides());
+      }),
+    );
+
+    ctx.subscriptions.add(
+      ctx.commands.register(
+        { id: 'keybindings.open', title: '快捷键管理…', category: '设置' },
+        () => {
+          const modalHost = ctx.services.tryGet(ModalHostToken);
+          modalHost?.open({
+            id: 'modal.keybindings',
+            title: '快捷键管理',
+            width: 'lg',
+            render: () => <KeybindingsModal ctx={ctx} />,
+          });
+        },
+        manifest.id,
+      ),
+    );
+  },
+};

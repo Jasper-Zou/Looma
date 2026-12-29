@@ -1,0 +1,458 @@
+import React, { useState } from 'react';
+import { AlertCircle, FolderPlus, Pin, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react';
+import {
+  DesktopBridgeToken,
+  ModalHostToken,
+  PluginManagerToken,
+  WorkbenchShellToken,
+  type ExternalPluginLoader,
+  type IPlugin,
+  type PluginContext,
+  type PluginManifest,
+} from '@looma/plugin-sdk';
+import { useLoomaRevision } from '@looma/ui-kit';
+
+export const manifest: PluginManifest = {
+  id: 'builtin.plugin-manager',
+  name: '可视化插件管理中心',
+  version: '1.0.0',
+  apiVersion: '^1.0.0',
+  kind: 'builtin',
+  main: 'src/index.tsx',
+  description:
+    '启停内置/外部插件、加载本地外部插件目录与热重载(F8)、查看耗时与熔断详情、置顶整壳(F3)及安全模式开关',
+  author: 'Looma Core',
+  capabilities: ['ui.slot', 'vfs.read'],
+  essentialInSafeMode: true,
+};
+
+/**
+ * Evaluate a self-contained ESM external plugin module via Blob dynamic import (F8).
+ * External plugins export either `export default { activate, deactivate }` or `export const plugin = ...` or `export function activate(ctx)`.
+ */
+async function loadExternalModuleFromCode(code: string): Promise<IPlugin> {
+  const blob = new Blob([code], { type: 'text/javascript' });
+  const url = URL.createObjectURL(blob);
+  try {
+    const mod = (await import(/* @vite-ignore */ url)) as {
+      default?: IPlugin;
+      plugin?: IPlugin;
+      activate?: IPlugin['activate'];
+      deactivate?: IPlugin['deactivate'];
+    };
+    const candidate = mod.plugin ?? mod.default;
+    if (candidate && typeof candidate.activate === 'function') {
+      return candidate;
+    }
+    if (typeof mod.activate === 'function') {
+      return { activate: mod.activate, deactivate: mod.deactivate };
+    }
+    throw new Error('外部插件入口模块必须导出 activate(ctx) 函数或 default/plugin 对象');
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function PluginManagerModal({ ctx }: { readonly ctx: PluginContext }): React.ReactElement {
+  const pm = ctx.services.tryGet(PluginManagerToken);
+  useLoomaRevision((cb) => (pm ? pm.onDidChange(cb) : { dispose: () => {} }));
+  useLoomaRevision((cb) => ctx.shellHost.onDidChange(cb));
+
+  const [filter, setFilter] = useState('');
+  if (!pm) return <div className="p-4 text-xs">PluginManager 不可用</div>;
+
+  const plugins = pm.listPlugins().filter((p) => {
+    const q = filter.trim().toLowerCase();
+    if (!q) return true;
+    return `${p.manifest.name} ${p.manifest.id} ${p.manifest.description ?? ''}`
+      .toLowerCase()
+      .includes(q);
+  });
+
+  const shells = ctx.services.getAll(WorkbenchShellToken);
+  const pinnedShell = ctx.services.getPinned(WorkbenchShellToken);
+  const faults = ctx.shellHost.getFaultHistory();
+  const safeMode = pm.isSafeMode();
+
+  return (
+    <div className="flex flex-col gap-3 p-4" data-looma-plugin-manager="true">
+      {/* Top Toolbar: Filter + Load Local External Plugin + Safe Mode */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <input
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+          placeholder="搜索插件名称或 ID…"
+          className="min-w-[180px] flex-1 rounded-md px-3 py-1.5 text-xs outline-none"
+          style={{
+            background: 'var(--looma-bg-canvas)',
+            border: '1px solid var(--looma-border-strong)',
+            color: 'var(--looma-fg-primary)',
+          }}
+        />
+
+        <button
+          type="button"
+          onClick={() => void ctx.commands.execute('plugins.loadExternalDir')}
+          className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium"
+          style={{ background: 'var(--looma-accent)', color: 'var(--looma-accent-fg)' }}
+        >
+          <FolderPlus size={13} /> 加载本地外部插件目录
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void pm.setSafeMode(!safeMode)}
+          className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium"
+          style={{
+            background: safeMode ? 'rgba(217, 119, 6, 0.18)' : 'var(--looma-bg-sidebar)',
+            color: safeMode ? 'var(--looma-warning, #D97706)' : 'var(--looma-fg-secondary)',
+            border: '1px solid var(--looma-border-subtle)',
+          }}
+        >
+          {safeMode ? <ShieldAlert size={13} /> : <ShieldCheck size={13} />}
+          {safeMode ? '退出安全模式' : '进入安全模式'}
+        </button>
+      </div>
+
+      {/* F3: Active Shell Pinning Selector when multiple shells are registered */}
+      {shells.length > 1 && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs"
+          style={{
+            background: 'var(--looma-accent-soft)',
+            border: '1px solid var(--looma-border-subtle)',
+          }}
+        >
+          <div
+            className="flex items-center gap-1.5 font-medium"
+            style={{ color: 'var(--looma-accent)' }}
+          >
+            <Pin size={13} /> 整窗外壳仲裁（F3 显式置顶）：
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => ctx.services.pin(WorkbenchShellToken, null)}
+              className="rounded px-2 py-0.5 text-[11px]"
+              style={{
+                background:
+                  pinnedShell === null ? 'var(--looma-accent)' : 'var(--looma-bg-elevated)',
+                color:
+                  pinnedShell === null ? 'var(--looma-accent-fg)' : 'var(--looma-fg-secondary)',
+              }}
+            >
+              自动按优先级
+            </button>
+            {shells.map((s) => (
+              <button
+                key={s.pluginId}
+                type="button"
+                onClick={() => ctx.services.pin(WorkbenchShellToken, s.pluginId)}
+                className="rounded px-2 py-0.5 text-[11px]"
+                style={{
+                  background:
+                    pinnedShell === s.pluginId ? 'var(--looma-accent)' : 'var(--looma-bg-elevated)',
+                  color:
+                    pinnedShell === s.pluginId
+                      ? 'var(--looma-accent-fg)'
+                      : 'var(--looma-fg-secondary)',
+                }}
+              >
+                {s.impl.displayName} (p={s.priority})
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Shell Crash Circuit-Breaker Diagnostics */}
+      {faults.length > 0 && (
+        <div
+          className="flex items-center justify-between rounded-lg px-3 py-2 text-xs"
+          style={{
+            background: 'rgba(220, 38, 38, 0.12)',
+            border: '1px solid rgba(220, 38, 38, 0.35)',
+            color: 'var(--looma-danger)',
+          }}
+        >
+          <span>
+            最近熔断：{faults[faults.length - 1]!.pluginId} —{' '}
+            {faults[faults.length - 1]!.errorMessage}
+          </span>
+          <button
+            type="button"
+            onClick={() => ctx.shellHost.clearShellFault(faults[faults.length - 1]!.pluginId)}
+            className="rounded px-2 py-0.5 font-medium underline"
+          >
+            清除熔断状态
+          </button>
+        </div>
+      )}
+
+      {/* Plugin Cards */}
+      <div className="flex max-h-[54vh] flex-col gap-2 overflow-y-auto pr-1">
+        {plugins.map((info) => {
+          const isActive = info.status === 'active';
+          const isExternal = info.manifest.kind === 'external';
+          const isProtectedCore =
+            info.manifest.id === 'builtin.workbench-shell' ||
+            info.manifest.id === 'builtin.plugin-manager';
+
+          return (
+            <div
+              key={info.manifest.id}
+              className="flex flex-col gap-1.5 rounded-lg px-3.5 py-2.5 text-xs"
+              style={{
+                background: 'var(--looma-bg-canvas)',
+                border: '1px solid var(--looma-border-subtle)',
+              }}
+              data-looma-plugin-card={info.manifest.id}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold">{info.manifest.name}</span>
+                    <span
+                      className="font-mono text-[10px]"
+                      style={{ color: 'var(--looma-fg-muted)' }}
+                    >
+                      {info.manifest.id} v{info.manifest.version}
+                    </span>
+                    <span
+                      className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                      style={{
+                        background: isExternal
+                          ? 'rgba(13, 148, 136, 0.16)'
+                          : 'var(--looma-bg-sidebar)',
+                        color: isExternal ? '#0D9488' : 'var(--looma-fg-muted)',
+                      }}
+                    >
+                      {isExternal ? '外部插件' : '内置'}
+                    </span>
+                    <span
+                      className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                      style={{
+                        background:
+                          info.status === 'active'
+                            ? 'rgba(22, 163, 74, 0.14)'
+                            : info.status === 'faulted'
+                              ? 'rgba(220, 38, 38, 0.16)'
+                              : 'var(--looma-bg-sidebar)',
+                        color:
+                          info.status === 'active'
+                            ? 'var(--looma-success, #16A34A)'
+                            : info.status === 'faulted'
+                              ? 'var(--looma-danger, #DC2626)'
+                              : 'var(--looma-fg-muted)',
+                      }}
+                    >
+                      {info.status}
+                    </span>
+                    {typeof info.activationTimeMs === 'number' && (
+                      <span
+                        className="font-mono text-[10px]"
+                        style={{ color: 'var(--looma-fg-muted)' }}
+                      >
+                        {info.activationTimeMs.toFixed(1)} ms
+                      </span>
+                    )}
+                  </div>
+
+                  {info.manifest.description && (
+                    <div
+                      className="mt-1 text-[11px]"
+                      style={{ color: 'var(--looma-fg-secondary)' }}
+                    >
+                      {info.manifest.description}
+                    </div>
+                  )}
+
+                  {/* F8 Transparent Capability Badges */}
+                  {info.manifest.capabilities && info.manifest.capabilities.length > 0 && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                      {info.manifest.capabilities.map((cap) => (
+                        <span
+                          key={cap}
+                          className="rounded px-1.5 py-0.5 font-mono text-[10px]"
+                          style={{
+                            background: 'var(--looma-bg-sidebar)',
+                            color: 'var(--looma-fg-muted)',
+                            border: '1px solid var(--looma-border-subtle)',
+                          }}
+                        >
+                          {cap}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Controls: Hot-Reload (F8 external) + Hot Enable/Disable */}
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {isExternal && (
+                    <button
+                      type="button"
+                      title="无需重启热重载外部插件 (F8)"
+                      onClick={async () => {
+                        const ok = await pm.reloadExternalPlugin(info.manifest.id);
+                        ctx.notifications.notify(
+                          ok ? 'success' : 'error',
+                          ok
+                            ? `已热重载外部插件：${info.manifest.name}`
+                            : `热重载失败：${pm.getPluginInfo(info.manifest.id)?.error ?? '未知错误'}`,
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] hover:bg-[var(--looma-bg-hover)]"
+                      style={{
+                        color: 'var(--looma-accent)',
+                        border: '1px solid var(--looma-border-subtle)',
+                      }}
+                    >
+                      <RefreshCw size={11} /> 热重载
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={isProtectedCore && isActive}
+                    onClick={async () => {
+                      if (isActive) {
+                        await pm.deactivate(info.manifest.id);
+                      } else {
+                        await pm.activate(info.manifest.id);
+                      }
+                      ctx.config.set('enabledMap', pm.getEnabledMap());
+                    }}
+                    className="rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors disabled:opacity-45"
+                    style={{
+                      background: isActive ? 'var(--looma-accent-soft)' : 'var(--looma-bg-sidebar)',
+                      color: isActive ? 'var(--looma-accent)' : 'var(--looma-fg-secondary)',
+                      border: '1px solid var(--looma-border-subtle)',
+                    }}
+                  >
+                    {isActive ? '已启用' : '启用'}
+                  </button>
+                </div>
+              </div>
+
+              {info.error && (
+                <div
+                  className="mt-1 flex items-center gap-1.5 rounded px-2 py-1 text-[11px]"
+                  style={{
+                    background: 'rgba(220, 38, 38, 0.10)',
+                    color: 'var(--looma-danger)',
+                  }}
+                >
+                  <AlertCircle size={12} />
+                  <span>{info.error}</span>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+export const plugin: IPlugin = {
+  activate(ctx: PluginContext): void {
+    const loadExternalFromDir = async (dir: string): Promise<number> => {
+      const desktop = ctx.services.tryGet(DesktopBridgeToken);
+      const pm = ctx.services.tryGet(PluginManagerToken);
+      if (!desktop || !pm) return 0;
+
+      const scanned = await desktop.scanExternalPluginDir(dir);
+      let loadedCount = 0;
+
+      for (const item of scanned) {
+        const loader: ExternalPluginLoader = async () => {
+          const code = await desktop.readExternalPluginCode(item.entryPath);
+          return loadExternalModuleFromCode(code);
+        };
+
+        try {
+          const existing = pm.getPluginInfo(item.manifest.id);
+          if (existing) {
+            await pm.reloadExternalPlugin(item.manifest.id);
+          } else {
+            const instance = await loader(item.manifest, item.sourceDir);
+            pm.registerPlugin(item.manifest, instance, {
+              sourceDir: item.sourceDir,
+              loader,
+            });
+            await pm.activate(item.manifest.id);
+          }
+          loadedCount++;
+        } catch (err) {
+          ctx.notifications.notify('error', `加载外部插件 "${item.manifest.id}" 失败`, {
+            detail: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
+      if (loadedCount > 0) {
+        const savedDirs = new Set(ctx.config.get<string[]>('externalDirs', []) ?? []);
+        savedDirs.add(dir);
+        ctx.config.set('externalDirs', Array.from(savedDirs));
+      }
+      return loadedCount;
+    };
+
+    // Auto-restore previously registered external plugin directories
+    const savedDirs = ctx.config.get<string[]>('externalDirs', []) ?? [];
+    for (const dir of savedDirs) {
+      void loadExternalFromDir(dir);
+    }
+
+    ctx.subscriptions.add(
+      ctx.commands.register(
+        {
+          id: 'plugins.openManager',
+          title: '打开插件管理中心',
+          category: '插件',
+          defaultKeybinding: 'CmdOrCtrl+Shift+X',
+        },
+        () => {
+          const modalHost = ctx.services.tryGet(ModalHostToken);
+          modalHost?.open({
+            id: 'modal.plugin-manager',
+            title: '插件管理中心',
+            width: 'xl',
+            render: () => <PluginManagerModal ctx={ctx} />,
+          });
+        },
+        manifest.id,
+      ),
+    );
+    ctx.subscriptions.add(
+      ctx.keybindings.registerDefault('plugins.openManager', 'CmdOrCtrl+Shift+X', {
+        pluginId: manifest.id,
+      }),
+    );
+
+    ctx.subscriptions.add(
+      ctx.commands.register(
+        { id: 'plugins.loadExternalDir', title: '加载本地外部插件目录…', category: '插件' },
+        async (dirArg?: unknown) => {
+          const desktop = ctx.services.tryGet(DesktopBridgeToken);
+          const dir =
+            typeof dirArg === 'string' && dirArg
+              ? dirArg
+              : await desktop?.pickPluginDirectoryDialog();
+          if (!dir) return;
+          const count = await loadExternalFromDir(dir);
+          if (count > 0) {
+            ctx.notifications.notify('success', `成功加载 ${count} 个外部插件`);
+          } else {
+            ctx.notifications.notify(
+              'warning',
+              '该目录下未发现包含 manifest.json 的有效 Looma 插件',
+            );
+          }
+        },
+        manifest.id,
+      ),
+    );
+  },
+};

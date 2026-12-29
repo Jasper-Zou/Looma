@@ -1,0 +1,97 @@
+import type { Disposable } from './disposable.ts';
+import type { LineEnding } from './document.ts';
+import type { IPluginManager, PluginManifest } from './plugin.ts';
+import { createServiceToken } from './services.ts';
+import type { VfsTreeNode } from './vfs.ts';
+
+export interface DraftSnapshot {
+  readonly id: string;
+  readonly filePath: string | null;
+  readonly name: string;
+  readonly content: string;
+  readonly eol: LineEnding;
+  readonly updatedAt: number;
+}
+
+export interface ExternalPluginScanItem {
+  readonly sourceDir: string;
+  readonly manifest: PluginManifest;
+  readonly entryPath: string;
+}
+
+/**
+ * Pure desktop host bridge exposed by Electron (or mocked in headless tests).
+ * All plugins access native dialogs, window controls, drafts, and external plugin loading
+ * exclusively via `services.tryGet(DesktopBridgeToken)`.
+ */
+export interface IDesktopHostBridge {
+  readonly platform: string;
+  minimizeWindow(): Promise<void>;
+  toggleMaximizeWindow(): Promise<boolean>;
+  closeWindow(): Promise<void>;
+  isWindowMaximized(): Promise<boolean>;
+  onMaximizeChange(listener: (maximized: boolean) => void): Disposable;
+  toggleDevTools(): Promise<void>;
+  syncNativeTheme(mode: 'light' | 'dark' | 'eyecare', backgroundColor: string): Promise<void>;
+  openFilesDialog(defaultDir?: string): Promise<ReadonlyArray<string> | null>;
+  openFolderDialog(defaultDir?: string): Promise<string | null>;
+  saveFileAsDialog(options: { defaultName?: string; defaultDir?: string }): Promise<string | null>;
+  pickImageDialog(defaultDir?: string): Promise<string | null>;
+  pickPluginDirectoryDialog(): Promise<string | null>;
+  revealInExplorer(targetPath: string): Promise<void>;
+  openExternalUrl(url: string): Promise<void>;
+  readImageAsDataUrl(filePath: string): Promise<string | null>;
+  saveImageAsset(options: {
+    baseDir: string | null;
+    fileName?: string;
+    dataBase64?: string;
+    svgText?: string;
+  }): Promise<{ mdPath: string; absPath: string }>;
+  saveDraft(draft: DraftSnapshot): Promise<void>;
+  removeDraft(id: string): Promise<void>;
+  listDrafts(): Promise<ReadonlyArray<DraftSnapshot>>;
+  clearDrafts(): Promise<void>;
+  scanExternalPluginDir(dir: string): Promise<ReadonlyArray<ExternalPluginScanItem>>;
+  readExternalPluginCode(entryPath: string): Promise<string>;
+  onDeepLink(listener: (url: string) => void): Disposable;
+  onOpenFileRequest(listener: (filePath: string) => void): Disposable;
+  onWindowBeforeClose(listener: () => void): Disposable;
+  confirmWindowClose(): Promise<void>;
+}
+
+/**
+ * Shared Workspace Folder Service coordinating open folder tree & file operations.
+ */
+export interface IWorkspaceService {
+  getRootDir(): string | null;
+  getRootName(): string | null;
+  getTree(): ReadonlyArray<VfsTreeNode>;
+  isTruncated(): boolean;
+  setRootDir(dir: string | null): Promise<void>;
+  refresh(): Promise<void>;
+  onDidChange(listener: () => void): Disposable;
+}
+
+/**
+ * Unified Modal Host so any plugin (Command Palette, Settings, Plugin Manager,
+ * or third-party plugins) can open declarative modals while syncing `modalOpen` context key.
+ */
+export interface ModalDescriptor {
+  readonly id: string;
+  readonly title?: string;
+  readonly width?: 'sm' | 'md' | 'lg' | 'xl';
+  readonly bare?: boolean;
+  readonly render: (close: () => void) => unknown;
+}
+
+export interface IModalHostService {
+  open(modal: ModalDescriptor): void;
+  close(modalId?: string): void;
+  getActiveModal(): ModalDescriptor | null;
+  onDidChange(listener: (modal: ModalDescriptor | null) => void): Disposable;
+}
+
+export const PluginManagerToken = createServiceToken<IPluginManager>('looma.plugin.manager');
+export const DesktopBridgeToken = createServiceToken<IDesktopHostBridge>('looma.desktop.host');
+export const WorkspaceServiceToken = createServiceToken<IWorkspaceService>('looma.workspace');
+export const ModalHostToken = createServiceToken<IModalHostService>('looma.ui.modal-host');

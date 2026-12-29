@@ -1,0 +1,985 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Crosshair,
+  FilePlus,
+  FileText,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  Pencil,
+  RefreshCw,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  DesktopBridgeToken,
+  extractHeadings,
+  toDisposable,
+  VfsServiceToken,
+  WorkspaceServiceToken,
+  type Disposable,
+  type IPlugin,
+  type IWorkspaceService,
+  type PluginContext,
+  type PluginManifest,
+  type VfsSearchHit,
+  type VfsTreeNode,
+} from '@looma/plugin-sdk';
+import { useLoomaRevision } from '@looma/ui-kit';
+
+export const manifest: PluginManifest = {
+  id: 'builtin.sidebar-explorer',
+  name: '静默手风琴三段式左侧栏',
+  version: '1.0.0',
+  apiVersion: '^1.0.0',
+  kind: 'builtin',
+  main: 'src/index.tsx',
+  description:
+    '「已打开 / 文件夹 / 大纲」三段可折叠静默左侧栏，支持新建/重命名(F2)/回收站(Del)/拖拽归档/定位与全文检索',
+  author: 'Looma Core',
+  capabilities: ['ui.slot', 'vfs.read', 'vfs.write'],
+  essentialInSafeMode: true,
+};
+
+class WorkspaceServiceImpl implements IWorkspaceService {
+  private rootDir: string | null = null;
+  private rootName: string | null = null;
+  private tree: ReadonlyArray<VfsTreeNode> = [];
+  private truncated = false;
+  private readonly listeners = new Set<() => void>();
+
+  constructor(private readonly ctx: PluginContext) {}
+
+  getRootDir(): string | null {
+    return this.rootDir;
+  }
+
+  getRootName(): string | null {
+    return this.rootName;
+  }
+
+  getTree(): ReadonlyArray<VfsTreeNode> {
+    return this.tree;
+  }
+
+  isTruncated(): boolean {
+    return this.truncated;
+  }
+
+  async setRootDir(dir: string | null): Promise<void> {
+    this.rootDir = dir;
+    this.ctx.contextKeys.set('folderOpen', Boolean(dir));
+    this.ctx.config.set('workspaceDir', dir);
+    if (!dir) {
+      this.rootName = null;
+      this.tree = [];
+      this.truncated = false;
+      this.ctx.workspaceIndex.clear();
+      this.notify();
+      return;
+    }
+    await this.refresh();
+  }
+
+  async refresh(): Promise<void> {
+    const vfs = this.ctx.services.tryGet(VfsServiceToken);
+    if (!this.rootDir || !vfs) return;
+    try {
+      const scan = await vfs.scanDirectory(this.rootDir);
+      this.rootName = scan.name;
+      this.tree = scan.children;
+      this.truncated = scan.truncated;
+      this.notify();
+      // Incrementally index markdown files into shared F10 WorkspaceIndex
+      void this.syncWorkspaceIndex(scan.children);
+    } catch (err) {
+      this.ctx.notifications.notify(
+        'error',
+        `扫描文件夹失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  onDidChange(listener: () => void): Disposable {
+    this.listeners.add(listener);
+    return toDisposable(() => this.listeners.delete(listener));
+  }
+
+  private async syncWorkspaceIndex(nodes: ReadonlyArray<VfsTreeNode>): Promise<void> {
+    const vfs = this.ctx.services.tryGet(VfsServiceToken);
+    if (!vfs) return;
+    const files: Array<{ path: string; name: string }> = [];
+    const walk = (list: ReadonlyArray<VfsTreeNode>): void => {
+      for (const n of list) {
+        if (n.type === 'file') files.push({ path: n.path, name: n.name });
+        else if (n.children) walk(n.children);
+      }
+    };
+    walk(nodes);
+    // Index up to 200 files asynchronously to keep startup instant
+    for (const file of files.slice(0, 200)) {
+      if (this.ctx.workspaceIndex.getEntry(file.path)) continue;
+      try {
+        const loaded = await vfs.readFile(file.path);
+        this.ctx.workspaceIndex.indexDocument(file.path, file.name, loaded.content, loaded.mtime);
+      } catch {
+        // Ignore unreadable or binary files
+      }
+    }
+  }
+
+  private notify(): void {
+    for (const fn of [...this.listeners]) fn();
+  }
+}
+
+function normPath(p: string | null | undefined): string {
+  return (p ?? '').replace(/[\\/]+/g, '/').toLowerCase();
+}
+
+function filterTreeNodes(nodes: ReadonlyArray<VfsTreeNode>, q: string): VfsTreeNode[] {
+  const lower = q.trim().toLowerCase();
+  if (!lower) return [...nodes];
+  const out: VfsTreeNode[] = [];
+  for (const node of nodes) {
+    if (node.type === 'file') {
+      if (node.name.toLowerCase().includes(lower)) out.push(node);
+    } else {
+      const matchedChildren = filterTreeNodes(node.children ?? [], lower);
+      if (node.name.toLowerCase().includes(lower) || matchedChildren.length > 0) {
+        out.push({ ...node, children: matchedChildren });
+      }
+    }
+  }
+  return out;
+}
+
+function QuietSectionHeader({
+  title,
+  count,
+  collapsed,
+  onToggle,
+  actions,
+}: {
+  readonly title: string;
+  readonly count?: number;
+  readonly collapsed: boolean;
+  readonly onToggle: () => void;
+  readonly actions?: React.ReactNode;
+}): React.ReactElement {
+  return (
+    <div
+      className="group flex h-7 shrink-0 cursor-pointer items-center justify-between px-2.5 text-[11px] font-semibold tracking-wide uppercase transition-colors hover:bg-[var(--looma-bg-hover)]"
+      style={{
+        color: 'var(--looma-fg-muted)',
+        borderTop: '1px solid var(--looma-border-subtle)',
+      }}
+      onClick={onToggle}
+    >
+      <div className="flex min-w-0 items-center gap-1">
+        {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+        <span className="truncate">{title}</span>
+        {typeof count === 'number' && count > 0 && (
+          <span className="ml-0.5 text-[10px] opacity-65">({count})</span>
+        )}
+      </div>
+      {/* Quiet hover-reveal actions: hidden at rest, smoothly shown on section hover */}
+      {actions && (
+        <div
+          className="flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {actions}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SidebarExplorerView({
+  ctx,
+  workspace,
+}: {
+  readonly ctx: PluginContext;
+  readonly workspace: WorkspaceServiceImpl;
+}): React.ReactElement {
+  useLoomaRevision((cb) => ctx.documents.onDidChange(cb));
+  useLoomaRevision((cb) => workspace.onDidChange(cb));
+  useLoomaRevision((cb) => ctx.layout.onDidChange(cb));
+  useLoomaRevision((cb) => ctx.i18n.onDidChange(cb));
+
+  const bp = ctx.layout.getBlueprint();
+  const openCollapsed = bp.regions['sidebar.open']?.collapsed ?? false;
+  const folderCollapsed = bp.regions['sidebar.folder']?.collapsed ?? false;
+  const outlineCollapsed = bp.regions['sidebar.outline']?.collapsed ?? false;
+
+  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set());
+  const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [renamingPath, setRenamingPath] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [dragOverDir, setDragOverDir] = useState<string | null>(null);
+
+  // On-demand workspace filter & full-text search
+  const [showSearch, setShowSearch] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [fullTextMode, setFullTextMode] = useState(false);
+  const [searchHits, setSearchHits] = useState<ReadonlyArray<VfsSearchHit>>([]);
+
+  // Outline collapse-all toggle (hides h2+ when collapsed)
+  const [outlineFolded, setOutlineFolded] = useState(false);
+
+  const openDocs = ctx.documents.listDocuments();
+  const activeDoc = ctx.documents.getActiveDocument();
+  const rootDir = workspace.getRootDir();
+  const rootName = workspace.getRootName();
+  const rawTree = workspace.getTree();
+
+  const displayedTree = useMemo(
+    () => (showSearch && !fullTextMode ? filterTreeNodes(rawTree, searchQuery) : rawTree),
+    [rawTree, showSearch, fullTextMode, searchQuery],
+  );
+
+  const headings = useMemo(
+    () => (activeDoc ? extractHeadings(activeDoc.content) : []),
+    [activeDoc?.id, activeDoc?.content],
+  );
+
+  const visibleHeadings = useMemo(
+    () => (outlineFolded ? headings.filter((h) => h.level <= 1) : headings),
+    [headings, outlineFolded],
+  );
+
+  const toggleSection = (key: 'sidebar.open' | 'sidebar.folder' | 'sidebar.outline'): void => {
+    const cur = bp.regions[key]?.collapsed ?? false;
+    ctx.layout.updateRegion(key, { collapsed: !cur });
+  };
+
+  const toggleDir = (dirPath: string): void => {
+    setExpandedDirs((prev) => {
+      const next = new Set(prev);
+      if (next.has(dirPath)) next.delete(dirPath);
+      else next.add(dirPath);
+      return next;
+    });
+  };
+
+  const locateActiveFile = (): void => {
+    if (!activeDoc?.filePath || !rootDir) return;
+    const normActive = normPath(activeDoc.filePath);
+    const toExpand = new Set(expandedDirs);
+    const findAncestors = (nodes: ReadonlyArray<VfsTreeNode>): boolean => {
+      for (const n of nodes) {
+        if (normPath(n.path) === normActive) return true;
+        if (n.type === 'dir' && n.children && findAncestors(n.children)) {
+          toExpand.add(n.path);
+          return true;
+        }
+      }
+      return false;
+    };
+    if (findAncestors(rawTree)) {
+      setExpandedDirs(toExpand);
+      setSelectedPath(activeDoc.filePath);
+      if (folderCollapsed) ctx.layout.updateRegion('sidebar.folder', { collapsed: false });
+    }
+  };
+
+  const createFileIn = async (targetDir: string): Promise<void> => {
+    const vfs = ctx.services.tryGet(VfsServiceToken);
+    if (!vfs) return;
+    try {
+      const created = await vfs.createFileInDir(targetDir);
+      ctx.documents.openDocument({
+        filePath: created.path,
+        name: created.name,
+        content: created.content,
+        eol: created.eol,
+        mtime: created.mtime,
+        activate: true,
+      });
+      vfs.watchFile(created.path);
+      setExpandedDirs((prev) => new Set(prev).add(targetDir));
+      await workspace.refresh();
+    } catch (err) {
+      ctx.notifications.notify(
+        'error',
+        `新建文件失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
+  const createSubfolderIn = async (targetDir: string): Promise<void> => {
+    const vfs = ctx.services.tryGet(VfsServiceToken);
+    if (!vfs) return;
+    try {
+      const created = await vfs.createFolder(targetDir);
+      setExpandedDirs((prev) => new Set(prev).add(targetDir).add(created.path));
+      await workspace.refresh();
+      setRenamingPath(created.path);
+      setRenameDraft(created.name);
+    } catch (err) {
+      ctx.notifications.notify(
+        'error',
+        `新建文件夹失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
+  const commitRename = async (): Promise<void> => {
+    const target = renamingPath;
+    const nextName = renameDraft.trim();
+    setRenamingPath(null);
+    if (!target || !nextName) return;
+    const vfs = ctx.services.tryGet(VfsServiceToken);
+    if (!vfs) return;
+    try {
+      const res = await vfs.rename(target, nextName);
+      if (!res.unchanged) {
+        ctx.documents.updatePathPrefix(res.oldPath, res.newPath, res.isDir);
+        await workspace.refresh();
+      }
+    } catch (err) {
+      ctx.notifications.notify(
+        'error',
+        `重命名失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
+  const trashItem = async (targetPath: string, label: string): Promise<void> => {
+    const vfs = ctx.services.tryGet(VfsServiceToken);
+    if (!vfs) return;
+    try {
+      const res = await vfs.trash(targetPath);
+      // Close any open documents that lived inside the trashed path
+      const targetNorm = normPath(targetPath);
+      for (const d of ctx.documents.listDocuments()) {
+        const dn = normPath(d.filePath);
+        if (dn === targetNorm || (res.isDir && dn.startsWith(targetNorm + '/'))) {
+          ctx.documents.closeDocument(d.id);
+        }
+      }
+      ctx.workspaceIndex.removeDocument(targetPath);
+      await workspace.refresh();
+      ctx.notifications.notify('info', `已移入回收站：${label}`);
+    } catch (err) {
+      ctx.notifications.notify(
+        'error',
+        `删除失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
+  const moveItem = async (srcPath: string, destDir: string): Promise<void> => {
+    const vfs = ctx.services.tryGet(VfsServiceToken);
+    if (!vfs) return;
+    try {
+      const res = await vfs.move(srcPath, destDir);
+      if (!res.unchanged) {
+        ctx.documents.updatePathPrefix(res.oldPath, res.newPath, res.isDir);
+        setExpandedDirs((prev) => new Set(prev).add(destDir));
+        await workspace.refresh();
+        ctx.notifications.notify('success', `已移动至 ${destDir.split(/[\\/]/).pop()}`);
+      }
+    } catch (err) {
+      ctx.notifications.notify(
+        'error',
+        `移动失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
+  const runFullTextSearch = async (query: string): Promise<void> => {
+    const vfs = ctx.services.tryGet(VfsServiceToken);
+    if (!rootDir || !vfs || !query.trim()) {
+      setSearchHits([]);
+      return;
+    }
+    const hits = await vfs.searchInDirectory(rootDir, query.trim());
+    setSearchHits(hits);
+  };
+
+  const handleTreeKeyDown = (e: React.KeyboardEvent): void => {
+    if (!selectedPath || renamingPath) return;
+    if (e.key === 'F2') {
+      e.preventDefault();
+      const base = selectedPath.split(/[\\/]/).pop() ?? '';
+      setRenamingPath(selectedPath);
+      setRenameDraft(base);
+    } else if (e.key === 'Delete') {
+      e.preventDefault();
+      const base = selectedPath.split(/[\\/]/).pop() ?? selectedPath;
+      void trashItem(selectedPath, base);
+    }
+  };
+
+  const renderTreeNodes = (nodes: ReadonlyArray<VfsTreeNode>, depth: number): React.ReactNode =>
+    nodes.map((node) => {
+      const isDir = node.type === 'dir';
+      const isExpanded =
+        expandedDirs.has(node.path) ||
+        (showSearch && !fullTextMode && searchQuery.trim().length > 0);
+      const isSelected = normPath(selectedPath) === normPath(node.path);
+      const isActive =
+        !isDir && activeDoc?.filePath && normPath(activeDoc.filePath) === normPath(node.path);
+      const isRenaming = renamingPath === node.path;
+      const isDragTarget = isDir && dragOverDir === node.path;
+
+      return (
+        <div key={node.path}>
+          <div
+            draggable={!isRenaming}
+            onDragStart={(e) => {
+              e.dataTransfer.setData('text/looma-fs-path', node.path);
+              e.dataTransfer.effectAllowed = 'move';
+            }}
+            onDragOver={(e) => {
+              if (!isDir) return;
+              if (e.dataTransfer.types.includes('text/looma-fs-path')) {
+                e.preventDefault();
+                setDragOverDir(node.path);
+              }
+            }}
+            onDragLeave={() => {
+              if (dragOverDir === node.path) setDragOverDir(null);
+            }}
+            onDrop={(e) => {
+              if (!isDir) return;
+              const src = e.dataTransfer.getData('text/looma-fs-path');
+              setDragOverDir(null);
+              if (src && normPath(src) !== normPath(node.path)) {
+                e.preventDefault();
+                void moveItem(src, node.path);
+              }
+            }}
+            onClick={() => {
+              setSelectedPath(node.path);
+              if (isDir) toggleDir(node.path);
+              else void ctx.commands.execute('file.openPath', node.path);
+            }}
+            className="group flex h-7 cursor-pointer items-center gap-1.5 rounded-md pr-1.5 text-xs transition-colors"
+            style={{
+              paddingLeft: `${10 + depth * 14}px`,
+              background: isDragTarget
+                ? 'var(--looma-accent-soft)'
+                : isActive
+                  ? 'var(--looma-bg-active)'
+                  : isSelected
+                    ? 'var(--looma-bg-hover)'
+                    : 'transparent',
+              color: isActive ? 'var(--looma-accent)' : 'var(--looma-fg-primary)',
+              outline: isDragTarget ? '1px dashed var(--looma-accent)' : 'none',
+            }}
+          >
+            {isDir ? (
+              <>
+                {isExpanded ? (
+                  <ChevronDown size={12} style={{ color: 'var(--looma-fg-muted)' }} />
+                ) : (
+                  <ChevronRight size={12} style={{ color: 'var(--looma-fg-muted)' }} />
+                )}
+                {isExpanded ? (
+                  <FolderOpen size={13} style={{ color: 'var(--looma-accent)' }} />
+                ) : (
+                  <Folder size={13} style={{ color: 'var(--looma-fg-muted)' }} />
+                )}
+              </>
+            ) : (
+              <FileText
+                size={13}
+                className="ml-3 shrink-0"
+                style={{ color: isActive ? 'var(--looma-accent)' : 'var(--looma-fg-muted)' }}
+              />
+            )}
+
+            {isRenaming ? (
+              <input
+                autoFocus
+                value={renameDraft}
+                onChange={(e) => setRenameDraft(e.target.value)}
+                onBlur={() => void commitRename()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void commitRename();
+                  if (e.key === 'Escape') setRenamingPath(null);
+                }}
+                onClick={(e) => e.stopPropagation()}
+                className="min-w-0 flex-1 rounded px-1 py-0.5 text-xs outline-none"
+                style={{
+                  background: 'var(--looma-bg-canvas)',
+                  border: '1px solid var(--looma-accent)',
+                  color: 'var(--looma-fg-primary)',
+                }}
+              />
+            ) : (
+              <span className="min-w-0 flex-1 truncate">{node.name}</span>
+            )}
+
+            {!isRenaming && (
+              <div
+                className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100"
+                onClick={(e) => e.stopPropagation()}
+              >
+                {isDir && (
+                  <button
+                    type="button"
+                    title="在此文件夹下新建文档"
+                    onClick={() => void createFileIn(node.path)}
+                    className="rounded p-0.5 hover:bg-[var(--looma-bg-hover)]"
+                    style={{ color: 'var(--looma-fg-muted)' }}
+                  >
+                    <FilePlus size={11} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  title="重命名 (F2)"
+                  onClick={() => {
+                    setRenamingPath(node.path);
+                    setRenameDraft(node.name);
+                  }}
+                  className="rounded p-0.5 hover:bg-[var(--looma-bg-hover)]"
+                  style={{ color: 'var(--looma-fg-muted)' }}
+                >
+                  <Pencil size={11} />
+                </button>
+                <button
+                  type="button"
+                  title="移入回收站 (Del)"
+                  onClick={() => void trashItem(node.path, node.name)}
+                  className="rounded p-0.5 hover:bg-[var(--looma-bg-hover)]"
+                  style={{ color: 'var(--looma-fg-muted)' }}
+                >
+                  <Trash2 size={11} />
+                </button>
+              </div>
+            )}
+          </div>
+          {isDir && isExpanded && node.children && node.children.length > 0 && (
+            <div>{renderTreeNodes(node.children, depth + 1)}</div>
+          )}
+        </div>
+      );
+    });
+
+  return (
+    <div
+      className="flex min-h-0 flex-1 flex-col overflow-hidden"
+      data-looma-sidebar-explorer="true"
+    >
+      {/* Section 1: Open Documents */}
+      <div
+        className="flex min-h-0 flex-col"
+        style={{
+          flex: openCollapsed ? '0 0 auto' : '0 1 auto',
+          maxHeight: openCollapsed ? undefined : '28%',
+        }}
+      >
+        <QuietSectionHeader
+          title={ctx.i18n.t('sidebar.openFiles')}
+          count={openDocs.length}
+          collapsed={openCollapsed}
+          onToggle={() => toggleSection('sidebar.open')}
+          actions={
+            <>
+              <button
+                type="button"
+                title="新建文档 (Ctrl+N)"
+                onClick={() => void ctx.commands.execute('file.new')}
+                className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
+              >
+                <FilePlus size={12} />
+              </button>
+              <button
+                type="button"
+                title="打开文件 (Ctrl+O)"
+                onClick={() => void ctx.commands.execute('file.open')}
+                className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
+              >
+                <FolderOpen size={12} />
+              </button>
+            </>
+          }
+        />
+        {!openCollapsed && (
+          <div className="min-h-0 flex-1 overflow-y-auto px-1.5 py-1">
+            {openDocs.length === 0 ? (
+              <div className="px-2 py-2 text-[11px]" style={{ color: 'var(--looma-fg-muted)' }}>
+                {ctx.i18n.t('sidebar.emptyOpen')}
+              </div>
+            ) : (
+              openDocs.map((doc) => {
+                const isActive = activeDoc?.id === doc.id;
+                return (
+                  <div
+                    key={doc.id}
+                    onClick={() => ctx.documents.setActiveDocument(doc.id)}
+                    onMouseDown={(e) => {
+                      if (e.button === 1) {
+                        e.preventDefault();
+                        void ctx.commands.execute('file.close', doc.id);
+                      }
+                    }}
+                    className="group flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs transition-colors"
+                    style={{
+                      background: isActive ? 'var(--looma-bg-active)' : 'transparent',
+                      color: isActive ? 'var(--looma-accent)' : 'var(--looma-fg-primary)',
+                      fontWeight: isActive ? 500 : 400,
+                    }}
+                  >
+                    <FileText
+                      size={13}
+                      className="shrink-0"
+                      style={{ color: isActive ? 'var(--looma-accent)' : 'var(--looma-fg-muted)' }}
+                    />
+                    <span className="min-w-0 flex-1 truncate">{doc.name}</span>
+                    {doc.dirty && (
+                      <span
+                        className="h-1.5 w-1.5 shrink-0 rounded-full group-hover:hidden"
+                        style={{ background: 'var(--looma-accent)' }}
+                      />
+                    )}
+                    <button
+                      type="button"
+                      title="关闭"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void ctx.commands.execute('file.close', doc.id);
+                      }}
+                      className="hidden rounded p-0.5 hover:bg-[var(--looma-bg-hover)] group-hover:flex"
+                      style={{ color: 'var(--looma-fg-muted)' }}
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Section 2: Workspace Folder */}
+      <div
+        className="flex min-h-0 flex-col"
+        style={{ flex: folderCollapsed ? '0 0 auto' : '1 1 0%' }}
+        tabIndex={0}
+        onKeyDown={handleTreeKeyDown}
+      >
+        <QuietSectionHeader
+          title={
+            rootName
+              ? `${ctx.i18n.t('sidebar.folder')} · ${rootName}`
+              : ctx.i18n.t('sidebar.folder')
+          }
+          collapsed={folderCollapsed}
+          onToggle={() => toggleSection('sidebar.folder')}
+          actions={
+            <>
+              {rootDir && (
+                <>
+                  <button
+                    type="button"
+                    title="在工作区新建文档"
+                    onClick={() => void createFileIn(rootDir)}
+                    className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
+                  >
+                    <FilePlus size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    title="新建子文件夹"
+                    onClick={() => void createSubfolderIn(rootDir)}
+                    className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
+                  >
+                    <FolderPlus size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    title="展开 / 隐藏过滤与全文检索"
+                    onClick={() => setShowSearch((v) => !v)}
+                    className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
+                    style={{ color: showSearch ? 'var(--looma-accent)' : undefined }}
+                  >
+                    <Search size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    title="定位当前打开的文件"
+                    onClick={locateActiveFile}
+                    className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
+                  >
+                    <Crosshair size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    title="刷新目录"
+                    onClick={() => void workspace.refresh()}
+                    className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
+                  >
+                    <RefreshCw size={12} />
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                title="打开其他文件夹"
+                onClick={() => void ctx.commands.execute('workspace.openFolder')}
+                className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
+              >
+                <FolderOpen size={12} />
+              </button>
+            </>
+          }
+        />
+
+        {!folderCollapsed && (
+          <div
+            className="flex min-h-0 flex-1 flex-col overflow-hidden"
+            onDragOver={(e) => {
+              if (rootDir && e.dataTransfer.types.includes('text/looma-fs-path')) {
+                e.preventDefault();
+              }
+            }}
+            onDrop={(e) => {
+              if (!rootDir) return;
+              const src = e.dataTransfer.getData('text/looma-fs-path');
+              if (src) {
+                e.preventDefault();
+                void moveItem(src, rootDir);
+              }
+            }}
+          >
+            {showSearch && rootDir && (
+              <div
+                className="flex flex-col gap-1.5 px-2 py-1.5"
+                style={{ borderBottom: '1px solid var(--looma-border-subtle)' }}
+              >
+                <div className="flex items-center gap-1">
+                  <input
+                    value={searchQuery}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSearchQuery(val);
+                      if (fullTextMode) void runFullTextSearch(val);
+                    }}
+                    placeholder={ctx.i18n.t('sidebar.searchPlaceholder')}
+                    className="min-w-0 flex-1 rounded px-2 py-1 text-xs outline-none"
+                    style={{
+                      background: 'var(--looma-bg-canvas)',
+                      border: '1px solid var(--looma-border-strong)',
+                      color: 'var(--looma-fg-primary)',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    title="切换文件名过滤 / 全文检索"
+                    onClick={() => {
+                      const next = !fullTextMode;
+                      setFullTextMode(next);
+                      if (next) void runFullTextSearch(searchQuery);
+                      else setSearchHits([]);
+                    }}
+                    className="rounded px-1.5 py-1 text-[10px] font-medium"
+                    style={{
+                      background: fullTextMode ? 'var(--looma-accent)' : 'var(--looma-bg-canvas)',
+                      color: fullTextMode ? 'var(--looma-accent-fg)' : 'var(--looma-fg-secondary)',
+                      border: '1px solid var(--looma-border-subtle)',
+                    }}
+                  >
+                    全文
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="min-h-0 flex-1 overflow-y-auto px-1.5 py-1">
+              {!rootDir ? (
+                <div
+                  className="flex flex-col items-start gap-2 px-2 py-2.5 text-[11px]"
+                  style={{ color: 'var(--looma-fg-muted)' }}
+                >
+                  <span>{ctx.i18n.t('sidebar.emptyFolder')}</span>
+                  <button
+                    type="button"
+                    onClick={() => void ctx.commands.execute('workspace.openFolder')}
+                    className="rounded-md px-2.5 py-1 text-xs font-medium transition-colors"
+                    style={{
+                      background: 'var(--looma-accent-soft)',
+                      color: 'var(--looma-accent)',
+                    }}
+                  >
+                    {ctx.i18n.t('file.openFolder')}
+                  </button>
+                </div>
+              ) : showSearch && fullTextMode ? (
+                searchHits.length === 0 ? (
+                  <div className="px-2 py-2 text-[11px]" style={{ color: 'var(--looma-fg-muted)' }}>
+                    {searchQuery.trim() ? '未找到匹配内容' : '输入关键词进行全文检索'}
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-1">
+                    {searchHits.map((hit, idx) => (
+                      <button
+                        key={`${hit.path}:${hit.line}:${idx}`}
+                        type="button"
+                        onClick={async () => {
+                          await ctx.commands.execute('file.openPath', hit.path);
+                          if (ctx.commands.has('editor.goToLine')) {
+                            await ctx.commands.execute('editor.goToLine', hit.line);
+                          }
+                        }}
+                        className="flex flex-col rounded-md px-2 py-1.5 text-left transition-colors hover:bg-[var(--looma-bg-hover)]"
+                      >
+                        <div className="flex items-center justify-between text-[11px] font-medium">
+                          <span className="truncate" style={{ color: 'var(--looma-accent)' }}>
+                            {hit.name}
+                          </span>
+                          <span
+                            className="font-mono text-[10px]"
+                            style={{ color: 'var(--looma-fg-muted)' }}
+                          >
+                            L{hit.line}
+                          </span>
+                        </div>
+                        <div
+                          className="truncate text-[11px]"
+                          style={{ color: 'var(--looma-fg-secondary)' }}
+                        >
+                          {hit.preview}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )
+              ) : displayedTree.length === 0 ? (
+                <div className="px-2 py-2 text-[11px]" style={{ color: 'var(--looma-fg-muted)' }}>
+                  暂无 Markdown 文档
+                </div>
+              ) : (
+                renderTreeNodes(displayedTree, 0)
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Section 3: Global Single Outline (MarkPad Invariant #13) */}
+      <div
+        className="flex min-h-0 flex-col"
+        style={{ flex: outlineCollapsed ? '0 0 auto' : '0 1 32%' }}
+      >
+        <QuietSectionHeader
+          title={ctx.i18n.t('sidebar.outline')}
+          count={headings.length}
+          collapsed={outlineCollapsed}
+          onToggle={() => toggleSection('sidebar.outline')}
+          actions={
+            headings.length > 0 ? (
+              <button
+                type="button"
+                title={outlineFolded ? '展开全部层级大纲' : '折叠至一级大纲'}
+                onClick={() => setOutlineFolded((v) => !v)}
+                className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
+              >
+                {outlineFolded ? <ChevronsUpDown size={12} /> : <ChevronsDownUp size={12} />}
+              </button>
+            ) : undefined
+          }
+        />
+        {!outlineCollapsed && (
+          <div className="min-h-0 flex-1 overflow-y-auto px-1.5 py-1">
+            {visibleHeadings.length === 0 ? (
+              <div className="px-2 py-2 text-[11px]" style={{ color: 'var(--looma-fg-muted)' }}>
+                {ctx.i18n.t('sidebar.emptyOutline')}
+              </div>
+            ) : (
+              visibleHeadings.map((h, i) => (
+                <button
+                  key={`${h.line}-${i}`}
+                  type="button"
+                  onClick={() => {
+                    if (ctx.commands.has('editor.goToLine')) {
+                      void ctx.commands.execute('editor.goToLine', h.line);
+                    }
+                  }}
+                  className="flex h-6 w-full items-center truncate rounded px-2 text-left text-xs transition-colors hover:bg-[var(--looma-bg-hover)]"
+                  style={{
+                    paddingLeft: `${8 + (h.level - 1) * 12}px`,
+                    color: h.level === 1 ? 'var(--looma-fg-primary)' : 'var(--looma-fg-secondary)',
+                    fontWeight: h.level === 1 ? 500 : 400,
+                  }}
+                >
+                  <span className="truncate">{h.text}</span>
+                </button>
+              ))
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export const plugin: IPlugin = {
+  activate(ctx: PluginContext): void {
+    const workspace = new WorkspaceServiceImpl(ctx);
+    ctx.subscriptions.add(
+      ctx.services.register(WorkspaceServiceToken, workspace, {
+        pluginId: manifest.id,
+        priority: 0,
+      }),
+    );
+
+    ctx.subscriptions.add(
+      ctx.commands.register(
+        {
+          id: 'workspace.openFolder',
+          title: '打开工作区文件夹…',
+          category: '文件',
+          defaultKeybinding: 'CmdOrCtrl+Shift+K',
+        },
+        async (dirArg?: unknown) => {
+          if (typeof dirArg === 'string' && dirArg) {
+            await workspace.setRootDir(dirArg);
+            return;
+          }
+          const desktop = ctx.services.tryGet(DesktopBridgeToken);
+          const picked = await desktop?.openFolderDialog(workspace.getRootDir() ?? undefined);
+          if (picked) {
+            await workspace.setRootDir(picked);
+            ctx.layout.updateRegion('sidebar', { visible: true });
+          }
+        },
+        manifest.id,
+      ),
+    );
+    ctx.subscriptions.add(
+      ctx.keybindings.registerDefault('workspace.openFolder', 'CmdOrCtrl+Shift+K', {
+        pluginId: manifest.id,
+      }),
+    );
+
+    ctx.subscriptions.add(
+      ctx.commands.register(
+        { id: 'workspace.refresh', title: '刷新工作区文件夹', category: '文件' },
+        () => workspace.refresh(),
+        manifest.id,
+      ),
+    );
+
+    ctx.subscriptions.add(
+      ctx.slots.register({
+        id: 'sidebar.explorer.accordion',
+        slot: 'sidebar.section',
+        pluginId: manifest.id,
+        order: 10,
+        render: () => <SidebarExplorerView ctx={ctx} workspace={workspace} />,
+      }),
+    );
+  },
+};

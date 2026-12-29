@@ -157,6 +157,8 @@ export interface SettingsSectionSchema {
 export interface ISettingsRegistry {
   registerSection(section: SettingsSectionSchema): Disposable;
   listSections(): ReadonlyArray<SettingsSectionSchema>;
+  getValue<T = unknown>(pluginId: string, key: string, defaultValue?: T): T | undefined;
+  setValue<T = unknown>(pluginId: string, key: string, value: T): void;
   onDidChange(listener: () => void): Disposable;
 }
 

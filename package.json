@@ -11,6 +11,9 @@
     "pnpm": ">=10.0.0"
   },
   "scripts": {
+    "dev": "node apps/desktop/scripts/run-desktop.mjs dev",
+    "build": "pnpm --filter @looma/desktop build",
+    "start": "node apps/desktop/scripts/run-desktop.mjs preview",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "format": "prettier --write .",
@@ -23,13 +26,37 @@
   "devDependencies": {
     "@eslint/js": "^9.23.0",
     "@resvg/resvg-js": "^2.6.2",
+    "@tailwindcss/vite": "^4.0.14",
+    "@types/dompurify": "^3.2.0",
     "@types/node": "^22.14.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^35.1.2",
+    "electron-vite": "^3.1.0",
     "eslint": "^9.23.0",
     "globals": "^16.0.0",
     "prettier": "^3.5.0",
+    "tailwindcss": "^4.0.14",
     "typescript": "^5.8.2",
     "typescript-eslint": "^8.29.0",
+    "vite": "^6.2.3",
     "vitest": "^3.1.1"
+  },
+  "dependencies": {
+    "@codemirror/commands": "^6.8.0",
+    "@codemirror/lang-markdown": "^6.3.2",
+    "@codemirror/language": "^6.11.0",
+    "@codemirror/language-data": "^6.5.1",
+    "@codemirror/search": "^6.5.10",
+    "@codemirror/state": "^6.5.2",
+    "@codemirror/view": "^6.36.4",
+    "@lezer/highlight": "^1.2.1",
+    "dompurify": "^3.2.4",
+    "lucide-react": "^0.487.0",
+    "marked": "^15.0.7",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
   },
   "pnpm": {
     "onlyBuiltDependencies": [
