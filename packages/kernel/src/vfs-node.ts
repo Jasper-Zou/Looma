@@ -1,0 +1,587 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  applyLineEnding,
+  detectLineEnding,
+  isBinaryBuffer,
+  normalizeLineEndings,
+  replacePathPrefixSafe,
+  stripBom,
+  toDisposable,
+  type Disposable,
+  type IVfsService,
+  type LineEnding,
+  type PortableModeInfo,
+  type VfsExternalChangeEvent,
+  type VfsFilePayload,
+  type VfsScanResult,
+  type VfsSearchHit,
+  type VfsTreeNode,
+} from '@looma/plugin-sdk';
+
+const MAX_FILE_BYTES = 32 * 1024 * 1024;
+const SELF_WRITE_WINDOW_MS = 1600;
+const WATCH_DEBOUNCE_MS = 220;
+const MAX_SCAN_DEPTH = 6;
+const MAX_SCAN_NODES = 2000;
+
+const IGNORED_DIRS = new Set([
+  '.git',
+  '.svn',
+  '.hg',
+  'node_modules',
+  'dist',
+  'build',
+  'out',
+  'release',
+  '__pycache__',
+  '.venv',
+  'UserData',
+]);
+
+const TEXT_EXT_RE = /\.(md|markdown|mdown|mkd|mkdn|mdx|txt|draw\.svg)$/i;
+
+interface WatchedEntry {
+  readonly filePath: string;
+  watcher: fs.FSWatcher;
+  mtime: number;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+export interface NodeVfsOptions {
+  readonly appDir: string;
+  readonly systemUserDataDir: string;
+  /** Platform trash handler (e.g. Electron `shell.trashItem`). Falls back to recursive remove if omitted in tests. */
+  readonly trashHandler?: (targetPath: string) => Promise<void>;
+  readonly selfWriteWindowMs?: number;
+}
+
+/**
+ * MarkPad Invariant #19:
+ * Detect dual-mode Portable vs Installed paths at startup.
+ * Portable mode activates if `portable` marker file OR `UserData/` folder exists next to the executable
+ * AND the target UserData path is writable; otherwise falls back cleanly to system standard userData.
+ */
+export function detectPortableMode(appDir: string, systemUserDataDir: string): PortableModeInfo {
+  const absAppDir = path.resolve(appDir);
+  const markerPath = path.join(absAppDir, 'portable');
+  const portableDataDir = path.join(absAppDir, 'UserData');
+
+  const hasMarker = fs.existsSync(markerPath);
+  const hasUserDataDir =
+    fs.existsSync(portableDataDir) && fs.statSync(portableDataDir).isDirectory();
+
+  if (!hasMarker && !hasUserDataDir) {
+    return {
+      isPortable: false,
+      appDir: absAppDir,
+      userDataDir: path.resolve(systemUserDataDir),
+      reason: 'system-default',
+    };
+  }
+
+  try {
+    fs.mkdirSync(portableDataDir, { recursive: true });
+    fs.accessSync(portableDataDir, fs.constants.W_OK);
+    return {
+      isPortable: true,
+      appDir: absAppDir,
+      userDataDir: portableDataDir,
+      reason: hasMarker ? 'marker-file' : 'userdata-dir',
+    };
+  } catch {
+    return {
+      isPortable: false,
+      appDir: absAppDir,
+      userDataDir: path.resolve(systemUserDataDir),
+      reason: 'readonly-fallback',
+    };
+  }
+}
+
+/**
+ * Cross-Platform Node VFS Service implementing MarkPad Invariants #3, #14–#19:
+ * - Preserves original CRLF / LF line endings & strips UTF-8 BOM
+ * - Blocks files > 32 MB and binary NUL-byte files
+ * - Releases all subtree `fs.watch` handles BEFORE rename / move / trash (eliminates Windows EBUSY)
+ * - Debounces self-writes (1.6s window) so saving never triggers false external-change alerts
+ * - Prevents moving folders into themselves or descendants
+ */
+export class NodeVfsService implements IVfsService {
+  private readonly watched = new Map<string, WatchedEntry>();
+  private readonly selfWriteTimes = new Map<string, number>();
+  private readonly externalListeners = new Set<(event: VfsExternalChangeEvent) => void>();
+  private readonly portableInfo: PortableModeInfo;
+  private readonly selfWriteWindowMs: number;
+  private readonly trashHandler: (targetPath: string) => Promise<void>;
+
+  constructor(options: NodeVfsOptions) {
+    this.portableInfo = detectPortableMode(options.appDir, options.systemUserDataDir);
+    this.selfWriteWindowMs = options.selfWriteWindowMs ?? SELF_WRITE_WINDOW_MS;
+    this.trashHandler =
+      options.trashHandler ??
+      (async (targetPath: string) => {
+        fs.rmSync(targetPath, { recursive: true, force: true });
+      });
+  }
+
+  getPortableInfo(): PortableModeInfo {
+    return this.portableInfo;
+  }
+
+  async readFile(filePath: string): Promise<VfsFilePayload> {
+    const abs = path.resolve(filePath);
+    const stat = fs.statSync(abs);
+    if (!stat.isFile()) {
+      throw new Error(`Not a file: ${abs}`);
+    }
+    if (stat.size > MAX_FILE_BYTES) {
+      throw new Error('文件超过 32 MB，暂不支持以文本打开');
+    }
+    const buf = fs.readFileSync(abs);
+    if (isBinaryBuffer(buf)) {
+      throw new Error('检测到二进制文件，暂不支持以文本打开');
+    }
+    const raw = stripBom(buf.toString('utf8'));
+    const eol = detectLineEnding(raw);
+    return {
+      path: abs,
+      content: normalizeLineEndings(raw),
+      eol,
+      mtime: stat.mtimeMs,
+      dir: path.dirname(abs),
+    };
+  }
+
+  async writeFile(
+    filePath: string,
+    content: string,
+    eol: LineEnding,
+  ): Promise<{ path: string; mtime: number }> {
+    const abs = path.resolve(filePath);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    this.markSelfWrite(abs);
+    fs.writeFileSync(abs, applyLineEnding(content, eol), 'utf8');
+    const mtime = fs.statSync(abs).mtimeMs;
+    const rec = this.watched.get(this.normKey(abs));
+    if (rec) rec.mtime = mtime;
+    return { path: abs, mtime };
+  }
+
+  async createFileInDir(
+    dir: string,
+    name?: string,
+    content = '',
+    eol: LineEnding = 'LF',
+  ): Promise<VfsFilePayload & { name: string }> {
+    const absDir = path.resolve(dir);
+    if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) {
+      throw new Error('目标文件夹不存在');
+    }
+
+    let targetPath: string;
+    const trimmed = (name ?? '').trim();
+    if (trimmed) {
+      let clean = trimmed.replace(/[\\/:*?"<>|]/g, '_');
+      if (!path.extname(clean)) clean += '.md';
+      targetPath = path.join(absDir, clean);
+      if (fs.existsSync(targetPath)) {
+        throw new Error(`文件「${clean}」已存在`);
+      }
+    } else {
+      let cand = path.join(absDir, '未命名.md');
+      let idx = 2;
+      while (fs.existsSync(cand)) {
+        cand = path.join(absDir, `未命名 ${idx++}.md`);
+      }
+      targetPath = cand;
+    }
+
+    this.markSelfWrite(targetPath);
+    fs.writeFileSync(targetPath, applyLineEnding(content, eol), 'utf8');
+    const stat = fs.statSync(targetPath);
+    return {
+      path: targetPath,
+      name: path.basename(targetPath),
+      dir: absDir,
+      content: normalizeLineEndings(content),
+      eol,
+      mtime: stat.mtimeMs,
+    };
+  }
+
+  async createFolder(
+    dir: string,
+    name?: string,
+  ): Promise<{ path: string; name: string; dir: string }> {
+    const absDir = path.resolve(dir);
+    if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) {
+      throw new Error('父文件夹不存在');
+    }
+
+    let targetPath: string;
+    const trimmed = (name ?? '').trim();
+    if (trimmed) {
+      const clean = trimmed.replace(/[\\/:*?"<>|]/g, '_');
+      if (!clean || clean === '.' || clean === '..') {
+        throw new Error('文件夹名称无效');
+      }
+      targetPath = path.join(absDir, clean);
+      if (fs.existsSync(targetPath)) {
+        throw new Error(`「${clean}」已存在`);
+      }
+    } else {
+      let cand = path.join(absDir, '新建文件夹');
+      let idx = 2;
+      while (fs.existsSync(cand)) {
+        cand = path.join(absDir, `新建文件夹 ${idx++}`);
+      }
+      targetPath = cand;
+    }
+
+    fs.mkdirSync(targetPath, { recursive: false });
+    return { path: targetPath, name: path.basename(targetPath), dir: absDir };
+  }
+
+  async rename(
+    oldPath: string,
+    newName: string,
+  ): Promise<{
+    isDir: boolean;
+    oldPath: string;
+    newPath: string;
+    name: string;
+    unchanged?: boolean;
+  }> {
+    const absOld = path.resolve(oldPath);
+    if (!fs.existsSync(absOld)) throw new Error('原路径不存在');
+    const stat = fs.statSync(absOld);
+    const isDir = stat.isDirectory();
+
+    let clean = newName.trim().replace(/[\\/:*?"<>|]/g, '_');
+    if (!clean || clean === '.' || clean === '..') throw new Error('名称无效');
+    if (!isDir && !path.extname(clean)) clean += path.extname(absOld) || '.md';
+
+    const dir = path.dirname(absOld);
+    const absNew = path.join(dir, clean);
+    const sameKey = this.normKey(absOld) === this.normKey(absNew);
+    if (sameKey && path.basename(absOld) === clean) {
+      return {
+        isDir,
+        oldPath: absOld,
+        newPath: absOld,
+        name: path.basename(absOld),
+        unchanged: true,
+      };
+    }
+    if (!sameKey && fs.existsSync(absNew)) {
+      throw new Error(`「${clean}」已存在`);
+    }
+
+    // MarkPad Invariant #14: release all subtree watchers BEFORE rename
+    const released = this.releaseWatchersUnder(absOld);
+    this.markSelfWrite(absOld);
+    this.markSelfWrite(absNew);
+    fs.renameSync(absOld, absNew);
+
+    for (const watchedPath of released) {
+      const nextPath = replacePathPrefixSafe(watchedPath, absOld, absNew, isDir);
+      this.markSelfWrite(nextPath);
+      this.watchFile(nextPath);
+    }
+
+    return {
+      isDir,
+      oldPath: absOld,
+      newPath: absNew,
+      name: path.basename(absNew),
+    };
+  }
+
+  async move(
+    srcPath: string,
+    destDir: string,
+  ): Promise<{
+    isDir: boolean;
+    oldPath: string;
+    newPath: string;
+    name: string;
+    unchanged?: boolean;
+  }> {
+    const absSrc = path.resolve(srcPath);
+    const absDest = path.resolve(destDir);
+    if (!fs.existsSync(absSrc)) throw new Error('源项目不存在');
+    if (!fs.existsSync(absDest) || !fs.statSync(absDest).isDirectory()) {
+      throw new Error('目标文件夹不存在');
+    }
+
+    const isDir = fs.statSync(absSrc).isDirectory();
+    const name = path.basename(absSrc);
+    const absNew = path.join(absDest, name);
+
+    if (this.normKey(path.dirname(absSrc)) === this.normKey(absDest)) {
+      return { isDir, oldPath: absSrc, newPath: absSrc, name, unchanged: true };
+    }
+
+    if (isDir) {
+      const srcKey = this.normKey(absSrc);
+      const destKey = this.normKey(absDest);
+      if (destKey === srcKey || destKey.startsWith(srcKey + path.sep)) {
+        throw new Error('不能将文件夹移动到自身或其子文件夹中');
+      }
+    }
+
+    if (fs.existsSync(absNew)) {
+      throw new Error(`目标文件夹中已存在「${name}」`);
+    }
+
+    // MarkPad Invariant #14: release all subtree watchers BEFORE move
+    const released = this.releaseWatchersUnder(absSrc);
+    this.markSelfWrite(absSrc);
+    this.markSelfWrite(absNew);
+    fs.renameSync(absSrc, absNew);
+
+    for (const watchedPath of released) {
+      const nextPath = replacePathPrefixSafe(watchedPath, absSrc, absNew, isDir);
+      this.markSelfWrite(nextPath);
+      this.watchFile(nextPath);
+    }
+
+    return { isDir, oldPath: absSrc, newPath: absNew, name };
+  }
+
+  async trash(targetPath: string): Promise<{ isDir: boolean; path: string }> {
+    const abs = path.resolve(targetPath);
+    if (!fs.existsSync(abs)) throw new Error('目标不存在');
+    const isDir = fs.statSync(abs).isDirectory();
+    this.releaseWatchersUnder(abs);
+    this.markSelfWrite(abs);
+    await this.trashHandler(abs);
+    return { isDir, path: abs };
+  }
+
+  async scanDirectory(dir: string): Promise<VfsScanResult> {
+    const absDir = path.resolve(dir);
+    if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) {
+      throw new Error('文件夹不存在');
+    }
+
+    const counter = { n: 0 };
+    const scan = (cur: string, depth: number): VfsTreeNode[] => {
+      if (depth > MAX_SCAN_DEPTH || counter.n > MAX_SCAN_NODES) return [];
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(cur, { withFileTypes: true });
+      } catch {
+        return [];
+      }
+
+      const dirs: VfsTreeNode[] = [];
+      const files: VfsTreeNode[] = [];
+
+      for (const ent of entries) {
+        if (counter.n > MAX_SCAN_NODES) break;
+        if (ent.name.startsWith('.') && ent.name !== '.github') continue;
+        const full = path.join(cur, ent.name);
+        if (ent.isDirectory()) {
+          if (IGNORED_DIRS.has(ent.name)) continue;
+          counter.n++;
+          dirs.push({
+            type: 'dir',
+            name: ent.name,
+            path: full,
+            children: scan(full, depth + 1),
+          });
+        } else if (ent.isFile() && TEXT_EXT_RE.test(ent.name)) {
+          counter.n++;
+          files.push({ type: 'file', name: ent.name, path: full });
+        }
+      }
+
+      const cmp = (a: VfsTreeNode, b: VfsTreeNode): number => {
+        const stemA = a.type === 'file' ? path.basename(a.name, path.extname(a.name)) : a.name;
+        const stemB = b.type === 'file' ? path.basename(b.name, path.extname(b.name)) : b.name;
+        const stemDiff = stemA.localeCompare(stemB, 'zh-CN', {
+          numeric: true,
+          sensitivity: 'base',
+        });
+        return stemDiff !== 0
+          ? stemDiff
+          : a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' });
+      };
+      dirs.sort(cmp);
+      files.sort(cmp);
+      return [...dirs, ...files];
+    };
+
+    const children = scan(absDir, 0);
+    return {
+      dir: absDir,
+      name: path.basename(absDir) || absDir,
+      children,
+      truncated: counter.n > MAX_SCAN_NODES,
+    };
+  }
+
+  async searchInDirectory(
+    dir: string,
+    query: string,
+    options?: { caseSensitive?: boolean; regex?: boolean; maxHits?: number },
+  ): Promise<ReadonlyArray<VfsSearchHit>> {
+    const absDir = path.resolve(dir);
+    if (!query || !fs.existsSync(absDir)) return [];
+
+    const flags = options?.caseSensitive ? 'g' : 'gi';
+    const re = options?.regex
+      ? new RegExp(query, flags)
+      : new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags);
+    const maxHits = options?.maxHits ?? 300;
+    const hits: VfsSearchHit[] = [];
+
+    const walk = (cur: string, depth: number): void => {
+      if (depth > MAX_SCAN_DEPTH || hits.length >= maxHits) return;
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(cur, { withFileTypes: true });
+      } catch {
+        return;
+      }
+
+      for (const ent of entries) {
+        if (hits.length >= maxHits) break;
+        if (ent.name.startsWith('.') && ent.name !== '.github') continue;
+        const full = path.join(cur, ent.name);
+        if (ent.isDirectory()) {
+          if (!IGNORED_DIRS.has(ent.name)) walk(full, depth + 1);
+        } else if (ent.isFile() && TEXT_EXT_RE.test(ent.name)) {
+          try {
+            const stat = fs.statSync(full);
+            if (stat.size > 4 * 1024 * 1024) continue;
+            const buf = fs.readFileSync(full);
+            if (isBinaryBuffer(buf)) continue;
+            const lines = normalizeLineEndings(stripBom(buf.toString('utf8'))).split('\n');
+            for (let i = 0; i < lines.length && hits.length < maxHits; i++) {
+              const line = lines[i] ?? '';
+              re.lastIndex = 0;
+              const m = re.exec(line);
+              if (m) {
+                hits.push({
+                  path: full,
+                  name: ent.name,
+                  line: i + 1,
+                  column: m.index + 1,
+                  preview: line.trim().slice(0, 160),
+                });
+              }
+            }
+          } catch {
+            // Skip unreadable files
+          }
+        }
+      }
+    };
+
+    walk(absDir, 0);
+    return hits;
+  }
+
+  watchFile(filePath: string): Disposable {
+    const abs = path.resolve(filePath);
+    const key = this.normKey(abs);
+    if (!this.watched.has(key)) {
+      let mtime = 0;
+      try {
+        mtime = fs.statSync(abs).mtimeMs;
+      } catch {
+        return toDisposable(() => {});
+      }
+
+      try {
+        const watcher = fs.watch(abs, { persistent: false }, () => {
+          const rec = this.watched.get(key);
+          if (!rec) return;
+          if (rec.timer) clearTimeout(rec.timer);
+          rec.timer = setTimeout(() => {
+            const lastSelf = this.selfWriteTimes.get(key) ?? 0;
+            if (Date.now() - lastSelf < this.selfWriteWindowMs) {
+              try {
+                rec.mtime = fs.statSync(abs).mtimeMs;
+              } catch {
+                // ignore
+              }
+              return;
+            }
+            try {
+              const st = fs.statSync(abs);
+              if (Math.abs(st.mtimeMs - rec.mtime) < 2) return;
+              rec.mtime = st.mtimeMs;
+              this.emitExternal({ path: abs, kind: 'changed', mtime: st.mtimeMs });
+            } catch (err) {
+              if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+                this.emitExternal({ path: abs, kind: 'deleted' });
+              }
+            }
+          }, WATCH_DEBOUNCE_MS);
+        });
+
+        watcher.on('error', () => this.unwatchFile(abs));
+        this.watched.set(key, { filePath: abs, watcher, mtime, timer: null });
+      } catch {
+        // Ignore watch errors on unsupported filesystems
+      }
+    }
+
+    return toDisposable(() => this.unwatchFile(abs));
+  }
+
+  unwatchFile(filePath: string): void {
+    const key = this.normKey(path.resolve(filePath));
+    const rec = this.watched.get(key);
+    if (!rec) return;
+    if (rec.timer) clearTimeout(rec.timer);
+    try {
+      rec.watcher.close();
+    } catch {
+      // ignore
+    }
+    this.watched.delete(key);
+  }
+
+  releaseWatchersUnder(targetPath: string): ReadonlyArray<string> {
+    const abs = path.resolve(targetPath);
+    const key = this.normKey(abs);
+    const prefix = key.endsWith(path.sep) ? key : key + path.sep;
+    const released: string[] = [];
+
+    for (const [k, rec] of Array.from(this.watched.entries())) {
+      if (k === key || k.startsWith(prefix)) {
+        released.push(rec.filePath);
+        this.unwatchFile(rec.filePath);
+      }
+    }
+    return released;
+  }
+
+  clearAllWatchers(): void {
+    for (const rec of Array.from(this.watched.values())) {
+      this.unwatchFile(rec.filePath);
+    }
+  }
+
+  onExternalChange(listener: (event: VfsExternalChangeEvent) => void): Disposable {
+    this.externalListeners.add(listener);
+    return toDisposable(() => this.externalListeners.delete(listener));
+  }
+
+  private markSelfWrite(filePath: string): void {
+    this.selfWriteTimes.set(this.normKey(path.resolve(filePath)), Date.now());
+  }
+
+  private normKey(p: string): string {
+    return p.toLowerCase();
+  }
+
+  private emitExternal(event: VfsExternalChangeEvent): void {
+    for (const fn of [...this.externalListeners]) fn(event);
+  }
+}

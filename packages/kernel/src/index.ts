@@ -1,18 +1,21 @@
-import { LOOMA_SDK_API_VERSION } from '@looma/plugin-sdk';
-
-/**
- * @looma/kernel — L0 Microkernel Entry (M0 Foundation Stub).
- * Full ServiceRegistry, PluginManager, EventBus, ContextKey, StyleToken,
- * DocExtensionBridge, WorkspaceIndex, Profile & VFS services land in M1.
- */
-export interface KernelInfo {
-  readonly name: 'looma-kernel';
-  readonly sdkApiVersion: typeof LOOMA_SDK_API_VERSION;
-}
-
-export function getKernelInfo(): KernelInfo {
-  return {
-    name: 'looma-kernel',
-    sdkApiVersion: LOOMA_SDK_API_VERSION,
-  };
-}
+export * from './service-registry.ts';
+export * from './event-bus.ts';
+export * from './context-key-service.ts';
+export * from './command-registry.ts';
+export * from './keybinding-service.ts';
+export * from './slot-registry.ts';
+export * from './layout-engine.ts';
+export * from './shell-host.ts';
+export * from './style-token-service.ts';
+export * from './document-service.ts';
+export * from './doc-extension-bridge.ts';
+export * from './document-meta-store.ts';
+export * from './view-registry.ts';
+export * from './workspace-index-service.ts';
+export * from './config-store.ts';
+export * from './profile-service.ts';
+export * from './deep-link-service.ts';
+export * from './support-services.ts';
+export * from './plugin-manager.ts';
+export * from './vfs-node.ts';
+export * from './kernel.ts';
