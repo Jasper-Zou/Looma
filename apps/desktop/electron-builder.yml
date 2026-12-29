@@ -89,6 +89,7 @@ dmg:
       path: /Applications
 
 linux:
+  executableName: looma
   icon: ../../assets/icons/icon-512.png
   extraResources:
     - from: ../../assets/icons
@@ -98,7 +99,7 @@ linux:
         - icon-256.png
         - icon-512.png
   category: Office;TextEditor;
-  maintainer: Looma Contributors
+  maintainer: 'Looma Contributors <noreply@looma.app>'
   synopsis: Minimalist, strictly plugin-first cross-platform Markdown editor
   mimeTypes:
     - text/markdown

@@ -6,6 +6,7 @@
   "type": "module",
   "description": "Looma cross-platform Electron desktop shell",
   "author": "Looma Contributors",
+  "homepage": "https://github.com/Jasper-Zou/Looma",
   "license": "MIT",
   "main": "./out/main/index.js",
   "scripts": {
