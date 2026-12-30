@@ -38,6 +38,49 @@ export function computeSha256Hex(buf: Uint8Array): string {
   return crypto.createHash('sha256').update(buf).digest('hex').toLowerCase();
 }
 
+export function isLoopbackHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (h === '127.0.0.1' || h === 'localhost' || h.endsWith('.localhost')) {
+    return true;
+  }
+  return h.includes(':') && /^[0:]+:0*1$/.test(h);
+}
+
+/**
+ * Returns true if `hostname` is loopback, unspecified (`0.0.0.0` / `::`), private IPv4 (RFC 1918 /
+ * CGNAT / link-local), or non-global IPv6 (`fe80::/10`, `fc00::/7`, IPv4-mapped `::ffff:*`).
+ * Strictly gates IPv6 prefix checks behind `h.includes(':')` so legitimate public domains like
+ * `fdroid.org` or `fcdn.example.com` are never falsely blocked (NEW-1 & NEW-2).
+ */
+export function isPrivateOrLoopbackHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (isLoopbackHost(h) || h === '0.0.0.0') {
+    return true;
+  }
+  if (h.includes(':')) {
+    if (
+      /^[0:]+$/.test(h) ||
+      h.startsWith('::ffff:') ||
+      /^0*(?::0*){4}:ffff:/.test(h) ||
+      /^fe[89ab][0-9a-f]:/.test(h) ||
+      /^f[cd][0-9a-f]{2}:/.test(h)
+    ) {
+      return true;
+    }
+    return false;
+  }
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (!ipv4) return false;
+  const a = Number(ipv4[1]);
+  const b = Number(ipv4[2]);
+  if (a === 127 || a === 10 || a === 0) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return false;
+}
+
 const VALID_PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,62}[a-z0-9]$/i;
 const WIN_RESERVED_DEVICE_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
 

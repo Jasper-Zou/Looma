@@ -12,6 +12,8 @@ import {
   extractZipBufferSafely,
   inspectPluginZipBuffer,
   installPluginZipBuffer,
+  isLoopbackHost,
+  isPrivateOrLoopbackHost,
   isValidRegistryIndex,
   rollbackPluginInstall,
   sanitizePluginDirName,
@@ -523,5 +525,48 @@ describe('V1.1 Official Marketplace Installer & Security Primitives', () => {
       expect(cmp('1.0.0-alpha.1', '1.0.0-alpha.1')).toBe(0);
       expect(cmp('1.0.0-alpha.1', '1.0.0-alpha')).toBe(1);
     }
+  });
+
+  it('NEW-1 & NEW-2: isPrivateOrLoopbackHost allows public fc*/fd* domains while blocking [::] and WHATWG-canonicalized [::ffff:127.0.0.1]', () => {
+    // Public domains starting with fc/fd/fe80 MUST NOT be falsely blocked (NEW-1)
+    for (const allowedUrl of [
+      'https://fdroid.org/downloads/demo.zip',
+      'https://fcdn.example.com/demo.zip',
+      'https://fc.github.io/plugins/demo.zip',
+      'https://fe80.example.com/registry.json',
+      'https://cdn.jsdelivr.net/gh/Jasper-Zou/looma-registry@main/registry.json',
+      'https://raw.githubusercontent.com/Jasper-Zou/looma-registry/main/registry.json',
+    ]) {
+      const host = new URL(allowedUrl).hostname;
+      expect(isPrivateOrLoopbackHost(host), `should allow ${allowedUrl}`).toBe(false);
+    }
+
+    // Loopback, unspecified [::]/0.0.0.0, private IPv4, IPv6 ULA/link-local & IPv4-mapped IPv6 MUST be blocked (NEW-2)
+    for (const blockedUrl of [
+      'https://localhost/demo.zip',
+      'https://sub.localhost/demo.zip',
+      'https://127.0.0.1/demo.zip',
+      'https://0.0.0.0/demo.zip',
+      'https://10.0.0.1/demo.zip',
+      'https://172.16.0.1/demo.zip',
+      'https://192.168.1.1/demo.zip',
+      'https://169.254.169.254/latest/meta-data',
+      'https://100.64.0.1/demo.zip',
+      'https://[::]/demo.zip',
+      'https://[0:0:0:0:0:0:0:0]/demo.zip',
+      'https://[::1]/demo.zip',
+      'https://[::ffff:127.0.0.1]/demo.zip',
+      'https://[::ffff:7f00:1]/demo.zip',
+      'https://[fc00::1]/demo.zip',
+      'https://[fd12:3456::1]/demo.zip',
+      'https://[fe80::1]/demo.zip',
+      'https://[febf::1]/demo.zip',
+    ]) {
+      const host = new URL(blockedUrl).hostname;
+      expect(isPrivateOrLoopbackHost(host), `should block ${blockedUrl} (host=${host})`).toBe(true);
+    }
+
+    expect(isLoopbackHost(new URL('https://[::1]/').hostname)).toBe(true);
+    expect(isLoopbackHost(new URL('https://[::]/').hostname)).toBe(false);
   });
 });

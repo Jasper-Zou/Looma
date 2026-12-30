@@ -19,6 +19,8 @@ import {
   detectPortableMode,
   inspectPluginZipBuffer,
   installPluginZipBuffer,
+  isLoopbackHost,
+  isPrivateOrLoopbackHost,
   isValidRegistryIndex,
   MARKETPLACE_MAX_ZIP_BYTES,
   NodeVfsService,
@@ -978,36 +980,6 @@ function registerIpcHandlers(): void {
   // V1.1 Official Marketplace Secure Host Primitives (HTTPS + per-hop redirect guard + SHA-256 + Atomic Swap)
   const allowLocalMarketplaceHttp = !app.isPackaged || process.env.LOOMA_E2E === '1';
   const approvedLocalZipPaths = new Set<string>();
-
-  const isLoopbackHost = (hostname: string): boolean => {
-    const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    return h === '127.0.0.1' || h === 'localhost' || h.endsWith('.localhost') || h === '::1';
-  };
-
-  const isPrivateOrLoopbackHost = (hostname: string): boolean => {
-    const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    if (
-      isLoopbackHost(h) ||
-      h === '0:0:0:0:0:0:0:1' ||
-      h === '0.0.0.0' ||
-      h.startsWith('fe80:') ||
-      h.startsWith('fc') ||
-      h.startsWith('fd') ||
-      h.startsWith('::ffff:')
-    ) {
-      return true;
-    }
-    const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
-    if (!ipv4) return false;
-    const a = Number(ipv4[1]);
-    const b = Number(ipv4[2]);
-    if (a === 127 || a === 10 || a === 0) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-    return false;
-  };
 
   const assertAllowedMarketplaceUrl = (rawUrl: string): URL => {
     const parsed = new URL(rawUrl);
