@@ -45,7 +45,7 @@ Looma 外部插件直接采用浏览器/Electron 原生 **ES Module (`.js`)**，
 }
 ```
 
-- **`id`**：全局唯一命名空间 ID（推荐 `作者名.插件名`，小写字母、数字、点、短横线）。
+- **`id`**：全局唯一命名空间 ID，须满足严格安全白名单 `/^[a-z0-9][a-z0-9._-]{1,62}[a-z0-9]$/i`（推荐 `作者名.插件名`；严禁 `.staging`、首尾点号、`..` 及 Windows 保留设备名 `CON`/`NUL`/`COM1` 等；社区插件不可使用 `official.` 前缀）。
 - **`engines.looma` / `apiVersion`**：当前 SDK ABI 版本为 **`1.0.0`**，填写 `"^1.0.0"`。
 - **`capabilities`**（**运行时强制执行的权限声明**，并在插件管理中心透明展示给用户；未声明的权限在外部插件调用时会被内核拦截并抛出 `PluginCapabilityError`）：
   - `'style.tokens'`（注册主题 / 注入作用域 CSS / 修改样式变量）
@@ -339,16 +339,33 @@ export default {
 
 ---
 
+### 3.8 V1.1 新增：分屏滚动桥接、预览面板扩展点与插件双语叠加
+
+- **分屏严格滚动与导航桥接（`ISplitScrollBridge`，令牌 `{ id: 'looma.editor.split-scroll' }`）**：
+  - 任意外部插件可直接读取该服务（仅消费无需特权；覆盖注册受 `view.provider` 守护）：
+    - `getSnapshot()` → `{ docId, viewMode, totalLines, activeEditingPane, editorScrollTop, editorMaxScroll, previewScrollTop, previewMaxScroll, ... }`
+    - `getEditorLineMetrics(line)` / `getPreviewBlockAnchors()` → 精确 1-based 源码行与全块级 DOM 像素坐标
+    - `scrollEditorToY` / `scrollEditorToLine` / `scrollPreviewToY` / `scrollPreviewToLine`
+    - `setBuiltinSyncSuppressed(true)` → 返回 `Disposable`，在插件启用期间接管内置朴素百分比同步
+    - 事件监听：`onEditorScroll`、`onPreviewScroll`、`onEditorClick`、`onPreviewClick`、`onNavigateToLine`
+  - **热重载健壮性铁律**：务必同时订阅 `ctx.services.onDidChange({ id: 'looma.editor.split-scroll' }, rebind)`，确保用户热重载 `builtin.editor-cm6` 时自动解绑旧桥、重绑新桥！
+- **可插拔预览/实时编辑面板（`IPreviewPaneProvider`，令牌 `{ id: 'looma.editor.preview-pane' }`）**：
+  - 声明 `'view.provider'` 权限的插件可高优先级注册自定义预览或所见即所得（WYSIWYG）编辑器替换分屏右侧与纯阅读区，并通过 `onEditingFocusChange(true)` 接入左侧大纲三态智能路由。
+- **插件双语词条叠加（`ctx.i18n.registerLocale`）**：
+  - 外部插件可调用 `ctx.i18n.registerLocale({ locale: 'en-US', displayName: 'English', messages: { 'cmd.<id>': '...', 'settings.section.<secId>': '...', 'settings.field.<key>': '...', 'settings.desc.<key>': '...', 'settings.option.<key>.<val>': '...' } }, ctx.manifest.id)`，命令面板、快捷键管理与设置中心均会自动随界面语言实时切换！
+
+---
+
 ## 6. 本地调试、离线打包与上架 GitHub 插件市场（F8 + V1.1）
 
 1. 在本地新建插件目录（如 `D:\my-looma-plugins\hello-plugin\`），放入 `manifest.json` + `index.js`（可选 `styles.css` 及任意相对导入子模块）。
 2. 打开 Looma，按 `Ctrl+Shift+X` 打开「插件管理中心」→ 点击 **「加载本地外部插件目录」** → 选择该目录。
-3. 每次修改 `index.js`、`styles.css` 或 `manifest.json` 后，只需在插件管理中心点击该插件卡片上的 **「热重载」**，即可**无需重启软件**实时生效（多文件子模块自动破除 ESM 缓存）。
-4. 离线 `.zip` 分发：将插件目录打包为标准 `.zip`（根部含 `manifest.json` 或单层顶目录包裹），在插件市场 (`Ctrl+Shift+M`) 点击 **「本地 .zip 安装」** 即可导入到 `<UserData>/plugins/<plugin-id>/` 并免重启生效。
+3. 每次修改 `index.js`、`styles.css` 或 `manifest.json` 后，只需在插件管理中心点击该插件卡片上的 **「热重载」**，即可**无需重启软件**实时生效（通过 `looma-plugin://local/<id>/~g<N>/...` 自动破除多文件 ESM 缓存）。
+4. 离线 `.zip` 分发：将插件目录打包为标准 `.zip`（根部含 `manifest.json` 或单层顶目录包裹，自动忽略 macOS Finder 的 `__MACOSX/` 与 `._*`），在插件市场 (`Ctrl+Shift+M`) 点击 **「本地 .zip 安装」**，系统会先内存预检并展示权限确认卡，确认后经 SHA-256 复核落盘至 `<UserData>/plugins/<plugin-id>/` 并免重启生效。
 5. **上架官方插件市场（`Jasper-Zou/looma-registry`）**：
    - 将你的 `.zip` 发布到自己仓库的 GitHub Release 并计算 SHA-256（`sha256sum your.plugin-1.0.0.zip`）；
-   - 向 [Jasper-Zou/looma-registry](https://github.com/Jasper-Zou/looma-registry) 的 `registry.json` 提交 PR；
-   - 仓库自动化 CI (`validate-registry.yml`) 会校验 JSON 格式、下载 `.zip` 重算 SHA-256、检查防 Zip-Slip / 符号链接安全，并核对压缩包内 `manifest.json` 的 `id` / `version` / `capabilities` 与登记一致，合并后即对全球 Looma 用户可见。
+   - 向 [Jasper-Zou/looma-registry](https://github.com/Jasper-Zou/looma-registry) 的 `registry.json` 提交 PR（社区插件须设置 `"official": false`，且 `id` 不得以 `official.` 开头）；
+   - 仓库自动化 CI (`validate-registry.yml`) 会校验 JSON 格式、插件 ID 白名单、HTTPS 逐跳防重定向降级与抗私网 SSRF、下载 `.zip` 重算 SHA-256 与字节数、累计 20 MB ZIP 炸弹/防 Zip-Slip/防符号链接安检，并强验包内 `manifest.json` 的 `id` / `version` / `apiVersion` / `capabilities` / `main` / `styles` 全部存在且与登记一致，合并后即对全球 Looma 用户可见。
 
 ---
 
@@ -358,5 +375,5 @@ export default {
   1. **运行时 `manifest.capabilities` 权限代理**：外部插件在 `ctx` 层面受能力代理约束，未声明权限无法读取/写入 VFS、接管整壳、替换预览/滚动桥接服务、跨插件修改设置或操作 `PluginManagerToken` / `DesktopBridgeToken`。
   2. **一次性 Preload 桥回收**：宿主在启动瞬间即消费并封存底层 Electron IPC 桥接对象，避免外部插件通过 `window.loomaDesktop` 直调底层 IPC。
   3. **主进程 VFS 授权路径边界**：正式打包版本中，主进程强制校验所有文件读写仅落在用户通过原生对话框、拖拽或工作区显式授权的目录内，并用 `realpathSync` 阻断符号链接逃逸。
-  4. **插件市场安装器安检**：强制 HTTPS、20 MB / 500 文件上限、CRC-32 / 防 Zip-Slip / 防符号链接解包、强制 SHA-256 哈希核对、安装前权限确认卡、`.staging/` 原子替换及更新激活失败自动回滚。
+  4. **插件市场安装器安检**：强制逐跳手动 HTTPS 校验（防 HTTPS→HTTP 降级与私网/IPv6 SSRF）、20 MB 累计解压 / 500 文件上限、CRC-32 / 防 Zip-Slip / 防符号链接 / EOCD 注释长度校验解包、镜像回退循环内强制 SHA-256 核对、全链路权限确认卡（单装、批量更新与两段式本地 `.zip` TOCTOU 复核）、落盘强校 `expectedVersion` 与 `expectedCapabilities`、`.staging/` 原子替换及更新激活失败自动回滚。
 - **诚实边界说明**：零构建 ESM 外部插件运行在渲染进程主窗口上下文中（以便直接操作 DOM 与实时交互），因此当前权限体系定位于**「本地可信插件 + 协作式最小权限约束 + 市场溯源/哈希校验」**，而非抗恶意代码的硬进程沙箱。禁用内置的 `official.marketplace` 插件即可让 Looma 恢复 100% 离线模式。
