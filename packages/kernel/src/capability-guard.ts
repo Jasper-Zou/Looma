@@ -1,6 +1,8 @@
 import {
   DesktopBridgeToken,
   PluginManagerToken,
+  PreviewPaneProviderToken,
+  SplitScrollBridgeToken,
   VfsServiceToken,
   WorkbenchShellToken,
   type ICommandRegistry,
@@ -110,6 +112,9 @@ export function wrapContextWithCapabilities(base: PluginContext): PluginContext 
     }
     if (token.id === WorkbenchShellToken.id) {
       requireCap('ui.shell', 'register or override IWorkbenchShell');
+    }
+    if (token.id === PreviewPaneProviderToken.id || token.id === SplitScrollBridgeToken.id) {
+      requireCap('view.provider', `register or override "${token.id}"`);
     }
   };
 

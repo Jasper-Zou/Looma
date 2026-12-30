@@ -38,6 +38,148 @@ export interface IViewRegistry {
 }
 
 /**
+ * V1.1-M2: Pluggable Split Preview / Future WYSIWYG Preview-Side Editor Contract
+ * & Exact Source-Line Bidirectional Scroll Bridge.
+ */
+export type SplitPaneRole = 'editor' | 'preview';
+
+export interface PreviewBlockAnchor {
+  readonly startLine: number;
+  readonly endLine: number;
+  /** Top pixel coordinate relative to preview scroll content origin (0 = document top). */
+  readonly top: number;
+  readonly height: number;
+}
+
+export interface EditorLineMetrics {
+  readonly line: number;
+  readonly top: number;
+  readonly height: number;
+}
+
+export interface LocateScrollOptions {
+  readonly align?: 'top' | 'center';
+  readonly smooth?: boolean;
+  readonly highlight?: boolean;
+  readonly fraction?: number;
+}
+
+export interface EditorLocateScrollOptions extends LocateScrollOptions {
+  readonly focus?: boolean;
+  readonly moveCursor?: boolean;
+}
+
+export interface PreviewPaneHandle {
+  readonly scrollEl: unknown;
+  readonly articleEl: unknown;
+  scrollToLine(line: number, options?: LocateScrollOptions): void;
+  setScrollTop(scrollTop: number, smooth?: boolean): void;
+  setScrollRatio(ratio: number): void;
+  getBlockAnchors(): ReadonlyArray<PreviewBlockAnchor>;
+  flashLine?(line: number): void;
+}
+
+export interface PreviewPaneMountContext {
+  readonly container: unknown;
+  readonly docId: string;
+  readonly docPath: string | null;
+  readonly viewMode: 'live' | 'split' | 'source' | 'reading';
+  readonly content: string;
+  readonly onPreviewHandleChange: (handle: PreviewPaneHandle | null) => void;
+  readonly onEditingFocusChange: (editing: boolean) => void;
+  readonly onPreviewScroll?: (scrollTop: number) => void;
+  readonly onPreviewClick?: (info: {
+    readonly line: number;
+    readonly endLine: number;
+    readonly fraction: number;
+  }) => void;
+}
+
+export interface PreviewPaneMountInstance extends Disposable {
+  update?(next: {
+    readonly content: string;
+    readonly docPath: string | null;
+    readonly viewMode: 'live' | 'split' | 'source' | 'reading';
+  }): void;
+}
+
+/**
+ * Pluggable right-hand preview / WYSIWYG live-editor pane for Split & Reading modes.
+ * Any future preview-side live editing plugin can register a higher-priority provider
+ * via `ctx.services.register(PreviewPaneProviderToken, impl, { priority: 100 })`
+ * without replacing the left CodeMirror editor or rewriting the split container.
+ */
+export interface IPreviewPaneProvider {
+  readonly id: string;
+  readonly pluginId: string;
+  readonly displayName: string;
+  readonly supportsLiveEditing?: boolean;
+  mount(ctx: PreviewPaneMountContext): PreviewPaneMountInstance;
+}
+
+export interface SplitPaneSnapshot {
+  readonly docId: string;
+  readonly viewMode: 'live' | 'split' | 'source' | 'reading';
+  readonly totalLines: number;
+  readonly activeEditingPane: SplitPaneRole | null;
+  readonly editorScrollTop: number;
+  readonly editorMaxScroll: number;
+  readonly editorViewportHeight: number;
+  readonly previewScrollTop: number;
+  readonly previewMaxScroll: number;
+  readonly previewViewportHeight: number;
+}
+
+export interface SplitNavigateEvent {
+  readonly docId: string;
+  readonly line: number;
+  readonly source: 'outline' | 'command' | 'click';
+  readonly activeEditingPane: SplitPaneRole | null;
+  handled: boolean;
+}
+
+export interface ISplitScrollBridge {
+  getSnapshot(): SplitPaneSnapshot | null;
+  getActiveEditingPane(): SplitPaneRole | null;
+  reportEditingPane(pane: SplitPaneRole | null): void;
+  getEditorLineMetrics(line: number): EditorLineMetrics | null;
+  getEditorTopPosition(): {
+    readonly line: number;
+    readonly fraction: number;
+    readonly scrollTop: number;
+  } | null;
+  getPreviewBlockAnchors(): ReadonlyArray<PreviewBlockAnchor>;
+  scrollEditorToY(scrollTop: number, smooth?: boolean): void;
+  scrollEditorToLine(line: number, options?: EditorLocateScrollOptions): void;
+  scrollPreviewToY(scrollTop: number, smooth?: boolean): void;
+  scrollPreviewToLine(line: number, options?: LocateScrollOptions): void;
+  setBuiltinSyncSuppressed(suppressed: boolean): Disposable;
+  onEditorScroll(
+    listener: (info: { readonly docId: string; readonly scrollTop: number }) => void,
+  ): Disposable;
+  onPreviewScroll(
+    listener: (info: { readonly docId: string; readonly scrollTop: number }) => void,
+  ): Disposable;
+  onEditorClick(
+    listener: (info: {
+      readonly docId: string;
+      readonly line: number;
+      readonly fraction: number;
+    }) => void,
+  ): Disposable;
+  onPreviewClick(
+    listener: (info: {
+      readonly docId: string;
+      readonly line: number;
+      readonly endLine: number;
+      readonly fraction: number;
+    }) => void,
+  ): Disposable;
+  onNavigateToLine(listener: (event: SplitNavigateEvent) => void): Disposable;
+  onDidChange(listener: () => void): Disposable;
+}
+
+/**
  * F9: Workspace Profiles ("织机配方") — Complete Portable Snapshot.
  */
 export interface WorkspaceProfile {
@@ -231,3 +373,9 @@ export const ProfileServiceToken = createServiceToken<IProfileService>('looma.pr
 export const WorkspaceIndexToken =
   createServiceToken<IWorkspaceIndexService>('looma.workspace.index');
 export const DeepLinkServiceToken = createServiceToken<IDeepLinkService>('looma.deeplink');
+export const PreviewPaneProviderToken = createServiceToken<IPreviewPaneProvider>(
+  'looma.editor.preview-pane',
+);
+export const SplitScrollBridgeToken = createServiceToken<ISplitScrollBridge>(
+  'looma.editor.split-scroll',
+);

@@ -408,4 +408,28 @@ export const EDITOR_CM6_CSS = `
   background: rgba(245, 158, 11, 0.82);
   outline: 1px solid var(--looma-accent);
 }
+
+/* V1.1-M2 Click-to-Locate & Outline Jump soft accent pulse highlight */
+@keyframes looma-locate-pulse {
+  0% {
+    background-color: color-mix(in srgb, var(--looma-accent) 24%, transparent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--looma-accent) 45%, transparent);
+  }
+  70% {
+    background-color: color-mix(in srgb, var(--looma-accent) 12%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--looma-accent) 22%, transparent);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+.looma-cm-host .cm-looma-locate-flash {
+  border-radius: 5px;
+  animation: looma-locate-pulse 0.95s ease-out;
+}
+.looma-markdown .looma-locate-flash {
+  border-radius: 6px;
+  animation: looma-locate-pulse 0.95s ease-out;
+}
 `;

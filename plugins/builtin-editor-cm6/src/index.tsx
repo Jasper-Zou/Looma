@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { Compartment, EditorState, Transaction } from '@codemirror/state';
-import { EditorView, keymap, lineNumbers } from '@codemirror/view';
+import { Compartment, EditorState, StateEffect, StateField, Transaction } from '@codemirror/state';
+import { Decoration, type DecorationSet, EditorView, keymap, lineNumbers } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { bracketMatching, syntaxHighlighting } from '@codemirror/language';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
@@ -11,14 +11,28 @@ import {
   buildLinkInsertion,
   computeFenceMarker,
   DesktopBridgeToken,
+  PreviewPaneProviderToken,
+  SplitScrollBridgeToken,
   toDisposable,
+  type Disposable,
   type DocumentTransaction,
   type DocumentViewMode,
+  type EditorLineMetrics,
+  type EditorLocateScrollOptions,
   type IPlugin,
+  type IPreviewPaneProvider,
   type ISelectionBubbleItem,
   type ISlashMenuItem,
+  type ISplitScrollBridge,
+  type LocateScrollOptions,
   type PluginContext,
   type PluginManifest,
+  type PreviewBlockAnchor,
+  type PreviewPaneHandle,
+  type PreviewPaneMountInstance,
+  type SplitNavigateEvent,
+  type SplitPaneRole,
+  type SplitPaneSnapshot,
 } from '@looma/plugin-sdk';
 import { useLoomaRevision } from '@looma/ui-kit';
 import { EditorStateCache } from './editor-state-cache.ts';
@@ -34,11 +48,58 @@ import {
   searchHighlightField,
   setSearchHighlightsEffect,
 } from './live-preview.ts';
-import {
-  MarkdownPreviewPane,
-  type PreviewFindQuery,
-  type PreviewPaneHandle,
-} from './preview-pane.tsx';
+import { MarkdownPreviewPane, type PreviewFindQuery } from './preview-pane.tsx';
+
+const setLocateFlashLineEffect = StateEffect.define<number | null>();
+
+const locateFlashField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(deco, tr) {
+    let next = deco.map(tr.changes);
+    for (const eff of tr.effects) {
+      if (eff.is(setLocateFlashLineEffect)) {
+        const lineNo = eff.value;
+        if (lineNo === null || lineNo < 1 || lineNo > tr.state.doc.lines) {
+          next = Decoration.none;
+        } else {
+          const line = tr.state.doc.line(lineNo);
+          next = Decoration.set([
+            Decoration.line({ class: 'cm-looma-locate-flash' }).range(line.from),
+          ]);
+        }
+      }
+    }
+    return next;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+/**
+ * Compute minimal prefix/suffix text diff so external cross-pane live edits
+ * preserve CM6 cursor & undo stack cleanly instead of replacing [0..length].
+ */
+function computeMinimalDiff(
+  oldText: string,
+  newText: string,
+): { readonly from: number; readonly to: number; readonly insert: string } | null {
+  if (oldText === newText) return null;
+  let start = 0;
+  const minLen = Math.min(oldText.length, newText.length);
+  while (start < minLen && oldText.charCodeAt(start) === newText.charCodeAt(start)) {
+    start++;
+  }
+  let oldEnd = oldText.length;
+  let newEnd = newText.length;
+  while (
+    oldEnd > start &&
+    newEnd > start &&
+    oldText.charCodeAt(oldEnd - 1) === newText.charCodeAt(newEnd - 1)
+  ) {
+    oldEnd--;
+    newEnd--;
+  }
+  return { from: start, to: oldEnd, insert: newText.slice(start, newEnd) };
+}
 
 export const manifest: PluginManifest = {
   id: 'builtin.editor-cm6',
@@ -56,9 +117,15 @@ export const manifest: PluginManifest = {
 };
 
 interface EditorController {
+  readonly docId: string;
   getView(): EditorView | null;
+  getPreviewHandle(): PreviewPaneHandle | null;
   dispatchTransaction?(tx: DocumentTransaction): void;
-  goToLine(line: number): void;
+  goToLine(line: number, options?: { readonly source?: 'outline' | 'command' | 'click' }): void;
+  scrollEditorToLine(line: number, options?: EditorLocateScrollOptions): void;
+  scrollEditorToY(scrollTop: number, smooth?: boolean): void;
+  scrollPreviewToLine(line: number, options?: LocateScrollOptions): void;
+  scrollPreviewToY(scrollTop: number, smooth?: boolean): void;
   wrapSelection(prefix: string, suffix?: string, placeholder?: string): void;
   wrapInlineCode(): void;
   insertLink(): void;
@@ -73,6 +140,323 @@ interface EditorController {
     ranges: ReadonlyArray<{ from: number; to: number; active: boolean }>,
     queryState?: PreviewFindQuery & { activeIdx: number },
   ): void;
+}
+
+/**
+ * V1.1-M2 Public Split Scroll & Navigation Bridge (registered via SplitScrollBridgeToken).
+ * Enables external plugins (e.g. `official.split-scroll-sync`) and future WYSIWYG preview-side
+ * editors to coordinate strict source-line scroll alignment, click-to-locate, and outline routing.
+ */
+class SplitScrollBridgeImpl implements ISplitScrollBridge {
+  private activeEditingPane: SplitPaneRole | null = null;
+  private builtinSyncSuppressCount = 0;
+  private readonly editorScrollListeners = new Set<
+    (info: { readonly docId: string; readonly scrollTop: number }) => void
+  >();
+  private readonly previewScrollListeners = new Set<
+    (info: { readonly docId: string; readonly scrollTop: number }) => void
+  >();
+  private readonly editorClickListeners = new Set<
+    (info: { readonly docId: string; readonly line: number; readonly fraction: number }) => void
+  >();
+  private readonly previewClickListeners = new Set<
+    (info: {
+      readonly docId: string;
+      readonly line: number;
+      readonly endLine: number;
+      readonly fraction: number;
+    }) => void
+  >();
+  private readonly navigateListeners = new Set<(event: SplitNavigateEvent) => void>();
+  private readonly changeListeners = new Set<() => void>();
+
+  constructor(
+    private readonly ctx: PluginContext,
+    private readonly getActiveController: () => EditorController | null,
+  ) {}
+
+  isBuiltinSyncSuppressed(): boolean {
+    return this.builtinSyncSuppressCount > 0;
+  }
+
+  getActiveEditingPane(): SplitPaneRole | null {
+    return this.activeEditingPane;
+  }
+
+  reportEditingPane(pane: SplitPaneRole | null): void {
+    if (this.activeEditingPane === pane) return;
+    this.activeEditingPane = pane;
+    this.ctx.contextKeys.set('activeEditingPane', pane ?? '');
+    this.notifyChange();
+  }
+
+  getSnapshot(): SplitPaneSnapshot | null {
+    const doc = this.ctx.documents.getActiveDocument();
+    const ctrl = this.getActiveController();
+    if (!doc || !ctrl) return null;
+    const view = ctrl.getView();
+    const preview = ctrl.getPreviewHandle();
+    const editorScroller = view?.scrollDOM ?? null;
+    const previewScroller = (preview?.scrollEl as HTMLElement | null) ?? null;
+    return {
+      docId: doc.id,
+      viewMode: doc.viewMode,
+      totalLines: view ? view.state.doc.lines : Math.max(1, doc.content.split('\n').length),
+      activeEditingPane: this.activeEditingPane,
+      editorScrollTop: editorScroller ? editorScroller.scrollTop : 0,
+      editorMaxScroll: editorScroller
+        ? Math.max(0, editorScroller.scrollHeight - editorScroller.clientHeight)
+        : 0,
+      editorViewportHeight: editorScroller ? editorScroller.clientHeight : 0,
+      previewScrollTop: previewScroller ? previewScroller.scrollTop : 0,
+      previewMaxScroll: previewScroller
+        ? Math.max(0, previewScroller.scrollHeight - previewScroller.clientHeight)
+        : 0,
+      previewViewportHeight: previewScroller ? previewScroller.clientHeight : 0,
+    };
+  }
+
+  getEditorLineMetrics(line: number): EditorLineMetrics | null {
+    const view = this.getActiveController()?.getView();
+    if (!view) return null;
+    const clamped = Math.max(1, Math.min(view.state.doc.lines, Math.round(line)));
+    const lineObj = view.state.doc.line(clamped);
+    const block = view.lineBlockAt(lineObj.from);
+    const padTop = view.documentPadding.top;
+    return {
+      line: clamped,
+      top: padTop + block.top,
+      height: Math.max(1, block.height),
+    };
+  }
+
+  getEditorTopPosition(): {
+    readonly line: number;
+    readonly fraction: number;
+    readonly scrollTop: number;
+  } | null {
+    const view = this.getActiveController()?.getView();
+    if (!view) return null;
+    const scrollTop = view.scrollDOM.scrollTop;
+    const padTop = view.documentPadding.top;
+    const docHeightOffset = Math.max(0, scrollTop - padTop);
+    const block = view.lineBlockAtHeight(docHeightOffset);
+    const lineObj = view.state.doc.lineAt(block.from);
+    const fraction =
+      block.height > 0 ? Math.max(0, Math.min(1, (docHeightOffset - block.top) / block.height)) : 0;
+    return { line: lineObj.number, fraction, scrollTop };
+  }
+
+  getPreviewBlockAnchors(): ReadonlyArray<PreviewBlockAnchor> {
+    return this.getActiveController()?.getPreviewHandle()?.getBlockAnchors() ?? [];
+  }
+
+  scrollEditorToY(scrollTop: number, smooth = false): void {
+    this.getActiveController()?.scrollEditorToY(scrollTop, smooth);
+  }
+
+  scrollEditorToLine(line: number, options?: EditorLocateScrollOptions): void {
+    this.getActiveController()?.scrollEditorToLine(line, options);
+  }
+
+  scrollPreviewToY(scrollTop: number, smooth = false): void {
+    this.getActiveController()?.scrollPreviewToY(scrollTop, smooth);
+  }
+
+  scrollPreviewToLine(line: number, options?: LocateScrollOptions): void {
+    this.getActiveController()?.scrollPreviewToLine(line, options);
+  }
+
+  setBuiltinSyncSuppressed(suppressed: boolean): Disposable {
+    if (!suppressed) {
+      return toDisposable(() => {});
+    }
+    this.builtinSyncSuppressCount++;
+    this.notifyChange();
+    let released = false;
+    return toDisposable(() => {
+      if (released) return;
+      released = true;
+      this.builtinSyncSuppressCount = Math.max(0, this.builtinSyncSuppressCount - 1);
+      this.notifyChange();
+    });
+  }
+
+  onEditorScroll(
+    listener: (info: { readonly docId: string; readonly scrollTop: number }) => void,
+  ): Disposable {
+    this.editorScrollListeners.add(listener);
+    return toDisposable(() => this.editorScrollListeners.delete(listener));
+  }
+
+  onPreviewScroll(
+    listener: (info: { readonly docId: string; readonly scrollTop: number }) => void,
+  ): Disposable {
+    this.previewScrollListeners.add(listener);
+    return toDisposable(() => this.previewScrollListeners.delete(listener));
+  }
+
+  onEditorClick(
+    listener: (info: {
+      readonly docId: string;
+      readonly line: number;
+      readonly fraction: number;
+    }) => void,
+  ): Disposable {
+    this.editorClickListeners.add(listener);
+    return toDisposable(() => this.editorClickListeners.delete(listener));
+  }
+
+  onPreviewClick(
+    listener: (info: {
+      readonly docId: string;
+      readonly line: number;
+      readonly endLine: number;
+      readonly fraction: number;
+    }) => void,
+  ): Disposable {
+    this.previewClickListeners.add(listener);
+    return toDisposable(() => this.previewClickListeners.delete(listener));
+  }
+
+  onNavigateToLine(listener: (event: SplitNavigateEvent) => void): Disposable {
+    this.navigateListeners.add(listener);
+    return toDisposable(() => this.navigateListeners.delete(listener));
+  }
+
+  onDidChange(listener: () => void): Disposable {
+    this.changeListeners.add(listener);
+    return toDisposable(() => this.changeListeners.delete(listener));
+  }
+
+  emitEditorScroll(docId: string, scrollTop: number): void {
+    for (const fn of [...this.editorScrollListeners]) {
+      try {
+        fn({ docId, scrollTop });
+      } catch {
+        // Isolate external listener faults
+      }
+    }
+  }
+
+  emitPreviewScroll(docId: string, scrollTop: number): void {
+    for (const fn of [...this.previewScrollListeners]) {
+      try {
+        fn({ docId, scrollTop });
+      } catch {
+        // Isolate external listener faults
+      }
+    }
+  }
+
+  emitEditorClick(docId: string, line: number, fraction: number): void {
+    for (const fn of [...this.editorClickListeners]) {
+      try {
+        fn({ docId, line, fraction });
+      } catch {
+        // Isolate external listener faults
+      }
+    }
+  }
+
+  emitPreviewClick(docId: string, line: number, endLine: number, fraction: number): void {
+    for (const fn of [...this.previewClickListeners]) {
+      try {
+        fn({ docId, line, endLine, fraction });
+      } catch {
+        // Isolate external listener faults
+      }
+    }
+  }
+
+  emitNavigateToLine(event: SplitNavigateEvent): void {
+    for (const fn of [...this.navigateListeners]) {
+      try {
+        fn(event);
+      } catch {
+        // Isolate external listener faults
+      }
+    }
+  }
+
+  notifyChange(): void {
+    for (const fn of [...this.changeListeners]) {
+      try {
+        fn();
+      } catch {
+        // Isolate external listener faults
+      }
+    }
+  }
+}
+
+/**
+ * Host component for pluggable `IPreviewPaneProvider` (future WYSIWYG preview-side live editor).
+ */
+function CustomPreviewPaneHost({
+  provider,
+  docId,
+  docPath,
+  viewMode,
+  content,
+  previewHandleRef,
+  onEditingFocusChange,
+  onPreviewScroll,
+  onPreviewClick,
+}: {
+  readonly provider: IPreviewPaneProvider;
+  readonly docId: string;
+  readonly docPath: string | null;
+  readonly viewMode: DocumentViewMode;
+  readonly content: string;
+  readonly previewHandleRef: React.MutableRefObject<PreviewPaneHandle | null>;
+  readonly onEditingFocusChange: (editing: boolean) => void;
+  readonly onPreviewScroll: (scrollTop: number) => void;
+  readonly onPreviewClick: (info: {
+    readonly line: number;
+    readonly endLine: number;
+    readonly fraction: number;
+  }) => void;
+}): React.ReactElement {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const instRef = useRef<PreviewPaneMountInstance | null>(null);
+
+  useEffect(() => {
+    const el = hostRef.current;
+    if (!el) return;
+    const inst = provider.mount({
+      container: el,
+      docId,
+      docPath,
+      viewMode,
+      content,
+      onPreviewHandleChange: (h) => {
+        previewHandleRef.current = h;
+      },
+      onEditingFocusChange,
+      onPreviewScroll,
+      onPreviewClick,
+    });
+    instRef.current = inst;
+    return () => {
+      instRef.current = null;
+      previewHandleRef.current = null;
+      onEditingFocusChange(false);
+      inst.dispose();
+    };
+  }, [provider, docId]);
+
+  useEffect(() => {
+    instRef.current?.update?.({ content, docPath, viewMode });
+  }, [content, docPath, viewMode]);
+
+  return (
+    <div
+      ref={hostRef}
+      className="h-full w-full overflow-hidden"
+      data-looma-custom-preview={provider.id}
+    />
+  );
 }
 
 /**
@@ -127,18 +511,22 @@ function CodeMirrorWorkspaceView({
   controllersMap,
   compartmentsMap,
   stateCache,
+  scrollBridge,
 }: {
   readonly ctx: PluginContext;
   readonly docId: string;
   readonly controllersMap: Map<string, EditorController>;
   readonly compartmentsMap: Map<string, EditorCompartments>;
   readonly stateCache: EditorStateCache;
+  readonly scrollBridge: SplitScrollBridgeImpl;
 }): React.ReactElement {
   useLoomaRevision((cb) => ctx.documents.onDidChange(cb));
   useLoomaRevision((cb) => ctx.docExtensions.onDidChange(cb));
   useLoomaRevision((cb) => ctx.config.onDidChange(cb));
+  useLoomaRevision((cb) => ctx.services.onDidChange(PreviewPaneProviderToken, cb));
 
   const doc = ctx.documents.getDocument(docId);
+  const customPreviewProvider = ctx.services.tryGet(PreviewPaneProviderToken) ?? null;
   const cmHostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const localControllerRef = useRef<EditorController | null>(null);
@@ -146,6 +534,8 @@ function CodeMirrorWorkspaceView({
   const previewHandleRef = useRef<PreviewPaneHandle | null>(null);
   const expandedBlocksRef = useRef<Set<number>>(new Set());
   const syncingFromModelRef = useRef(false);
+  const editorFlashTimerRef = useRef<number | null>(null);
+  const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
 
   const [splitRatio, setSplitRatio] = useState(0.5);
   const [slashState, setSlashState] = useState<{
@@ -219,10 +609,41 @@ function CodeMirrorWorkspaceView({
       EditorView.domEventHandlers({
         focus: () => {
           ctx.contextKeys.set('editorFocus', true);
+          scrollBridge.reportEditingPane('editor');
         },
         blur: () => {
           ctx.contextKeys.set('editorFocus', false);
+          if (scrollBridge.getActiveEditingPane() === 'editor') {
+            scrollBridge.reportEditingPane(null);
+          }
           window.setTimeout(() => setBubbleState(null), 160);
+        },
+        mousedown: (event) => {
+          if (event.button === 0) {
+            pointerDownPosRef.current = { x: event.clientX, y: event.clientY };
+          }
+          return false;
+        },
+        click: (event, view) => {
+          if (event.button !== 0) return false;
+          const down = pointerDownPosRef.current;
+          pointerDownPosRef.current = null;
+          if (
+            down &&
+            (Math.abs(event.clientX - down.x) > 4 || Math.abs(event.clientY - down.y) > 4)
+          ) {
+            return false;
+          }
+          if (!view.state.selection.main.empty) return false;
+          const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
+          if (pos === null) return false;
+          const lineObj = view.state.doc.lineAt(pos);
+          const block = view.lineBlockAt(lineObj.from);
+          const docY = event.clientY - view.documentTop;
+          const fraction =
+            block.height > 0 ? Math.max(0, Math.min(1, (docY - block.top) / block.height)) : 0;
+          scrollBridge.emitEditorClick(docId, lineObj.number, fraction);
+          return false;
         },
         // Clipboard image paste -> save asset & insert standard Markdown image!
         paste: (event, view) => {
@@ -332,6 +753,7 @@ function CodeMirrorWorkspaceView({
       markdown({ base: markdownLanguage, codeLanguages: languages }),
       syntaxHighlighting(loomaHighlightStyle, { fallback: true }),
       searchHighlightField,
+      locateFlashField,
       blockComp.of(makeBlockField()),
       gutterComp.of(createPluginGutterExtension(ctx, docId)),
       wrapComp.of(lineWrap ? EditorView.lineWrapping : []),
@@ -402,12 +824,15 @@ function CodeMirrorWorkspaceView({
       view.scrollDOM.scrollTop = currentDoc.scrollTop;
     }
 
-    // Split-mode proportional scroll sync & dismiss stale floating bubble on scroll (Fixes P2-3 & P2-6)
+    // Split-mode scroll bridge broadcast + fallback proportional sync when no scroll plugin takes over
     const onEditorScroll = (): void => {
       setBubbleState(null);
       setSlashState(null);
-      const maxScroll = Math.max(1, view.scrollDOM.scrollHeight - view.scrollDOM.clientHeight);
-      previewHandleRef.current?.setScrollRatio(view.scrollDOM.scrollTop / maxScroll);
+      scrollBridge.emitEditorScroll(docId, view.scrollDOM.scrollTop);
+      if (!scrollBridge.isBuiltinSyncSuppressed()) {
+        const maxScroll = Math.max(1, view.scrollDOM.scrollHeight - view.scrollDOM.clientHeight);
+        previewHandleRef.current?.setScrollRatio(view.scrollDOM.scrollTop / maxScroll);
+      }
     };
     view.scrollDOM.addEventListener('scroll', onEditorScroll, { passive: true });
 
@@ -426,8 +851,60 @@ function CodeMirrorWorkspaceView({
     const extSub = ctx.docExtensions.onDidChange(refreshWidgets);
     const i18nSub = ctx.i18n.onDidChange(refreshWidgets);
 
+    const flashEditorLine = (lineNo: number): void => {
+      view.dispatch({ effects: setLocateFlashLineEffect.of(lineNo) });
+      if (editorFlashTimerRef.current) window.clearTimeout(editorFlashTimerRef.current);
+      editorFlashTimerRef.current = window.setTimeout(() => {
+        editorFlashTimerRef.current = null;
+        if (viewRef.current === view) {
+          view.dispatch({ effects: setLocateFlashLineEffect.of(null) });
+        }
+      }, 980);
+    };
+
+    const scrollEditorToYImpl = (scrollTop: number, smooth = false): void => {
+      const max = Math.max(0, view.scrollDOM.scrollHeight - view.scrollDOM.clientHeight);
+      const clamped = Math.max(0, Math.min(max, Math.round(scrollTop)));
+      if (smooth) {
+        view.scrollDOM.scrollTo({ top: clamped, behavior: 'smooth' });
+      } else {
+        view.scrollDOM.scrollTop = clamped;
+      }
+    };
+
+    const scrollEditorToLineImpl = (lineNo: number, options?: EditorLocateScrollOptions): void => {
+      const clamped = Math.max(1, Math.min(view.state.doc.lines, Math.round(lineNo)));
+      const line = view.state.doc.line(clamped);
+      const align = options?.align ?? 'center';
+      const smooth = Boolean(options?.smooth);
+      const moveCursor = options?.moveCursor !== false;
+      const focus = options?.focus !== false;
+      const block = view.lineBlockAt(line.from);
+      const padTop = view.documentPadding.top;
+      const frac =
+        typeof options?.fraction === 'number' ? Math.max(0, Math.min(1, options.fraction)) : 0;
+      const focusY = padTop + block.top + frac * block.height;
+      const targetTop =
+        align === 'center'
+          ? Math.max(0, focusY - view.scrollDOM.clientHeight * 0.42)
+          : Math.max(0, padTop + block.top - 16);
+
+      if (moveCursor) {
+        view.dispatch({ selection: { anchor: line.from } });
+      }
+      scrollEditorToYImpl(targetTop, smooth);
+      if (options?.highlight) {
+        flashEditorLine(clamped);
+      }
+      if (focus) {
+        view.focus();
+      }
+    };
+
     const ctrl: EditorController = {
+      docId,
       getView: () => viewRef.current,
+      getPreviewHandle: () => previewHandleRef.current,
       dispatchTransaction(tx: DocumentTransaction) {
         view.dispatch({
           changes: tx.changes.map((c) => ({ from: c.from, to: c.to, insert: c.insert })),
@@ -437,14 +914,73 @@ function CodeMirrorWorkspaceView({
           annotations: tx.addToHistory === false ? Transaction.addToHistory.of(false) : undefined,
         });
       },
-      goToLine(lineNo: number) {
-        const clamped = Math.max(1, Math.min(view.state.doc.lines, lineNo));
-        const line = view.state.doc.line(clamped);
-        view.dispatch({
-          selection: { anchor: line.from },
-          effects: EditorView.scrollIntoView(line.from, { y: 'center' }),
+      scrollEditorToY: scrollEditorToYImpl,
+      scrollEditorToLine: scrollEditorToLineImpl,
+      scrollPreviewToY(scrollTop: number, smooth = false) {
+        previewHandleRef.current?.setScrollTop(scrollTop, smooth);
+      },
+      scrollPreviewToLine(lineNo: number, options?: LocateScrollOptions) {
+        previewHandleRef.current?.scrollToLine(lineNo, options);
+      },
+      goToLine(lineNo: number, options?: { readonly source?: 'outline' | 'command' | 'click' }) {
+        const source = options?.source ?? 'command';
+        const activePane = scrollBridge.getActiveEditingPane();
+        const navEvent: SplitNavigateEvent = {
+          docId,
+          line: lineNo,
+          source,
+          activeEditingPane: activePane,
+          handled: false,
+        };
+        scrollBridge.emitNavigateToLine(navEvent);
+        if (navEvent.handled) return;
+
+        const curMode = ctx.documents.getDocument(docId)?.viewMode ?? 'live';
+        if (curMode === 'split' && source === 'outline') {
+          if (activePane === 'preview') {
+            previewHandleRef.current?.scrollToLine(lineNo, {
+              align: 'center',
+              smooth: true,
+              highlight: true,
+            });
+            return;
+          }
+          if (activePane === 'editor') {
+            scrollEditorToLineImpl(lineNo, {
+              align: 'center',
+              smooth: true,
+              moveCursor: true,
+              focus: true,
+              highlight: true,
+            });
+            if (!scrollBridge.isBuiltinSyncSuppressed()) {
+              previewHandleRef.current?.scrollToLine(lineNo, { align: 'center', smooth: true });
+            }
+            return;
+          }
+          // Neither side is actively being edited -> jump BOTH sides!
+          scrollEditorToLineImpl(lineNo, {
+            align: 'center',
+            smooth: true,
+            moveCursor: true,
+            focus: false,
+            highlight: true,
+          });
+          previewHandleRef.current?.scrollToLine(lineNo, {
+            align: 'center',
+            smooth: true,
+            highlight: true,
+          });
+          return;
+        }
+
+        scrollEditorToLineImpl(lineNo, {
+          align: 'center',
+          smooth: false,
+          moveCursor: true,
+          focus: true,
+          highlight: source === 'outline',
         });
-        view.focus();
       },
       wrapSelection(prefix: string, suffix = prefix, placeholder = '文本') {
         const sel = view.state.selection.main;
@@ -673,6 +1209,10 @@ function CodeMirrorWorkspaceView({
       view.scrollDOM.removeEventListener('scroll', onEditorScroll);
       extSub.dispose();
       i18nSub.dispose();
+      if (editorFlashTimerRef.current) {
+        window.clearTimeout(editorFlashTimerRef.current);
+        editorFlashTimerRef.current = null;
+      }
       if (controllersMap.get(docId) === ctrl) controllersMap.delete(docId);
       if (localControllerRef.current === ctrl) localControllerRef.current = null;
       viewRef.current = null;
@@ -680,7 +1220,13 @@ function CodeMirrorWorkspaceView({
     };
   }, [docId, viewMode === 'reading']);
 
-  // Keep external disk reloads in sync with live CM6 view
+  // Reset activeEditingPane cleanly whenever user switches to a different document
+  useEffect(() => {
+    scrollBridge.reportEditingPane(null);
+    scrollBridge.notifyChange();
+  }, [docId, viewMode, scrollBridge]);
+
+  // Keep external disk reloads & cross-pane live edits in sync with live CM6 view
   useEffect(() => {
     const view = viewRef.current;
     if (!view || !doc || syncingFromModelRef.current) return;
@@ -688,15 +1234,19 @@ function CodeMirrorWorkspaceView({
     if (currentText !== doc.content) {
       syncingFromModelRef.current = true;
       try {
-        // B-06: Disk reloads / external model sync must NOT pollute CM6 undo history;
-        // reset history compartment on clean disk reload so Ctrl+Z cannot revert to stale dirty text.
-        view.dispatch({
-          changes: { from: 0, to: currentText.length, insert: doc.content },
-          effects: !doc.dirty ? historyComp.reconfigure([]) : undefined,
-          annotations: Transaction.addToHistory.of(false),
-        });
+        const diff = computeMinimalDiff(currentText, doc.content);
+        if (!diff) return;
+        // B-06: Clean disk reloads reset CM6 undo history so Ctrl+Z cannot revert to stale dirty text;
+        // live cross-pane edits (doc.dirty === true) apply a minimal diff WITHOUT wiping CM6 undo history!
         if (!doc.dirty) {
+          view.dispatch({
+            changes: diff,
+            effects: historyComp.reconfigure([]),
+            annotations: Transaction.addToHistory.of(false),
+          });
           view.dispatch({ effects: historyComp.reconfigure(history()) });
+        } else {
+          view.dispatch({ changes: diff });
         }
       } finally {
         syncingFromModelRef.current = false;
@@ -708,9 +1258,23 @@ function CodeMirrorWorkspaceView({
   useEffect(() => {
     if (viewMode !== 'reading') return;
     const readingCtrl: EditorController = {
+      docId,
       getView: () => null,
-      goToLine(lineNo: number) {
-        previewHandleRef.current?.scrollToLine(lineNo);
+      getPreviewHandle: () => previewHandleRef.current,
+      goToLine(lineNo: number, options?: { readonly source?: 'outline' | 'command' | 'click' }) {
+        previewHandleRef.current?.scrollToLine(lineNo, {
+          align: 'top',
+          smooth: true,
+          highlight: options?.source === 'outline',
+        });
+      },
+      scrollEditorToLine() {},
+      scrollEditorToY() {},
+      scrollPreviewToLine(lineNo: number, options?: LocateScrollOptions) {
+        previewHandleRef.current?.scrollToLine(lineNo, options);
+      },
+      scrollPreviewToY(scrollTop: number, smooth = false) {
+        previewHandleRef.current?.setScrollTop(scrollTop, smooth);
       },
       wrapSelection() {},
       wrapInlineCode() {},
@@ -809,9 +1373,31 @@ function CodeMirrorWorkspaceView({
     window.addEventListener('mouseup', onUp);
   };
 
-  if (!doc) return <div />;
-
-  if (viewMode === 'reading') {
+  const renderPreviewPane = (): React.ReactElement => {
+    if (!doc) return <div />;
+    if (customPreviewProvider) {
+      return (
+        <CustomPreviewPaneHost
+          provider={customPreviewProvider}
+          docId={doc.id}
+          docPath={doc.filePath}
+          viewMode={viewMode}
+          content={doc.content}
+          previewHandleRef={previewHandleRef}
+          onEditingFocusChange={(editing) => {
+            if (editing) {
+              scrollBridge.reportEditingPane('preview');
+            } else if (scrollBridge.getActiveEditingPane() === 'preview') {
+              scrollBridge.reportEditingPane(null);
+            }
+          }}
+          onPreviewScroll={(scrollTop) => scrollBridge.emitPreviewScroll(doc.id, scrollTop)}
+          onPreviewClick={(info) =>
+            scrollBridge.emitPreviewClick(doc.id, info.line, info.endLine, info.fraction)
+          }
+        />
+      );
+    }
     return (
       <MarkdownPreviewPane
         ctx={ctx}
@@ -822,8 +1408,18 @@ function CodeMirrorWorkspaceView({
         findQuery={previewFind ?? undefined}
         findActiveIdx={previewFind?.activeIdx}
         previewHandleRef={previewHandleRef}
+        onPreviewScroll={(scrollTop) => scrollBridge.emitPreviewScroll(doc.id, scrollTop)}
+        onPreviewClick={(info) =>
+          scrollBridge.emitPreviewClick(doc.id, info.line, info.endLine, info.fraction)
+        }
       />
     );
+  };
+
+  if (!doc) return <div />;
+
+  if (viewMode === 'reading') {
+    return renderPreviewPane();
   }
 
   const handleEditorContextMenu = (e: React.MouseEvent<HTMLDivElement>): void => {
@@ -870,18 +1466,7 @@ function CodeMirrorWorkspaceView({
             className="w-1 shrink-0 cursor-col-resize transition-colors hover:bg-[var(--looma-accent)]"
             style={{ background: 'var(--looma-border-subtle)' }}
           />
-          <div className="min-w-0 flex-1 overflow-hidden">
-            <MarkdownPreviewPane
-              ctx={ctx}
-              docId={doc.id}
-              viewMode={viewMode}
-              content={doc.content}
-              docPath={doc.filePath}
-              findQuery={previewFind ?? undefined}
-              findActiveIdx={previewFind?.activeIdx}
-              previewHandleRef={previewHandleRef}
-            />
-          </div>
+          <div className="min-w-0 flex-1 overflow-hidden">{renderPreviewPane()}</div>
         </>
       )}
 
@@ -1030,6 +1615,14 @@ export const plugin: IPlugin = {
       return controllersMap.values().next().value ?? null;
     };
 
+    const scrollBridge = new SplitScrollBridgeImpl(ctx, getActiveController);
+    ctx.subscriptions.add(
+      ctx.services.register(SplitScrollBridgeToken, scrollBridge, {
+        pluginId: manifest.id,
+        priority: 0,
+      }),
+    );
+
     // Route Plane C unified DocumentTransactions to the exact mounted CM6 instance for `tx.docId`
     ctx.subscriptions.add(
       ctx.docExtensions.setTransactionDispatcher((tx: DocumentTransaction) => {
@@ -1078,6 +1671,7 @@ export const plugin: IPlugin = {
               controllersMap={controllersMap}
               compartmentsMap={compartmentsMap}
               stateCache={stateCache}
+              scrollBridge={scrollBridge}
             />,
           );
           return toDisposable(() => {
@@ -1192,8 +1786,14 @@ export const plugin: IPlugin = {
     ctx.subscriptions.add(
       ctx.commands.register(
         { id: 'editor.goToLine', title: '跳转到指定行', category: '编辑', when: 'hasActiveDoc' },
-        (lineNo: unknown) => {
-          if (typeof lineNo === 'number') getActiveController()?.goToLine(lineNo);
+        (lineNo: unknown, optsArg?: unknown) => {
+          if (typeof lineNo === 'number') {
+            const opts =
+              optsArg && typeof optsArg === 'object'
+                ? (optsArg as { readonly source?: 'outline' | 'command' | 'click' })
+                : undefined;
+            getActiveController()?.goToLine(lineNo, opts);
+          }
         },
         manifest.id,
       ),

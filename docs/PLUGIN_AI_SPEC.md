@@ -162,6 +162,15 @@ export default {
 
 - **多文件 / 多视角视图（`IViewProvider`）**：
   `ctx.views.register({ id, pluginId, displayName, supportedExtensions: ['.md'] /* 或 ['.csv', '.draw.svg'] */, priority?, mount({ container, doc }) => Disposable })`
+- **可插拔分屏右侧渲染 / 实时编辑视图（`IPreviewPaneProvider`，V1.1-M2）**：
+  - 声明 `'view.provider'` 权限后，可通过 `ctx.services.register({ id: 'looma.editor.preview-pane' }, provider, { pluginId, priority: 100 })` 接管左右分屏与纯阅读模式的右侧面板（同时保留左侧 CodeMirror 编辑器），并在获得编辑焦点时通过 `onEditingFocusChange(true)` 上报活跃编辑侧，通过 `ctx.docExtensions.dispatchTransaction` 走增量无损同步回文档模型。
+- **分屏精准滚动与定位桥接（`ISplitScrollBridge`，V1.1-M2）**：
+  - 通过 `const bridge = ctx.services.tryGet({ id: 'looma.editor.split-scroll' })` 探测（只读消费无需特权权限），获取：
+    - `getSnapshot()` / `getActiveEditingPane()` / `reportEditingPane('editor'|'preview'|null)`
+    - `getEditorLineMetrics(line)` / `getEditorTopPosition()` / `getPreviewBlockAnchors()`（对应全块级 `[data-looma-line, data-looma-line-end]` 锚点）
+    - `scrollEditorToY` / `scrollEditorToLine` / `scrollPreviewToY` / `scrollPreviewToLine`
+    - `setBuiltinSyncSuppressed(true)`（返回 RAII `Disposable`）
+    - `onEditorScroll` / `onPreviewScroll` / `onEditorClick` / `onPreviewClick` / `onNavigateToLine`（可接管左侧栏大纲跳转路由）
 - **4 阶段 Markdown 预览管线**：
   `ctx.markdownPipeline.registerHook({ id, pluginId, stage: 'pre-parse'|'ast-transform'|'widget-render'|'post-sanitize', priority?, transform(input, { docId, docPath, meta }) => string })`
 - **五层样式令牌与主题扩展（F1）**：
@@ -330,19 +339,24 @@ export default {
 
 ---
 
-## 6. 本地调试与热重载流程（F8）
+## 6. 本地调试、离线打包与上架 GitHub 插件市场（F8 + V1.1）
 
-1. 在本地新建插件目录（如 `D:\my-looma-plugins\hello-plugin\`），放入 `manifest.json` + `index.js`（可选 `styles.css`）。
+1. 在本地新建插件目录（如 `D:\my-looma-plugins\hello-plugin\`），放入 `manifest.json` + `index.js`（可选 `styles.css` 及任意相对导入子模块）。
 2. 打开 Looma，按 `Ctrl+Shift+X` 打开「插件管理中心」→ 点击 **「加载本地外部插件目录」** → 选择该目录。
-3. 每次修改 `index.js`、`styles.css` 或 `manifest.json` 后，只需在插件管理中心点击该插件卡片上的 **「热重载」**，即可**无需重启软件**实时生效。
-4. 生产安装位置：复制到 `<UserData>/plugins/<plugin-id>/`（安装版与绿色便携版 `UserData/plugins/` 通用），Looma 启动时将自动扫描发现；未来的 V1.1 插件市场插件也将直接安装到此目录。
+3. 每次修改 `index.js`、`styles.css` 或 `manifest.json` 后，只需在插件管理中心点击该插件卡片上的 **「热重载」**，即可**无需重启软件**实时生效（多文件子模块自动破除 ESM 缓存）。
+4. 离线 `.zip` 分发：将插件目录打包为标准 `.zip`（根部含 `manifest.json` 或单层顶目录包裹），在插件市场 (`Ctrl+Shift+M`) 点击 **「本地 .zip 安装」** 即可导入到 `<UserData>/plugins/<plugin-id>/` 并免重启生效。
+5. **上架官方插件市场（`Jasper-Zou/looma-registry`）**：
+   - 将你的 `.zip` 发布到自己仓库的 GitHub Release 并计算 SHA-256（`sha256sum your.plugin-1.0.0.zip`）；
+   - 向 [Jasper-Zou/looma-registry](https://github.com/Jasper-Zou/looma-registry) 的 `registry.json` 提交 PR；
+   - 仓库自动化 CI (`validate-registry.yml`) 会校验 JSON 格式、下载 `.zip` 重算 SHA-256、检查防 Zip-Slip / 符号链接安全，并核对压缩包内 `manifest.json` 的 `id` / `version` / `capabilities` 与登记一致，合并后即对全球 Looma 用户可见。
 
 ---
 
 ## 7. 安全边界与信任模型说明
 
-- **三层防御架构**：
-  1. **运行时 `manifest.capabilities` 权限代理**：外部插件在 `ctx` 层面受能力代理约束，未声明权限无法读取/写入 VFS、接管整壳、跨插件修改设置或操作 `PluginManagerToken` / `DesktopBridgeToken`。
+- **四层防御架构**：
+  1. **运行时 `manifest.capabilities` 权限代理**：外部插件在 `ctx` 层面受能力代理约束，未声明权限无法读取/写入 VFS、接管整壳、替换预览/滚动桥接服务、跨插件修改设置或操作 `PluginManagerToken` / `DesktopBridgeToken`。
   2. **一次性 Preload 桥回收**：宿主在启动瞬间即消费并封存底层 Electron IPC 桥接对象，避免外部插件通过 `window.loomaDesktop` 直调底层 IPC。
   3. **主进程 VFS 授权路径边界**：正式打包版本中，主进程强制校验所有文件读写仅落在用户通过原生对话框、拖拽或工作区显式授权的目录内，并用 `realpathSync` 阻断符号链接逃逸。
-- **诚实边界说明**：零构建 ESM 外部插件运行在渲染进程主窗口上下文中（以便直接操作 DOM 与实时交互），因此当前权限体系定位于**「本地可信插件 + 协作式最小权限约束」**，而非抗恶意代码的硬进程沙箱。建议仅安装来自可信仓库或经你自己审阅的本地插件；V1.1 官方插件市场将配套提供仓库溯源、SHA-256 校验与权限确认提示。
+  4. **插件市场安装器安检**：强制 HTTPS、20 MB / 500 文件上限、CRC-32 / 防 Zip-Slip / 防符号链接解包、强制 SHA-256 哈希核对、安装前权限确认卡、`.staging/` 原子替换及更新激活失败自动回滚。
+- **诚实边界说明**：零构建 ESM 外部插件运行在渲染进程主窗口上下文中（以便直接操作 DOM 与实时交互），因此当前权限体系定位于**「本地可信插件 + 协作式最小权限约束 + 市场溯源/哈希校验」**，而非抗恶意代码的硬进程沙箱。禁用内置的 `official.marketplace` 插件即可让 Looma 恢复 100% 离线模式。

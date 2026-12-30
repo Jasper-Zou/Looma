@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { marked, type Token } from 'marked';
+import { marked, type Token, type Tokens } from 'marked';
 import DOMPurify from 'dompurify';
 import {
   DesktopBridgeToken,
@@ -7,17 +7,171 @@ import {
   WorkspaceServiceToken,
   extractFootnotes,
   extractFrontmatter,
-  extractHeadings,
   normalizePathKey,
   parseFenceTransition,
   type DocumentViewMode,
   type FootnoteDefinition,
+  type LocateScrollOptions,
   type PluginContext,
+  type PreviewBlockAnchor,
+  type PreviewPaneHandle,
 } from '@looma/plugin-sdk';
 import { useLoomaRevision } from '@looma/ui-kit';
 
+export type { PreviewPaneHandle };
+
 // Configure strict GFM with breaks:false (MarkPad Invariant #1: hard break requires two trailing spaces)
 marked.setOptions({ gfm: true, breaks: false });
+
+type AnnotatedToken = Token & {
+  loomaLine?: number;
+  loomaLineEnd?: number;
+  loomaTableLines?: { readonly header: number; readonly rows: ReadonlyArray<number> };
+};
+
+function buildLineStarts(text: string): number[] {
+  const starts: number[] = [0];
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) starts.push(i + 1);
+  }
+  return starts;
+}
+
+function offsetToLine(lineStarts: ReadonlyArray<number>, offset: number, baseLine: number): number {
+  let lo = 0;
+  let hi = lineStarts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (lineStarts[mid]! <= offset) lo = mid;
+    else hi = mid - 1;
+  }
+  return baseLine + lo;
+}
+
+function computeSpanForRaw(
+  raw: string,
+  startOffset: number,
+  lineStarts: ReadonlyArray<number>,
+  baseLine: number,
+): { readonly startLine: number; readonly endLine: number } {
+  let lead = 0;
+  while (lead < raw.length && (raw[lead] === '\n' || raw[lead] === '\r')) lead++;
+  let trail = raw.length;
+  while (trail > lead && (raw[trail - 1] === '\n' || raw[trail - 1] === '\r')) trail--;
+  const startLine = offsetToLine(lineStarts, startOffset + lead, baseLine);
+  const endOffset = trail > lead ? startOffset + trail - 1 : startOffset + lead;
+  const endLine = Math.max(startLine, offsetToLine(lineStarts, endOffset, baseLine));
+  return { startLine, endLine };
+}
+
+function stripBlockquotePrefixWithLines(
+  raw: string,
+  startLine: number,
+): {
+  readonly stripped: string;
+  readonly lineNumbers: number[];
+} {
+  const rawLines = raw.split('\n');
+  const outLines: string[] = [];
+  const lineNumbers: number[] = [];
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i]!;
+    outLines.push(line.replace(/^ {0,3}> ?/, ''));
+    lineNumbers.push(startLine + i);
+  }
+  return { stripped: outLines.join('\n'), lineNumbers };
+}
+
+/**
+ * Walk `marked.lexer` tokens and stamp exact 1-based `[loomaLine, loomaLineEnd]` source lines
+ * onto every block (headings, paragraphs, code blocks, blockquotes, list items, table rows, hr, html).
+ */
+export function annotateTokensWithSourceLines(
+  tokens: ReadonlyArray<Token>,
+  sourceText: string,
+  baseLine: number,
+  lineMap?: ReadonlyArray<number>,
+): void {
+  const lineStarts = buildLineStarts(sourceText);
+  const mapLine = (relLine: number): number => {
+    if (!lineMap) return relLine;
+    const idx = Math.max(0, Math.min(lineMap.length - 1, relLine - baseLine));
+    return lineMap[idx] ?? relLine;
+  };
+
+  let cursor = 0;
+  for (const rawTok of tokens) {
+    const tok = rawTok as AnnotatedToken;
+    const raw = typeof tok.raw === 'string' ? tok.raw : '';
+    let pos = raw ? sourceText.indexOf(raw, cursor) : cursor;
+    if (pos < 0) pos = cursor;
+    if (raw) cursor = pos + raw.length;
+
+    const span = computeSpanForRaw(raw, pos, lineStarts, baseLine);
+    const startLine = mapLine(span.startLine);
+    const endLine = mapLine(span.endLine);
+    tok.loomaLine = startLine;
+    tok.loomaLineEnd = endLine;
+
+    if (tok.type === 'list') {
+      const listTok = tok as Tokens.List & AnnotatedToken;
+      let itemCursor = 0;
+      for (const item of listTok.items) {
+        const itemRaw = item.raw ?? '';
+        let itemPos = itemRaw ? raw.indexOf(itemRaw, itemCursor) : itemCursor;
+        if (itemPos < 0) itemPos = itemCursor;
+        if (itemRaw) itemCursor = itemPos + itemRaw.length;
+        const itemSpan = computeSpanForRaw(itemRaw, pos + itemPos, lineStarts, baseLine);
+        const annotatedItem = item as Tokens.ListItem & AnnotatedToken;
+        annotatedItem.loomaLine = mapLine(itemSpan.startLine);
+        annotatedItem.loomaLineEnd = mapLine(itemSpan.endLine);
+
+        // Recursively annotate nested sub-lists or block children inside list items
+        if (Array.isArray(item.tokens) && item.tokens.length > 0) {
+          const itemRelBase = itemSpan.startLine;
+          const itemLineCount = Math.max(1, itemSpan.endLine - itemSpan.startLine + 1);
+          const itemLineMap = Array.from({ length: itemLineCount }, (_, i) =>
+            mapLine(itemRelBase + i),
+          );
+          const cleanItemText = itemRaw
+            .replace(/^\n+/, '')
+            .replace(/^(?: {0,3}(?:[-+*]|\d+[.)]) +(?:\[[ xX]\] )?)/, '');
+          annotateTokensWithSourceLines(item.tokens, cleanItemText, 1, itemLineMap);
+        }
+      }
+    } else if (tok.type === 'table') {
+      const tableTok = tok as Tokens.Table & AnnotatedToken;
+      const headerLine = startLine;
+      const rowLines: number[] = [];
+      for (let r = 0; r < tableTok.rows.length; r++) {
+        rowLines.push(Math.min(endLine, startLine + 2 + r));
+      }
+      tableTok.loomaTableLines = { header: headerLine, rows: rowLines };
+    } else if (tok.type === 'blockquote') {
+      const bqTok = tok as Tokens.Blockquote & AnnotatedToken;
+      if (Array.isArray(bqTok.tokens) && bqTok.tokens.length > 0) {
+        let leadNl = 0;
+        while (leadNl < raw.length && raw[leadNl] === '\n') leadNl++;
+        const trimmedRaw = raw.slice(leadNl);
+        const { stripped, lineNumbers } = stripBlockquotePrefixWithLines(trimmedRaw, startLine);
+        annotateTokensWithSourceLines(bqTok.tokens, stripped, 1, lineNumbers);
+      }
+    }
+  }
+}
+
+function lineAttrsOf(tok: unknown): string {
+  const t = tok as AnnotatedToken | undefined;
+  if (typeof t?.loomaLine !== 'number') return '';
+  const end = typeof t.loomaLineEnd === 'number' ? t.loomaLineEnd : t.loomaLine;
+  return ` data-looma-line="${t.loomaLine}" data-looma-line-end="${end}"`;
+}
+
+function injectAttrsOnRootTag(html: string, tagName: string, attrs: string): string {
+  if (!attrs) return html;
+  const re = new RegExp(`^<(${tagName})(\\s|>|\\/)`, 'i');
+  return html.replace(re, `<$1${attrs}$2`);
+}
 
 function escapeHtml(raw: string): string {
   return raw
@@ -299,11 +453,6 @@ export interface PreviewFindQuery {
   readonly wholeWord: boolean;
 }
 
-export interface PreviewPaneHandle {
-  scrollToLine(line: number): void;
-  setScrollRatio(ratio: number): void;
-}
-
 const MAX_IMAGE_CACHE_ENTRIES = 150;
 const localImageDataUrlCache = new Map<string, string>();
 
@@ -333,6 +482,8 @@ export function MarkdownPreviewPane({
   findQuery,
   findActiveIdx,
   previewHandleRef,
+  onPreviewScroll,
+  onPreviewClick,
 }: {
   readonly ctx: PluginContext;
   readonly docId: string;
@@ -342,9 +493,20 @@ export function MarkdownPreviewPane({
   readonly findQuery?: PreviewFindQuery;
   readonly findActiveIdx?: number;
   readonly previewHandleRef?: React.MutableRefObject<PreviewPaneHandle | null>;
+  readonly onPreviewScroll?: (scrollTop: number) => void;
+  readonly onPreviewClick?: (info: {
+    readonly line: number;
+    readonly endLine: number;
+    readonly fraction: number;
+  }) => void;
 }): React.ReactElement {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const articleRef = useRef<HTMLElement | null>(null);
+  const flashTimerRef = useRef<number | null>(null);
+  const onPreviewScrollRef = useRef(onPreviewScroll);
+  onPreviewScrollRef.current = onPreviewScroll;
+  const onPreviewClickRef = useRef(onPreviewClick);
+  onPreviewClickRef.current = onPreviewClick;
   const pipelineRev = useLoomaRevision((cb) => ctx.markdownPipeline.onDidChange(cb));
   const [assetRev, setAssetRev] = useState(0);
 
@@ -407,16 +569,10 @@ export function MarkdownPreviewPane({
       fnDefs,
     );
 
-    // 4. Stamp `loomaLine` ONLY on top-level heading tokens from `marked.lexer` (Fixes L2 quoted heading drift!)
-    const extractedHeadings = extractHeadings(pre);
+    // 4. Stamp exact 1-based [loomaLine, loomaLineEnd] onto EVERY block token (headings, paragraphs,
+    // code fences, blockquotes, list items, table rows, hr, block html) for strict scroll alignment!
     const tokens = marked.lexer(bodyWithFnRefs);
-    let topHeadingIdx = 0;
-    for (const tok of tokens) {
-      if (tok.type === 'heading' && topHeadingIdx < extractedHeadings.length) {
-        (tok as Token & { loomaLine?: number }).loomaLine = extractedHeadings[topHeadingIdx]?.line;
-        topHeadingIdx++;
-      }
-    }
+    annotateTokensWithSourceLines(tokens, bodyWithFnRefs, fmLineOffset + 1);
 
     const slugCounts = new Map<string, number>();
     const renderer = new marked.Renderer();
@@ -428,16 +584,80 @@ export function MarkdownPreviewPane({
       const count = slugCounts.get(baseSlug) ?? 0;
       slugCounts.set(baseSlug, count + 1);
       const slug = count === 0 ? baseSlug : `${baseSlug}-${count}`;
-      const loomaLine = (headingToken as Token & { loomaLine?: number }).loomaLine;
-      const lineAttr = typeof loomaLine === 'number' ? ` data-looma-line="${loomaLine}"` : '';
-      return `<h${headingToken.depth} id="${escapeHtml(slug)}"${lineAttr}>${inner}</h${headingToken.depth}>\n`;
+      return `<h${headingToken.depth} id="${escapeHtml(slug)}"${lineAttrsOf(headingToken)}>${inner}</h${headingToken.depth}>\n`;
     };
 
-    renderer.code = function ({ text, lang }) {
+    renderer.paragraph = function (token) {
+      const base = marked.Renderer.prototype.paragraph.call(this, token);
+      return injectAttrsOnRootTag(base, 'p', lineAttrsOf(token));
+    };
+
+    renderer.blockquote = function (token) {
+      const base = marked.Renderer.prototype.blockquote.call(this, token);
+      return injectAttrsOnRootTag(base, 'blockquote', lineAttrsOf(token));
+    };
+
+    renderer.hr = function (token) {
+      return `<hr${lineAttrsOf(token)} />\n`;
+    };
+
+    renderer.list = function (token) {
+      const base = marked.Renderer.prototype.list.call(this, token);
+      return injectAttrsOnRootTag(base, token.ordered ? 'ol' : 'ul', lineAttrsOf(token));
+    };
+
+    renderer.listitem = function (item) {
+      const base = marked.Renderer.prototype.listitem.call(this, item);
+      return injectAttrsOnRootTag(base, 'li', lineAttrsOf(item));
+    };
+
+    renderer.table = function (token) {
+      const ann = token as Tokens.Table & AnnotatedToken;
+      const tblLines = ann.loomaTableLines;
+      let headerCells = '';
+      for (let j = 0; j < token.header.length; j++) {
+        headerCells += this.tablecell(token.header[j]!);
+      }
+      const headerLineAttr = tblLines
+        ? ` data-looma-line="${tblLines.header}" data-looma-line-end="${tblLines.header}"`
+        : '';
+      const headerHtml = `<tr${headerLineAttr}>\n${headerCells}</tr>\n`;
+
+      let bodyHtml = '';
+      for (let r = 0; r < token.rows.length; r++) {
+        const row = token.rows[r]!;
+        let cells = '';
+        for (let c = 0; c < row.length; c++) {
+          cells += this.tablecell(row[c]!);
+        }
+        const rLine = tblLines?.rows[r];
+        const rowAttr =
+          typeof rLine === 'number'
+            ? ` data-looma-line="${rLine}" data-looma-line-end="${rLine}"`
+            : '';
+        bodyHtml += `<tr${rowAttr}>\n${cells}</tr>\n`;
+      }
+      const tbody = bodyHtml ? `<tbody>${bodyHtml}</tbody>` : '';
+      return `<table${lineAttrsOf(token)}>\n<thead>\n${headerHtml}</thead>\n${tbody}</table>\n`;
+    };
+
+    renderer.code = function (codeToken) {
+      const { text, lang } = codeToken;
       const cleanLang = (lang ?? '').trim().split(/\s+/)[0] ?? '';
       const highlighted = highlightCodeHtml(text, cleanLang);
       const langClass = cleanLang ? ` class="language-${escapeHtml(cleanLang)}"` : '';
-      return `<pre><code${langClass}>${highlighted}</code></pre>\n`;
+      return `<pre${lineAttrsOf(codeToken)}><code${langClass}>${highlighted}</code></pre>\n`;
+    };
+
+    renderer.html = function (htmlToken) {
+      const rawHtml = htmlToken.text;
+      if ('block' in htmlToken && htmlToken.block) {
+        const attrs = lineAttrsOf(htmlToken);
+        if (attrs) {
+          return rawHtml.replace(/^(\s*<[a-zA-Z][\w-]*)(\s|>|\/)/, `$1${attrs}$2`);
+        }
+      }
+      return rawHtml;
     };
 
     // Preserve local paths (including Windows `C:/...`) via `data-looma-src` so DOMPurify never strips them (Fixes L1)
@@ -462,21 +682,33 @@ export function MarkdownPreviewPane({
             `<div class="looma-fm-row"><span class="looma-fm-key">${escapeHtml(entry.key)}</span><span class="looma-fm-val">${escapeHtml(entry.value)}</span></div>`,
         )
         .join('');
-      fmHtml = `<aside class="looma-frontmatter-card" data-looma-frontmatter="true">${rows}</aside>\n`;
+      fmHtml = `<aside class="looma-frontmatter-card" data-looma-frontmatter="true" data-looma-line="1" data-looma-line-end="${fm.lineCount}">${rows}</aside>\n`;
     }
 
     // Footnote definitions section HTML
     let fnSectionHtml = '';
     if (usedFnOrder.length > 0) {
+      const totalLines = Math.max(1, pre.split('\n').length);
+      let firstFnLine = totalLines;
+      for (const id of usedFnOrder) {
+        const def = fnDefs.get(id);
+        if (def && typeof def.line === 'number' && def.line < firstFnLine) {
+          firstFnLine = def.line;
+        }
+      }
       const items = usedFnOrder
         .map((id) => {
           const def = fnDefs.get(id);
           const safeId = escapeHtml(id);
           const renderedDef = marked.parseInline(def?.text ?? '', { async: false }) as string;
-          return `<li id="fn-${safeId}"><span class="looma-fn-text">${renderedDef}</span> <a href="#fnref-${safeId}" class="looma-fn-back" title="返回正文">↩</a></li>`;
+          const fnLineAttr =
+            def && typeof def.line === 'number'
+              ? ` data-looma-line="${def.line}" data-looma-line-end="${def.line}"`
+              : '';
+          return `<li id="fn-${safeId}"${fnLineAttr}><span class="looma-fn-text">${renderedDef}</span> <a href="#fnref-${safeId}" class="looma-fn-back" title="返回正文">↩</a></li>`;
         })
         .join('');
-      fnSectionHtml = `\n<section class="looma-footnotes" data-looma-footnotes="true"><hr /><ol>${items}</ol></section>`;
+      fnSectionHtml = `\n<section class="looma-footnotes" data-looma-footnotes="true" data-looma-line="${firstFnLine}" data-looma-line-end="${totalLines}"><hr /><ol>${items}</ol></section>`;
     }
 
     const widgetStage = ctx.markdownPipeline.runStage(
@@ -493,6 +725,7 @@ export function MarkdownPreviewPane({
         'id',
         'align',
         'data-looma-line',
+        'data-looma-line-end',
         'data-looma-src',
         'data-looma-frontmatter',
         'data-looma-footnotes',
@@ -501,24 +734,152 @@ export function MarkdownPreviewPane({
     return ctx.markdownPipeline.runStage('post-sanitize', sanitized, pipelineCtx);
   }, [effectiveContent, docId, docPath, ctx, pipelineRev]);
 
-  // Expose scrollToLine & proportional scroll sync handle for Outline + Split mode (Fixes P2-3)
+  // Expose full SDK PreviewPaneHandle: block anchor metrics, smooth/aligned scrollToLine, flash highlight
   useEffect(() => {
     if (!previewHandleRef) return;
-    previewHandleRef.current = {
-      scrollToLine(line: number) {
+
+    const findBestElementForLine = (article: HTMLElement, line: number): HTMLElement | null => {
+      const candidates = Array.from(article.querySelectorAll<HTMLElement>('[data-looma-line]'));
+      let bestMatch: { el: HTMLElement; span: number } | null = null;
+      let nearestBefore: { el: HTMLElement; dist: number } | null = null;
+      let nearestAfter: { el: HTMLElement; dist: number } | null = null;
+
+      for (const el of candidates) {
+        const start = Number(el.dataset.loomaLine);
+        const end = Number(el.dataset.loomaLineEnd ?? start);
+        if (!Number.isFinite(start)) continue;
+        // Skip wrapper containers that have nested line-tagged children (e.g. <ul>/<ol>/<table>)
+        if (el.querySelector('[data-looma-line]')) continue;
+
+        if (line >= start && line <= end) {
+          const span = Math.max(0, end - start);
+          if (!bestMatch || span <= bestMatch.span) {
+            bestMatch = { el, span };
+          }
+        } else if (end < line) {
+          const dist = line - end;
+          if (!nearestBefore || dist < nearestBefore.dist) {
+            nearestBefore = { el, dist };
+          }
+        } else if (start > line) {
+          const dist = start - line;
+          if (!nearestAfter || dist < nearestAfter.dist) {
+            nearestAfter = { el, dist };
+          }
+        }
+      }
+
+      if (bestMatch) return bestMatch.el;
+      if (nearestBefore && nearestAfter) {
+        return nearestBefore.dist <= nearestAfter.dist ? nearestBefore.el : nearestAfter.el;
+      }
+      return nearestBefore?.el ?? nearestAfter?.el ?? null;
+    };
+
+    const flashElement = (el: HTMLElement | null): void => {
+      if (!el) return;
+      const article = articleRef.current;
+      if (article) {
+        article.querySelectorAll('.looma-locate-flash').forEach((n) => {
+          n.classList.remove('looma-locate-flash');
+        });
+      }
+      // Force reflow so rapid repeated clicks retrigger the animation cleanly
+      void el.offsetWidth;
+      el.classList.add('looma-locate-flash');
+      if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
+      flashTimerRef.current = window.setTimeout(() => {
+        el.classList.remove('looma-locate-flash');
+        flashTimerRef.current = null;
+      }, 980);
+    };
+
+    const getBlockAnchors = (): ReadonlyArray<PreviewBlockAnchor> => {
+      const scroller = scrollContainerRef.current;
+      const article = articleRef.current;
+      if (!scroller || !article) return [];
+      const scrollerRect = scroller.getBoundingClientRect();
+      const baseScroll = scroller.scrollTop;
+      const nodes = Array.from(article.querySelectorAll<HTMLElement>('[data-looma-line]'));
+      const anchors: PreviewBlockAnchor[] = [];
+      for (const el of nodes) {
+        // Prefer leaf-level blocks (e.g. <li> inside <ul>, <tr> inside <table>) for maximal fidelity
+        if (el.querySelector('[data-looma-line]')) continue;
+        const startLine = Number(el.dataset.loomaLine);
+        const endLine = Number(el.dataset.loomaLineEnd ?? startLine);
+        if (!Number.isFinite(startLine) || startLine < 1) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.height <= 0 && rect.width <= 0) continue;
+        const top = rect.top - scrollerRect.top + baseScroll;
+        anchors.push({
+          startLine,
+          endLine: Number.isFinite(endLine) && endLine >= startLine ? endLine : startLine,
+          top,
+          height: rect.height,
+        });
+      }
+      anchors.sort((a, b) => a.startLine - b.startLine || a.top - b.top);
+      return anchors;
+    };
+
+    const handle: PreviewPaneHandle = {
+      get scrollEl() {
+        return scrollContainerRef.current;
+      },
+      get articleEl() {
+        return articleRef.current;
+      },
+      getBlockAnchors,
+      flashLine(line: number) {
+        const article = articleRef.current;
+        if (!article) return;
+        flashElement(findBestElementForLine(article, line));
+      },
+      scrollToLine(line: number, options?: LocateScrollOptions) {
         const scroller = scrollContainerRef.current;
         const article = articleRef.current;
         if (!scroller || !article) return;
-        const exact = article.querySelector<HTMLElement>(`[data-looma-line="${line}"]`);
-        if (exact) {
-          exact.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        const align = options?.align ?? 'top';
+        const behavior: ScrollBehavior = options?.smooth ? 'smooth' : 'auto';
+        const targetEl = findBestElementForLine(article, line);
+        if (targetEl) {
+          const scrollerRect = scroller.getBoundingClientRect();
+          const elRect = targetEl.getBoundingClientRect();
+          const elTop = elRect.top - scrollerRect.top + scroller.scrollTop;
+          const start = Number(targetEl.dataset.loomaLine);
+          const end = Number(targetEl.dataset.loomaLineEnd ?? start);
+          let intraFrac = 0;
+          if (typeof options?.fraction === 'number') {
+            intraFrac = Math.max(0, Math.min(1, options.fraction));
+          } else if (end > start && line >= start && line <= end) {
+            intraFrac = (line - start) / Math.max(1, end - start);
+          }
+          const focusY = elTop + intraFrac * elRect.height;
+          const targetTop =
+            align === 'center'
+              ? Math.max(0, focusY - scroller.clientHeight * 0.42)
+              : Math.max(0, elTop - 16);
+          scroller.scrollTo({ top: Math.round(targetTop), behavior });
+          if (options?.highlight) flashElement(targetEl);
           return;
         }
         const totalLines = Math.max(1, content.split('\n').length);
         const ratio = Math.max(0, Math.min(1, (line - 1) / totalLines));
-        scroller.scrollTop = Math.round(
+        const fallbackTop = Math.round(
           ratio * Math.max(0, scroller.scrollHeight - scroller.clientHeight),
         );
+        scroller.scrollTo({ top: fallbackTop, behavior });
+      },
+      setScrollTop(scrollTop: number, smooth = false) {
+        const scroller = scrollContainerRef.current;
+        if (!scroller) return;
+        const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+        const clamped = Math.max(0, Math.min(max, Math.round(scrollTop)));
+        if (smooth) {
+          scroller.scrollTo({ top: clamped, behavior: 'smooth' });
+        } else {
+          scroller.scrollTop = clamped;
+        }
       },
       setScrollRatio(ratio: number) {
         const scroller = scrollContainerRef.current;
@@ -529,7 +890,12 @@ export function MarkdownPreviewPane({
         );
       },
     };
+    previewHandleRef.current = handle;
     return () => {
+      if (flashTimerRef.current) {
+        window.clearTimeout(flashTimerRef.current);
+        flashTimerRef.current = null;
+      }
       previewHandleRef.current = null;
     };
   }, [content, previewHandleRef]);
@@ -669,41 +1035,69 @@ export function MarkdownPreviewPane({
     };
   }, [safeHtml, docPath, findQuery, findActiveIdx, ctx, assetRev]);
 
-  // Intercept all link clicks inside preview (External URLs, mailto:, In-Page #Anchors, Relative Local Files)
+  // Intercept all link clicks inside preview AND forward non-interactive block clicks for Click-to-Locate
   const handlePreviewClick = (e: React.MouseEvent<HTMLDivElement>): void => {
     const target = e.target as HTMLElement | null;
     const anchor = target?.closest('a[href]') as HTMLAnchorElement | null;
-    if (!anchor) return;
-    const href = anchor.getAttribute('href') ?? '';
-    if (!href) return;
-    e.preventDefault();
-    e.stopPropagation();
+    if (anchor) {
+      const href = anchor.getAttribute('href') ?? '';
+      if (!href) return;
+      e.preventDefault();
+      e.stopPropagation();
 
-    if (href.startsWith('#')) {
-      const rawId = href.slice(1);
-      let decoded = rawId;
-      try {
-        decoded = decodeURIComponent(rawId);
-      } catch {
-        decoded = rawId;
+      if (href.startsWith('#')) {
+        const rawId = href.slice(1);
+        let decoded = rawId;
+        try {
+          decoded = decodeURIComponent(rawId);
+        } catch {
+          decoded = rawId;
+        }
+        const root = articleRef.current;
+        const targetEl =
+          root?.querySelector<HTMLElement>(`[id="${CSS.escape(decoded)}"]`) ??
+          root?.querySelector<HTMLElement>(`[id="${CSS.escape(slugifyHeading(decoded))}"]`);
+        targetEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return;
       }
-      const root = articleRef.current;
-      const targetEl =
-        root?.querySelector<HTMLElement>(`[id="${CSS.escape(decoded)}"]`) ??
-        root?.querySelector<HTMLElement>(`[id="${CSS.escape(slugifyHeading(decoded))}"]`);
-      targetEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+      if (/^(https?|mailto):/i.test(href)) {
+        void ctx.services.tryGet(DesktopBridgeToken)?.openExternalUrl(href);
+        return;
+      }
+
+      const resolved = resolveLocalAssetPath(href.split('#')[0] ?? href, docPath);
+      if (resolved && ctx.commands.has('file.openPath')) {
+        void ctx.commands.execute('file.openPath', resolved);
+      }
       return;
     }
 
-    if (/^(https?|mailto):/i.test(href)) {
-      void ctx.services.tryGet(DesktopBridgeToken)?.openExternalUrl(href);
-      return;
-    }
+    // Ignore clicks on interactive controls (code copy buttons, checkboxes) or text drag selections
+    if (!onPreviewClickRef.current || !target) return;
+    if (target.closest('button, input, textarea, select, .looma-code-copy-btn')) return;
+    const selText = window.getSelection()?.toString() ?? '';
+    if (selText.trim().length > 0) return;
 
-    const resolved = resolveLocalAssetPath(href.split('#')[0] ?? href, docPath);
-    if (resolved && ctx.commands.has('file.openPath')) {
-      void ctx.commands.execute('file.openPath', resolved);
-    }
+    const blockEl = target.closest<HTMLElement>('[data-looma-line]');
+    if (!blockEl) return;
+    const startLine = Number(blockEl.dataset.loomaLine);
+    const endLine = Number(blockEl.dataset.loomaLineEnd ?? startLine);
+    if (!Number.isFinite(startLine) || startLine < 1) return;
+    const rect = blockEl.getBoundingClientRect();
+    const fraction =
+      rect.height > 0 ? Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)) : 0;
+    onPreviewClickRef.current({
+      line: startLine,
+      endLine: Number.isFinite(endLine) && endLine >= startLine ? endLine : startLine,
+      fraction,
+    });
+  };
+
+  const handlePreviewScroll = (): void => {
+    const scroller = scrollContainerRef.current;
+    if (!scroller) return;
+    onPreviewScrollRef.current?.(scroller.scrollTop);
   };
 
   const handlePreviewContextMenu = (e: React.MouseEvent<HTMLDivElement>): void => {
@@ -740,6 +1134,7 @@ export function MarkdownPreviewPane({
       className="h-full w-full overflow-y-auto"
       style={{ background: 'var(--looma-bg-canvas)' }}
       onClick={handlePreviewClick}
+      onScroll={handlePreviewScroll}
       onContextMenu={handlePreviewContextMenu}
       data-looma-preview-pane="true"
     >

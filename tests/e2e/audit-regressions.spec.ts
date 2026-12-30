@@ -819,9 +819,9 @@ test.describe('Audit Regression E2E Suite — Real Electron P0/P1/P2 Verificatio
       expect(previewAudit.mdCodeText).toContain('Code ref[^1]');
       expect(previewAudit.hasUniqueFnRef1).toBe(true);
       expect(previewAudit.hasUniqueFnRef2).toBe(true);
-      // L2: Quoted heading has NO data-looma-line; Target H2 gets exact line 5!
+      // L2 + V1.1-M2 full block mapping: Quoted heading gets its OWN exact line 3 (never drifts Target H2 on line 5!)
       expect(previewAudit.topH1Line).toBe('1');
-      expect(previewAudit.quotedH1Line).toBeNull();
+      expect(previewAudit.quotedH1Line).toBe('3');
       expect(previewAudit.targetH2Line).toBe('5');
     });
 
@@ -2015,6 +2015,606 @@ export function activate(ctx) {
     } finally {
       if (app) await app.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('V1.1-M2 Split Scroll Sync: strict tall-image alignment, independent click-locate toggle, 3-state Outline routing & pluggable IPreviewPaneProvider', async () => {
+    // Minimal pure-Node STORE ZIP helper for self-contained CI testing
+    const makeStoreZip = (files: Record<string, string>): Buffer => {
+      const crcTable = new Uint32Array(256);
+      for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+        crcTable[i] = c >>> 0;
+      }
+      const crc32 = (b: Buffer): number => {
+        let c = 0xffffffff;
+        for (let i = 0; i < b.length; i++) c = crcTable[(c ^ b[i]!) & 0xff]! ^ (c >>> 8);
+        return (c ^ 0xffffffff) >>> 0;
+      };
+      const localParts: Buffer[] = [];
+      const centralParts: Buffer[] = [];
+      let offset = 0;
+      const entries = Object.entries(files);
+      for (const [name, text] of entries) {
+        const nameBuf = Buffer.from(name, 'utf8');
+        const dataBuf = Buffer.from(text, 'utf8');
+        const crc = crc32(dataBuf);
+        const lfh = Buffer.alloc(30);
+        lfh.writeUInt32LE(0x04034b50, 0);
+        lfh.writeUInt16LE(20, 4);
+        lfh.writeUInt16LE(0x0800, 6);
+        lfh.writeUInt32LE(crc, 14);
+        lfh.writeUInt32LE(dataBuf.length, 18);
+        lfh.writeUInt32LE(dataBuf.length, 22);
+        lfh.writeUInt16LE(nameBuf.length, 26);
+        localParts.push(lfh, nameBuf, dataBuf);
+        const cdh = Buffer.alloc(46);
+        cdh.writeUInt32LE(0x02014b50, 0);
+        cdh.writeUInt16LE(20, 4);
+        cdh.writeUInt16LE(20, 6);
+        cdh.writeUInt16LE(0x0800, 8);
+        cdh.writeUInt32LE(crc, 16);
+        cdh.writeUInt32LE(dataBuf.length, 20);
+        cdh.writeUInt32LE(dataBuf.length, 24);
+        cdh.writeUInt16LE(nameBuf.length, 28);
+        cdh.writeUInt32LE(offset, 42);
+        centralParts.push(cdh, nameBuf);
+        offset += 30 + nameBuf.length + dataBuf.length;
+      }
+      const centralBuf = Buffer.concat(centralParts);
+      const eocd = Buffer.alloc(22);
+      eocd.writeUInt32LE(0x06054b50, 0);
+      eocd.writeUInt16LE(entries.length, 8);
+      eocd.writeUInt16LE(entries.length, 10);
+      eocd.writeUInt32LE(centralBuf.length, 12);
+      eocd.writeUInt32LE(offset, 16);
+      return Buffer.concat([...localParts, centralBuf, eocd]);
+    };
+
+    // Self-contained split-scroll-sync plugin mirroring official.split-scroll-sync's exact math & UX
+    const anchorMathSrc = `
+export function clamp(v, min, max) { return Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : min; }
+export function buildMonotonicAnchors({ getEditorLineMetrics, previewBlocks, totalLines, editorMaxScroll, previewMaxScroll }) {
+  const safeEdMax = Math.max(0, editorMaxScroll || 0);
+  const safePrMax = Math.max(0, previewMaxScroll || 0);
+  const raw = [{ editorY: 0, previewY: 0 }];
+  for (const b of previewBlocks || []) {
+    const s = clamp(Math.round(b.startLine), 1, Math.max(1, totalLines || 1));
+    const e = clamp(Math.round(b.endLine || s), s, Math.max(1, totalLines || 1));
+    const sm = getEditorLineMetrics(s);
+    if (!sm) continue;
+    raw.push({ editorY: Math.max(0, sm.top), previewY: Math.max(0, b.top) });
+    if ((b.height || 0) >= 4) {
+      const em = e === s ? sm : getEditorLineMetrics(e);
+      if (em) raw.push({ editorY: Math.max(sm.top, em.top + Math.max(1, em.height)), previewY: Math.max(0, b.top) + b.height });
+    }
+  }
+  raw.sort((a, b) => a.editorY - b.editorY || a.previewY - b.previewY);
+  const mono = [];
+  let maxEd = 0, maxPr = 0;
+  for (const pt of raw) {
+    const ed = Math.max(maxEd, Math.min(safeEdMax, pt.editorY));
+    const pr = Math.max(maxPr, Math.min(safePrMax, pt.previewY));
+    if (mono.length && Math.abs(ed - mono[mono.length - 1].editorY) < 0.25 && Math.abs(pr - mono[mono.length - 1].previewY) < 0.25) continue;
+    mono.push({ editorY: ed, previewY: pr });
+    maxEd = ed; maxPr = pr;
+  }
+  const tail = mono[mono.length - 1];
+  if (Math.abs(safeEdMax - tail.editorY) >= 0.5 || Math.abs(safePrMax - tail.previewY) >= 0.5) {
+    mono.push({ editorY: Math.max(tail.editorY, safeEdMax), previewY: Math.max(tail.previewY, safePrMax) });
+  }
+  return mono;
+}
+function interp(val, anchors, fromK, toK) {
+  if (!anchors.length) return 0;
+  if (val <= anchors[0][fromK]) return anchors[0][toK];
+  const last = anchors[anchors.length - 1];
+  if (val >= last[fromK]) return last[toK];
+  let lo = 0, hi = anchors.length - 1;
+  while (lo + 1 < hi) { const mid = (lo + hi) >> 1; if (anchors[mid][fromK] <= val) lo = mid; else hi = mid; }
+  const a = anchors[lo], b = anchors[hi], span = b[fromK] - a[fromK];
+  return span <= 1e-6 ? a[toK] : a[toK] + clamp((val - a[fromK]) / span, 0, 1) * (b[toK] - a[toK]);
+}
+export const mapEditorToPreviewY = (y, a) => interp(y, a, 'editorY', 'previewY');
+export const mapPreviewToEditorY = (y, a) => interp(y, a, 'previewY', 'editorY');
+export const resolveClickedSourceLine = (s, e, f) => s + Math.round(clamp(f, 0, 1) * Math.max(0, e - s));
+export const resolveOutlineJumpAction = ({ activeEditingPane, syncScrollEnabled }) => {
+  if (activeEditingPane === 'editor') return { jumpEditor: true, jumpPreview: Boolean(syncScrollEnabled) };
+  if (activeEditingPane === 'preview') return { jumpEditor: Boolean(syncScrollEnabled), jumpPreview: true };
+  return { jumpEditor: true, jumpPreview: true };
+};
+`;
+
+    const indexSrc = `
+import { buildMonotonicAnchors, mapEditorToPreviewY, mapPreviewToEditorY, resolveClickedSourceLine, resolveOutlineJumpAction } from './anchor-math.js';
+export function activate(ctx) {
+  const bridge = ctx.services.tryGet({ id: 'looma.editor.split-scroll' });
+  if (!bridge) throw new Error('SplitScrollBridge missing');
+  ctx.subscriptions.add(bridge.setBuiltinSyncSuppressed(true));
+  const getSync = () => ctx.config.get('syncScrollEnabled', true) !== false;
+  const getLocate = () => ctx.config.get('clickLocateWhenUnsynced', true) !== false;
+  let lockOwner = null, lockUntil = 0;
+  const lock = (o, ms = 140) => { lockOwner = o; lockUntil = performance.now() + ms; };
+  const blocked = (src) => lockOwner && performance.now() <= lockUntil && (lockOwner === 'both' || lockOwner !== src);
+  const getAnchors = () => {
+    const snap = bridge.getSnapshot();
+    if (!snap || snap.viewMode !== 'split') return null;
+    return { snap, anchors: buildMonotonicAnchors({ getEditorLineMetrics: (l) => bridge.getEditorLineMetrics(l), previewBlocks: bridge.getPreviewBlockAnchors(), totalLines: snap.totalLines, editorMaxScroll: snap.editorMaxScroll, previewMaxScroll: snap.previewMaxScroll }) };
+  };
+  ctx.subscriptions.add(bridge.onEditorScroll(({ scrollTop }) => {
+    if (!getSync() || blocked('editor')) return;
+    const d = getAnchors(); if (!d) return;
+    const y = mapEditorToPreviewY(scrollTop, d.anchors);
+    if (Math.abs(y - d.snap.previewScrollTop) < 1) return;
+    lock('editor'); bridge.scrollPreviewToY(y, false);
+  }));
+  ctx.subscriptions.add(bridge.onPreviewScroll(({ scrollTop }) => {
+    if (!getSync() || blocked('preview')) return;
+    const d = getAnchors(); if (!d) return;
+    const y = mapPreviewToEditorY(scrollTop, d.anchors);
+    if (Math.abs(y - d.snap.editorScrollTop) < 1) return;
+    lock('preview'); bridge.scrollEditorToY(y, false);
+  }));
+  ctx.subscriptions.add(bridge.onEditorClick(({ line, fraction }) => {
+    const s = bridge.getSnapshot();
+    if (!s || s.viewMode !== 'split' || getSync() || !getLocate()) return;
+    lock('both', 300);
+    bridge.scrollPreviewToLine(line, { align: 'center', smooth: false, highlight: true, fraction });
+  }));
+  ctx.subscriptions.add(bridge.onPreviewClick(({ line, endLine, fraction }) => {
+    const s = bridge.getSnapshot();
+    if (!s || s.viewMode !== 'split' || getSync() || !getLocate()) return;
+    lock('both', 300);
+    bridge.scrollEditorToLine(resolveClickedSourceLine(line, endLine, fraction), { align: 'center', smooth: false, highlight: true, moveCursor: true, focus: true });
+  }));
+  ctx.subscriptions.add(bridge.onNavigateToLine((ev) => {
+    const s = bridge.getSnapshot();
+    if (!s || s.viewMode !== 'split' || ev.source !== 'outline') return;
+    ev.handled = true;
+    const plan = resolveOutlineJumpAction({ activeEditingPane: ev.activeEditingPane, syncScrollEnabled: getSync() });
+    lock('both', 300);
+    if (plan.jumpEditor) bridge.scrollEditorToLine(ev.line, { align: 'center', smooth: false, highlight: true, moveCursor: true, focus: ev.activeEditingPane === 'editor' });
+    if (plan.jumpPreview) bridge.scrollPreviewToLine(ev.line, { align: 'center', smooth: false, highlight: true });
+  }));
+  ctx.subscriptions.add(ctx.slots.register({
+    id: 'test.split.statusbar', slot: 'statusbar.right', pluginId: ctx.manifest.id, order: 15,
+    render: () => ({
+      key: 'test.split.statusbar',
+      __loomaMount(host) {
+        const syncBtn = document.createElement('button');
+        syncBtn.setAttribute('data-looma-split-sync-toggle', 'true');
+        syncBtn.addEventListener('click', () => ctx.config.set('syncScrollEnabled', !getSync()));
+        const locBtn = document.createElement('button');
+        locBtn.setAttribute('data-looma-split-click-locate-toggle', 'true');
+        locBtn.addEventListener('click', () => ctx.config.set('clickLocateWhenUnsynced', !getLocate()));
+        host.appendChild(syncBtn); host.appendChild(locBtn);
+        const upd = () => {
+          const split = ctx.documents.getActiveDocument()?.viewMode === 'split';
+          syncBtn.style.display = split ? 'inline-flex' : 'none';
+          syncBtn.textContent = getSync() ? '同步滚动: 开' : '同步滚动: 关';
+          locBtn.style.display = split && !getSync() ? 'inline-flex' : 'none';
+          locBtn.textContent = getLocate() ? '点击定位: 开' : '点击定位: 关';
+        };
+        upd();
+        const s1 = ctx.documents.onDidChange(upd), s2 = ctx.config.onDidChange(upd);
+        return () => { s1.dispose(); s2.dispose(); };
+      },
+    }),
+  }));
+}
+`;
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'looma-split-sync-e2e-'));
+    const userData = path.join(tmp, 'user-data');
+    const pluginZipPath = path.join(tmp, 'split-scroll-sync.zip');
+    fs.writeFileSync(
+      pluginZipPath,
+      makeStoreZip({
+        'manifest.json': JSON.stringify({
+          id: 'official.split-scroll-sync',
+          name: '分屏精准同步滚动与定位',
+          version: '1.0.0',
+          apiVersion: '^1.0.0',
+          main: 'index.js',
+          capabilities: ['ui.slot', 'style.tokens'],
+        }),
+        'anchor-math.js': anchorMathSrc,
+        'index.js': indexSrc,
+      }),
+    );
+
+    // Tall 480px SVG image (1 line in editor vs 480px tall in preview -> destroys naive percentage sync!)
+    const tallSvgDataUrl =
+      'data:image/svg+xml;utf8,' +
+      encodeURIComponent(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="480"><rect width="320" height="480" fill="#5E6AD2"/></svg>',
+      );
+
+    const longMdLines: string[] = [
+      '---',
+      'title: Split Scroll Sync Precision Test',
+      '---',
+      '',
+      '# Section 1 Intro',
+      '',
+      'Intro paragraph line A.',
+      '',
+      '## Section 2 Tall Diagram',
+      '',
+      `![TallDiagram](${tallSvgDataUrl})`,
+      '',
+      '## Section 3 Data Table',
+      '',
+      '| Key | Value |',
+      '| --- | :---: |',
+      '| R1 | Alpha |',
+      '| R2 | Beta |',
+      '| R3 | Gamma |',
+      '| R4 | Delta |',
+      '',
+      '## Section 4 Strict Alignment Checkpoint',
+      '',
+      ...Array.from({ length: 14 }, (_, i) => `Section 4 filler paragraph ${i + 1}.\n`),
+      '## Section 5 Code & Links',
+      '',
+      '```ts',
+      'export function hello() {',
+      '  return "looma";',
+      '}',
+      '```',
+      '',
+      'Visit [Example](https://example.com) safely.',
+      '',
+      ...Array.from({ length: 12 }, (_, i) => `- List item ${i + 1}`),
+      '',
+      '## Section 6 Reverse Sync Checkpoint',
+      '',
+      ...Array.from({ length: 16 }, (_, i) => `Section 6 filler paragraph ${i + 1}.\n`),
+      '## Section 7 Final Target',
+      '',
+      ...Array.from({ length: 18 }, (_, i) => `Final section filler paragraph ${i + 1}.\n`),
+    ];
+    const longMd = longMdLines.join('\n');
+
+    let app: ElectronApplication | undefined;
+    try {
+      app = await electron.launch({
+        args: buildElectronArgs(),
+        env: buildCleanElectronEnv(userData),
+      });
+      const page = await app.firstWindow();
+      await page.waitForSelector('[data-looma-shell="default"]', { timeout: 20_000 });
+      await page.waitForFunction(
+        () => Boolean((window as unknown as { __loomaKernel?: unknown }).__loomaKernel),
+        undefined,
+        { timeout: 15_000 },
+      );
+
+      // Install split-scroll-sync plugin via Marketplace offline ZIP import & open long doc in Split View
+      const secLines = await page.evaluate(
+        async ({ zipPath, md }) => {
+          const k = (
+            window as unknown as {
+              __loomaKernel: {
+                commands: { execute: (id: string, ...a: unknown[]) => Promise<unknown> };
+                documents: {
+                  openDocument: (i: {
+                    filePath: null;
+                    name: string;
+                    content: string;
+                    activate: true;
+                  }) => { id: string };
+                  updateViewState: (id: string, p: { viewMode: 'split' }) => void;
+                };
+              };
+            }
+          ).__loomaKernel;
+          await k.commands.execute('marketplace.installLocalZip', zipPath);
+          const doc = k.documents.openDocument({
+            filePath: null,
+            name: 'split-sync-test.md',
+            content: md,
+            activate: true,
+          });
+          k.documents.updateViewState(doc.id, { viewMode: 'split' });
+          const arr = md.split('\n');
+          const findLine = (needle: string): number => arr.findIndex((l) => l.includes(needle)) + 1;
+          return {
+            sec1: findLine('# Section 1 Intro'),
+            sec4: findLine('## Section 4 Strict Alignment Checkpoint'),
+            sec5: findLine('## Section 5 Code & Links'),
+            sec6: findLine('## Section 6 Reverse Sync Checkpoint'),
+            sec7: findLine('## Section 7 Final Target'),
+          };
+        },
+        { zipPath: pluginZipPath, md: longMd },
+      );
+
+      await expect(page.locator('[data-looma-split-sync-toggle="true"]')).toHaveText(
+        '同步滚动: 开',
+      );
+      // Wait for tall SVG image to decode completely in preview
+      await page.waitForFunction(
+        () => {
+          const img = document.querySelector<HTMLImageElement>(
+            '[data-looma-preview-pane="true"] img[alt="TallDiagram"]',
+          );
+          return Boolean(img && img.complete && img.getBoundingClientRect().height >= 400);
+        },
+        undefined,
+        { timeout: 10_000 },
+      );
+
+      // A. Verify full block-level [data-looma-line] tagging across headings, p, tr, li, pre, frontmatter
+      const blockTags = await page.evaluate(() => {
+        const art = document.querySelector('[data-looma-preview-pane="true"] article')!;
+        return {
+          fm: art.querySelectorAll('aside[data-looma-frontmatter][data-looma-line]').length,
+          p: art.querySelectorAll('p[data-looma-line]').length,
+          tr: art.querySelectorAll('tr[data-looma-line]').length,
+          li: art.querySelectorAll('li[data-looma-line]').length,
+          pre: art.querySelectorAll('pre[data-looma-line]').length,
+        };
+      });
+      expect(blockTags.fm).toBe(1);
+      expect(blockTags.p).toBeGreaterThan(10);
+      expect(blockTags.tr).toBe(5); // header + 4 rows
+      expect(blockTags.li).toBe(12);
+      expect(blockTags.pre).toBe(1);
+
+      // B1. Sync ON (Left -> Right): scroll left to Section 4 (AFTER 480px tall image!)
+      // Right preview's Section 4 heading MUST align within <= 24px of preview viewport top!
+      const fwdAlignDelta = await page.evaluate(async (line4) => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              services: {
+                get: (t: { id: string }) => {
+                  getEditorLineMetrics: (l: number) => { top: number; height: number } | null;
+                  scrollEditorToY: (y: number, smooth?: boolean) => void;
+                };
+              };
+            };
+          }
+        ).__loomaKernel;
+        const bridge = k.services.get({ id: 'looma.editor.split-scroll' });
+        const m = bridge.getEditorLineMetrics(line4)!;
+        bridge.scrollEditorToY(m.top, false);
+        await new Promise((r) => setTimeout(r, 220));
+        const scroller = document.querySelector<HTMLElement>('[data-looma-preview-pane="true"]')!;
+        const h2 = scroller.querySelector<HTMLElement>(`[data-looma-line="${line4}"]`)!;
+        return Math.abs(h2.getBoundingClientRect().top - scroller.getBoundingClientRect().top);
+      }, secLines.sec4);
+      expect(fwdAlignDelta).toBeLessThanOrEqual(24);
+
+      // B2. Sync ON (Right -> Left): scroll right to Section 6 heading -> left editor Section 6 aligns!
+      const revAlignDelta = await page.evaluate(async (line6) => {
+        await new Promise((r) => setTimeout(r, 200)); // clear direction lock
+        const scroller = document.querySelector<HTMLElement>('[data-looma-preview-pane="true"]')!;
+        const h2 = scroller.querySelector<HTMLElement>(`[data-looma-line="${line6}"]`)!;
+        const targetPrTop =
+          h2.getBoundingClientRect().top -
+          scroller.getBoundingClientRect().top +
+          scroller.scrollTop;
+        scroller.scrollTop = targetPrTop;
+        await new Promise((r) => setTimeout(r, 240));
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              services: {
+                get: (t: { id: string }) => {
+                  getEditorLineMetrics: (l: number) => { top: number } | null;
+                  getSnapshot: () => { editorScrollTop: number } | null;
+                };
+              };
+            };
+          }
+        ).__loomaKernel;
+        const bridge = k.services.get({ id: 'looma.editor.split-scroll' });
+        const m = bridge.getEditorLineMetrics(line6)!;
+        const edTop = bridge.getSnapshot()!.editorScrollTop;
+        return Math.abs(edTop - m.top);
+      }, secLines.sec6);
+      expect(revAlignDelta).toBeLessThanOrEqual(30);
+
+      // C. Turn Sync Scroll OFF (Click-Locate stays ON by default!)
+      await page.locator('[data-looma-split-sync-toggle="true"]').click();
+      await expect(page.locator('[data-looma-split-sync-toggle="true"]')).toHaveText(
+        '同步滚动: 关',
+      );
+      await expect(page.locator('[data-looma-split-click-locate-toggle="true"]')).toHaveText(
+        '点击定位: 开',
+      );
+
+      // Scroll Left to 0 -> Right MUST NOT move!
+      const rightUnmoved = await page.evaluate(async () => {
+        const scroller = document.querySelector<HTMLElement>('[data-looma-preview-pane="true"]')!;
+        const before = scroller.scrollTop;
+        const cmScroller = document.querySelector<HTMLElement>('.cm-scroller')!;
+        cmScroller.scrollTop = 0;
+        await new Promise((r) => setTimeout(r, 150));
+        return { before, after: scroller.scrollTop };
+      });
+      expect(rightUnmoved.before).toBeGreaterThan(200);
+      expect(Math.abs(rightUnmoved.after - rightUnmoved.before)).toBeLessThanOrEqual(2);
+
+      // Click Left line 5 (# Section 1 Intro) -> Right MUST jump back to top & flash highlight!
+      await page.locator('.cm-content .cm-line', { hasText: 'Section 1 Intro' }).click();
+      await page.waitForFunction(
+        () => {
+          const scroller = document.querySelector<HTMLElement>('[data-looma-preview-pane="true"]');
+          return Boolean(scroller && scroller.scrollTop < 120);
+        },
+        undefined,
+        { timeout: 5_000 },
+      );
+      await expect(
+        page.locator('[data-looma-preview-pane="true"] .looma-locate-flash'),
+      ).toHaveCount(1);
+
+      // Click Right heading Section 7 -> Left MUST jump down to Section 7 & flash CM6 line!
+      await page
+        .locator('[data-looma-preview-pane="true"] h2', { hasText: 'Section 7 Final Target' })
+        .click();
+      await page.waitForFunction(
+        () => {
+          const cmScroller = document.querySelector<HTMLElement>('.cm-scroller');
+          return Boolean(cmScroller && cmScroller.scrollTop > 400);
+        },
+        undefined,
+        { timeout: 5_000 },
+      );
+      await expect(page.locator('.cm-looma-locate-flash')).toHaveCount(1);
+
+      // Clicking code copy button in preview MUST NOT jump editor
+      const copyNoJump = await page.evaluate(async () => {
+        const cmScroller = document.querySelector<HTMLElement>('.cm-scroller')!;
+        cmScroller.scrollTop = 0;
+        await new Promise((r) => setTimeout(r, 80));
+        const btn = document.querySelector<HTMLButtonElement>('[data-looma-code-copy="true"]')!;
+        btn.click();
+        await new Promise((r) => setTimeout(r, 120));
+        return cmScroller.scrollTop;
+      });
+      expect(copyNoJump).toBeLessThan(20);
+
+      // D. Turn Click-Locate OFF -> clicking either side MUST NOT jump the opposite side!
+      await page.locator('[data-looma-split-click-locate-toggle="true"]').click();
+      await expect(page.locator('[data-looma-split-click-locate-toggle="true"]')).toHaveText(
+        '点击定位: 关',
+      );
+      await page.evaluate(() => {
+        const scroller = document.querySelector<HTMLElement>('[data-looma-preview-pane="true"]')!;
+        scroller.scrollTop = scroller.scrollHeight;
+        document.querySelector<HTMLElement>('.cm-scroller')!.scrollTop = 0;
+      });
+      await page.locator('.cm-content .cm-line', { hasText: 'Section 1 Intro' }).click();
+      await page.waitForTimeout(150);
+      const rightStayedBottom = await page.evaluate(
+        () => document.querySelector<HTMLElement>('[data-looma-preview-pane="true"]')!.scrollTop,
+      );
+      expect(rightStayedBottom).toBeGreaterThan(500);
+
+      // E. Smart Outline Routing (all 3 active editing states with Sync OFF!)
+      // Ensure sidebar is visible so Outline buttons exist
+      const outlineResults = await page.evaluate(
+        async ({ line5, line6, line7 }) => {
+          const k = (
+            window as unknown as {
+              __loomaKernel: {
+                commands: { execute: (id: string, ...a: unknown[]) => Promise<unknown> };
+                services: {
+                  get: (t: { id: string }) => {
+                    reportEditingPane: (p: 'editor' | 'preview' | null) => void;
+                    getSnapshot: () => {
+                      editorScrollTop: number;
+                      previewScrollTop: number;
+                    } | null;
+                  };
+                };
+              };
+            }
+          ).__loomaKernel;
+          const bridge = k.services.get({ id: 'looma.editor.split-scroll' });
+          const cmScroller = document.querySelector<HTMLElement>('.cm-scroller')!;
+          const prScroller = document.querySelector<HTMLElement>(
+            '[data-looma-preview-pane="true"]',
+          )!;
+
+          // E1: activeEditingPane = 'editor' -> ONLY left jumps!
+          cmScroller.scrollTop = 0;
+          prScroller.scrollTop = 0;
+          bridge.reportEditingPane('editor');
+          await k.commands.execute('editor.goToLine', line7, { source: 'outline' });
+          await new Promise((r) => setTimeout(r, 120));
+          const e1 = { ed: cmScroller.scrollTop, pr: prScroller.scrollTop };
+
+          // E2: activeEditingPane = 'preview' -> ONLY right jumps!
+          cmScroller.scrollTop = 0;
+          prScroller.scrollTop = 0;
+          bridge.reportEditingPane('preview');
+          await k.commands.execute('editor.goToLine', line6, { source: 'outline' });
+          await new Promise((r) => setTimeout(r, 120));
+          const e2 = { ed: cmScroller.scrollTop, pr: prScroller.scrollTop };
+
+          // E3: activeEditingPane = null -> BOTH sides jump!
+          cmScroller.scrollTop = 0;
+          prScroller.scrollTop = 0;
+          bridge.reportEditingPane(null);
+          await k.commands.execute('editor.goToLine', line5, { source: 'outline' });
+          await new Promise((r) => setTimeout(r, 120));
+          const e3 = { ed: cmScroller.scrollTop, pr: prScroller.scrollTop };
+
+          return { e1, e2, e3 };
+        },
+        { line5: secLines.sec5, line6: secLines.sec6, line7: secLines.sec7 },
+      );
+
+      expect(outlineResults.e1.ed).toBeGreaterThan(400);
+      expect(outlineResults.e1.pr).toBeLessThan(20);
+      expect(outlineResults.e2.ed).toBeLessThan(20);
+      expect(outlineResults.e2.pr).toBeGreaterThan(400);
+      expect(outlineResults.e3.ed).toBeGreaterThan(200);
+      expect(outlineResults.e3.pr).toBeGreaterThan(400);
+
+      // F. Future Preview-Side Live Editing Foundation (`IPreviewPaneProvider`)
+      const previewProviderOk = await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              services: {
+                register: (
+                  t: { id: string },
+                  impl: unknown,
+                  opts: { pluginId: string; priority: number },
+                ) => {
+                  dispose: () => void;
+                };
+                get: (t: { id: string }) => { getActiveEditingPane: () => string | null };
+              };
+            };
+          }
+        ).__loomaKernel;
+        const sub = k.services.register(
+          { id: 'looma.editor.preview-pane' },
+          {
+            id: 'test.wysiwyg.preview',
+            pluginId: 'test.wysiwyg',
+            displayName: 'Test WYSIWYG Preview',
+            supportsLiveEditing: true,
+            mount(mCtx: {
+              container: HTMLElement;
+              onEditingFocusChange: (editing: boolean) => void;
+            }) {
+              const div = document.createElement('div');
+              div.textContent = 'WYSIWYG_LIVE_PREVIEW_MOUNTED';
+              div.setAttribute('data-test-wysiwyg', 'true');
+              mCtx.container.appendChild(div);
+              mCtx.onEditingFocusChange(true);
+              return {
+                dispose: () => {
+                  div.remove();
+                },
+              };
+            },
+          },
+          { pluginId: 'test.wysiwyg', priority: 50 },
+        );
+        await new Promise((r) => setTimeout(r, 120));
+        const mounted = Boolean(document.querySelector('[data-test-wysiwyg="true"]'));
+        const activePane = k.services
+          .get({ id: 'looma.editor.split-scroll' })
+          .getActiveEditingPane();
+        sub.dispose();
+        await new Promise((r) => setTimeout(r, 120));
+        const restored = Boolean(document.querySelector('[data-looma-preview-pane="true"]'));
+        return { mounted, activePane, restored };
+      });
+      expect(previewProviderOk).toEqual({ mounted: true, activePane: 'preview', restored: true });
+    } finally {
+      if (app) await app.close();
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });

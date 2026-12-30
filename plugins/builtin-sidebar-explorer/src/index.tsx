@@ -1104,9 +1104,14 @@ function SidebarExplorerView({
                 <button
                   key={`${h.line}-${i}`}
                   type="button"
+                  data-looma-outline-line={h.line}
+                  onMouseDown={(e) => {
+                    // Preserve active editing pane focus so Outline routing knows which side the user is editing
+                    e.preventDefault();
+                  }}
                   onClick={() => {
                     if (ctx.commands.has('editor.goToLine')) {
-                      void ctx.commands.execute('editor.goToLine', h.line);
+                      void ctx.commands.execute('editor.goToLine', h.line, { source: 'outline' });
                     }
                   }}
                   className="flex h-7 w-full items-center truncate rounded-lg px-2 text-left text-sm transition-colors hover:bg-[var(--looma-bg-hover)]"
