@@ -3,10 +3,12 @@ import { marked, type Token } from 'marked';
 import DOMPurify from 'dompurify';
 import {
   DesktopBridgeToken,
+  VfsServiceToken,
   WorkspaceServiceToken,
   extractFootnotes,
   extractFrontmatter,
   extractHeadings,
+  normalizePathKey,
   parseFenceTransition,
   type DocumentViewMode,
   type FootnoteDefinition,
@@ -306,11 +308,20 @@ const MAX_IMAGE_CACHE_ENTRIES = 150;
 const localImageDataUrlCache = new Map<string, string>();
 
 function rememberCachedImage(key: string, dataUrl: string): void {
+  const normKey = normalizePathKey(key);
   if (localImageDataUrlCache.size >= MAX_IMAGE_CACHE_ENTRIES) {
     const oldest = localImageDataUrlCache.keys().next().value;
     if (oldest !== undefined) localImageDataUrlCache.delete(oldest);
   }
-  localImageDataUrlCache.set(key, dataUrl);
+  localImageDataUrlCache.set(normKey, dataUrl);
+}
+
+export function invalidateLocalImageCache(filePath?: string): void {
+  if (!filePath) {
+    localImageDataUrlCache.clear();
+    return;
+  }
+  localImageDataUrlCache.delete(normalizePathKey(filePath));
 }
 
 export function MarkdownPreviewPane({
@@ -335,6 +346,24 @@ export function MarkdownPreviewPane({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const articleRef = useRef<HTMLElement | null>(null);
   const pipelineRev = useLoomaRevision((cb) => ctx.markdownPipeline.onDidChange(cb));
+  const [assetRev, setAssetRev] = useState(0);
+
+  // R-01: Invalidate cached local image data URLs immediately on `.draw.svg` save or external disk change
+  useEffect(() => {
+    const evSub = ctx.events.onAfter<{ path?: string }>('asset:saved', (payload) => {
+      invalidateLocalImageCache(payload?.path);
+      setAssetRev((v) => v + 1);
+    });
+    const vfs = ctx.services.tryGet(VfsServiceToken);
+    const vfsSub = vfs?.onExternalChange((ev) => {
+      invalidateLocalImageCache(ev.path);
+      setAssetRev((v) => v + 1);
+    });
+    return () => {
+      evSub.dispose();
+      vfsSub?.dispose();
+    };
+  }, [ctx]);
 
   // Debounce split-mode preview rendering (140ms) during typing while keeping Reading mode & tab switch instant!
   const [renderedContent, setRenderedContent] = useState<{
@@ -514,7 +543,8 @@ export function MarkdownPreviewPane({
 
     const desktop = ctx.services.tryGet(DesktopBridgeToken);
 
-    // 1. Resolve local relative, %20-encoded, Windows C:/... absolute & file:/// images via data URL (Fixes M10 & L1)
+    // 1. Resolve local relative, %20-encoded, Windows C:/... absolute & file:/// images via data URL (Fixes M10, L1 & R-01)
+    let cancelled = false;
     if (desktop) {
       const workspaceRoot = ctx.services.tryGet(WorkspaceServiceToken)?.getRootDir() ?? null;
       const imgs = el.querySelectorAll<HTMLImageElement>('img[data-looma-src], img[src]');
@@ -522,14 +552,16 @@ export function MarkdownPreviewPane({
         const src = img.getAttribute('data-looma-src') || img.getAttribute('src') || '';
         const resolved = resolveLocalAssetPath(src, docPath, workspaceRoot);
         if (!resolved) return;
-        const cachedUrl = localImageDataUrlCache.get(resolved);
+        const cacheKey = normalizePathKey(resolved);
+        const cachedUrl = localImageDataUrlCache.get(cacheKey);
         if (cachedUrl) {
           img.src = cachedUrl;
-          return;
         }
+        // Always revalidate against main-process mtime+size cache so overwritten images / .draw.svg never stay stale
         void desktop.readImageAsDataUrl(resolved).then((dataUrl) => {
-          if (dataUrl) {
-            rememberCachedImage(resolved, dataUrl);
+          if (cancelled || !dataUrl) return;
+          if (dataUrl !== cachedUrl) {
+            rememberCachedImage(cacheKey, dataUrl);
             img.src = dataUrl;
           }
         });
@@ -632,7 +664,10 @@ export function MarkdownPreviewPane({
       });
       wrap.appendChild(btn);
     });
-  }, [safeHtml, docPath, findQuery, findActiveIdx, ctx]);
+    return () => {
+      cancelled = true;
+    };
+  }, [safeHtml, docPath, findQuery, findActiveIdx, ctx, assetRev]);
 
   // Intercept all link clicks inside preview (External URLs, mailto:, In-Page #Anchors, Relative Local Files)
   const handlePreviewClick = (e: React.MouseEvent<HTMLDivElement>): void => {

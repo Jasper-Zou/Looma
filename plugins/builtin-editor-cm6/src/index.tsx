@@ -57,6 +57,7 @@ export const manifest: PluginManifest = {
 
 interface EditorController {
   getView(): EditorView | null;
+  dispatchTransaction?(tx: DocumentTransaction): void;
   goToLine(line: number): void;
   wrapSelection(prefix: string, suffix?: string, placeholder?: string): void;
   wrapInlineCode(): void;
@@ -98,23 +99,39 @@ export function buildInlineCodeWrap(selected: string): {
   return { insert, selStart: start, selEnd: start + inner.length };
 }
 
-const historyComp = new Compartment();
-const wrapComp = new Compartment();
-const lineNumComp = new Compartment();
-const liveComp = new Compartment();
-const blockComp = new Compartment();
-const gutterComp = new Compartment();
-const listenersComp = new Compartment();
+interface EditorCompartments {
+  readonly historyComp: Compartment;
+  readonly wrapComp: Compartment;
+  readonly lineNumComp: Compartment;
+  readonly liveComp: Compartment;
+  readonly blockComp: Compartment;
+  readonly gutterComp: Compartment;
+  readonly listenersComp: Compartment;
+}
+
+function createEditorCompartments(): EditorCompartments {
+  return {
+    historyComp: new Compartment(),
+    wrapComp: new Compartment(),
+    lineNumComp: new Compartment(),
+    liveComp: new Compartment(),
+    blockComp: new Compartment(),
+    gutterComp: new Compartment(),
+    listenersComp: new Compartment(),
+  };
+}
 
 function CodeMirrorWorkspaceView({
   ctx,
   docId,
-  controllerRef,
+  controllersMap,
+  compartmentsMap,
   stateCache,
 }: {
   readonly ctx: PluginContext;
   readonly docId: string;
-  readonly controllerRef: React.MutableRefObject<EditorController | null>;
+  readonly controllersMap: Map<string, EditorController>;
+  readonly compartmentsMap: Map<string, EditorCompartments>;
   readonly stateCache: EditorStateCache;
 }): React.ReactElement {
   useLoomaRevision((cb) => ctx.documents.onDidChange(cb));
@@ -124,6 +141,7 @@ function CodeMirrorWorkspaceView({
   const doc = ctx.documents.getDocument(docId);
   const cmHostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const localControllerRef = useRef<EditorController | null>(null);
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const previewHandleRef = useRef<PreviewPaneHandle | null>(null);
   const expandedBlocksRef = useRef<Set<number>>(new Set());
@@ -153,6 +171,15 @@ function CodeMirrorWorkspaceView({
   const showLineNumbers = Boolean(ctx.config.get('showLineNumbers', false));
   const liveSyntaxStyle = String(ctx.config.get('livePreviewSyntaxStyle', 'fade'));
   const viewMode: DocumentViewMode = doc?.viewMode ?? 'live';
+
+  // Per-document Compartments so multiple split-pane editors stay isolated AND cached EditorStates rebind cleanly
+  let comps = compartmentsMap.get(docId);
+  if (!comps) {
+    comps = createEditorCompartments();
+    compartmentsMap.set(docId, comps);
+  }
+  const { historyComp, wrapComp, lineNumComp, liveComp, blockComp, gutterComp, listenersComp } =
+    comps;
 
   // Create & tear down CodeMirror 6 instance while preserving EditorState + undo history in `stateCache` (Fixes P0-2 & R1)
   useEffect(() => {
@@ -384,21 +411,6 @@ function CodeMirrorWorkspaceView({
     };
     view.scrollDOM.addEventListener('scroll', onEditorScroll, { passive: true });
 
-    // Wire Plane C unified DocumentTransaction dispatcher straight into CM6 undo stack!
-    const txSub = ctx.docExtensions.setTransactionDispatcher((tx: DocumentTransaction) => {
-      if (tx.docId !== docId) {
-        ctx.documents.applyTransaction(tx);
-        return;
-      }
-      view.dispatch({
-        changes: tx.changes.map((c) => ({ from: c.from, to: c.to, insert: c.insert })),
-        selection: tx.selection
-          ? { anchor: tx.selection.anchor, head: tx.selection.head ?? tx.selection.anchor }
-          : undefined,
-        annotations: tx.addToHistory === false ? Transaction.addToHistory.of(false) : undefined,
-      });
-    });
-
     const refreshWidgets = (): void => {
       bumpLiveScanEpoch();
       view.dispatch({
@@ -414,8 +426,17 @@ function CodeMirrorWorkspaceView({
     const extSub = ctx.docExtensions.onDidChange(refreshWidgets);
     const i18nSub = ctx.i18n.onDidChange(refreshWidgets);
 
-    controllerRef.current = {
+    const ctrl: EditorController = {
       getView: () => viewRef.current,
+      dispatchTransaction(tx: DocumentTransaction) {
+        view.dispatch({
+          changes: tx.changes.map((c) => ({ from: c.from, to: c.to, insert: c.insert })),
+          selection: tx.selection
+            ? { anchor: tx.selection.anchor, head: tx.selection.head ?? tx.selection.anchor }
+            : undefined,
+          annotations: tx.addToHistory === false ? Transaction.addToHistory.of(false) : undefined,
+        });
+      },
       goToLine(lineNo: number) {
         const clamped = Math.max(1, Math.min(view.state.doc.lines, lineNo));
         const line = view.state.doc.line(clamped);
@@ -550,6 +571,7 @@ function CodeMirrorWorkspaceView({
               dataBase64: base64,
             });
             mdPath = saved.mdPath;
+            void ctx.events.emit('asset:saved', { path: saved.absPath });
           }
         }
         const sel = view.state.selection.main;
@@ -640,6 +662,8 @@ function CodeMirrorWorkspaceView({
         }
       },
     };
+    localControllerRef.current = ctrl;
+    controllersMap.set(docId, ctrl);
 
     return () => {
       // Snapshot EditorState (with full undo/redo history!) BEFORE destroying CM6 view (Fixes P0-2)
@@ -647,10 +671,10 @@ function CodeMirrorWorkspaceView({
       const scrollTop = view.scrollDOM.scrollTop;
       ctx.documents.updateViewState(docId, { scrollTop });
       view.scrollDOM.removeEventListener('scroll', onEditorScroll);
-      txSub.dispose();
       extSub.dispose();
       i18nSub.dispose();
-      controllerRef.current = null;
+      if (controllersMap.get(docId) === ctrl) controllersMap.delete(docId);
+      if (localControllerRef.current === ctrl) localControllerRef.current = null;
       viewRef.current = null;
       view.destroy();
     };
@@ -683,7 +707,7 @@ function CodeMirrorWorkspaceView({
   // Keep controller available in Reading mode so Outline jump & Find highlights work seamlessly! (Fixes P2-3)
   useEffect(() => {
     if (viewMode !== 'reading') return;
-    controllerRef.current = {
+    const readingCtrl: EditorController = {
       getView: () => null,
       goToLine(lineNo: number) {
         previewHandleRef.current?.scrollToLine(lineNo);
@@ -702,10 +726,13 @@ function CodeMirrorWorkspaceView({
         setPreviewFind(queryState ?? null);
       },
     };
+    localControllerRef.current = readingCtrl;
+    controllersMap.set(docId, readingCtrl);
     return () => {
-      controllerRef.current = null;
+      if (controllersMap.get(docId) === readingCtrl) controllersMap.delete(docId);
+      if (localControllerRef.current === readingCtrl) localControllerRef.current = null;
     };
-  }, [viewMode, controllerRef]);
+  }, [viewMode, docId, controllersMap]);
 
   // Reconfigure wrap, line numbers & live decorations cleanly on option or mode change
   useEffect(() => {
@@ -919,7 +946,7 @@ function CodeMirrorWorkspaceView({
             title="加粗 (Ctrl+B)"
             onMouseDown={(e) => {
               e.preventDefault();
-              controllerRef.current?.wrapSelection('**');
+              localControllerRef.current?.wrapSelection('**');
             }}
             className="rounded p-1 hover:bg-[var(--looma-bg-hover)]"
           >
@@ -930,7 +957,7 @@ function CodeMirrorWorkspaceView({
             title="斜体 (Ctrl+I)"
             onMouseDown={(e) => {
               e.preventDefault();
-              controllerRef.current?.wrapSelection('*');
+              localControllerRef.current?.wrapSelection('*');
             }}
             className="rounded p-1 hover:bg-[var(--looma-bg-hover)]"
           >
@@ -941,7 +968,7 @@ function CodeMirrorWorkspaceView({
             title="行内代码 (Ctrl+`)"
             onMouseDown={(e) => {
               e.preventDefault();
-              controllerRef.current?.wrapInlineCode();
+              localControllerRef.current?.wrapInlineCode();
             }}
             className="rounded p-1 hover:bg-[var(--looma-bg-hover)]"
           >
@@ -952,7 +979,7 @@ function CodeMirrorWorkspaceView({
             title="插入链接 (Ctrl+K)"
             onMouseDown={(e) => {
               e.preventDefault();
-              controllerRef.current?.insertLink();
+              localControllerRef.current?.insertLink();
             }}
             className="rounded p-1 hover:bg-[var(--looma-bg-hover)]"
           >
@@ -990,17 +1017,48 @@ export const plugin: IPlugin = {
     // Inject CodeMirror 6 & Markdown Preview stylesheet via F1 Scoped CSS (zero CSS residue when disabled)
     ctx.subscriptions.add(ctx.styles.registerScopedCss('editor-cm6', EDITOR_CM6_CSS, manifest.id));
 
-    const controllerRef: React.MutableRefObject<EditorController | null> = { current: null };
+    // Multi-instance per-docId controllers & CM6 compartments (supports future multi-pane split shells)
+    const controllersMap = new Map<string, EditorController>();
+    const compartmentsMap = new Map<string, EditorCompartments>();
     const stateCache = new EditorStateCache();
 
-    // Clean cached EditorState whenever a document is closed so memory never leaks
+    const getActiveController = (): EditorController | null => {
+      const activeId = ctx.documents.getActiveDocument()?.id;
+      if (activeId && controllersMap.has(activeId)) {
+        return controllersMap.get(activeId) ?? null;
+      }
+      return controllersMap.values().next().value ?? null;
+    };
+
+    // Route Plane C unified DocumentTransactions to the exact mounted CM6 instance for `tx.docId`
+    ctx.subscriptions.add(
+      ctx.docExtensions.setTransactionDispatcher((tx: DocumentTransaction) => {
+        const target = controllersMap.get(tx.docId);
+        if (target?.dispatchTransaction) {
+          target.dispatchTransaction(tx);
+          return;
+        }
+        ctx.documents.applyTransaction(tx);
+      }),
+    );
+
+    // Clean cached EditorState & per-doc Compartments whenever a document is closed so memory never leaks
     ctx.subscriptions.add(
       ctx.documents.onDidChange(() => {
         const openIds = new Set(ctx.documents.listDocuments().map((d) => d.id));
         stateCache.pruneExcept(openIds);
+        for (const id of Array.from(compartmentsMap.keys())) {
+          if (!openIds.has(id)) compartmentsMap.delete(id);
+        }
       }),
     );
-    ctx.subscriptions.add(toDisposable(() => stateCache.clear()));
+    ctx.subscriptions.add(
+      toDisposable(() => {
+        stateCache.clear();
+        compartmentsMap.clear();
+        controllersMap.clear();
+      }),
+    );
 
     // Register primary Markdown ViewProvider (Plane D / IEditorProvider)
     ctx.subscriptions.add(
@@ -1017,7 +1075,8 @@ export const plugin: IPlugin = {
             <CodeMirrorWorkspaceView
               ctx={ctx}
               docId={doc.id}
-              controllerRef={controllerRef}
+              controllersMap={controllersMap}
+              compartmentsMap={compartmentsMap}
               stateCache={stateCache}
             />,
           );
@@ -1119,7 +1178,7 @@ export const plugin: IPlugin = {
             selection: { anchor: range.from },
             origin: 'slash',
           });
-          await controllerRef.current?.insertImage();
+          await getActiveController()?.insertImage();
         },
       },
     ];
@@ -1134,7 +1193,7 @@ export const plugin: IPlugin = {
       ctx.commands.register(
         { id: 'editor.goToLine', title: '跳转到指定行', category: '编辑', when: 'hasActiveDoc' },
         (lineNo: unknown) => {
-          if (typeof lineNo === 'number') controllerRef.current?.goToLine(lineNo);
+          if (typeof lineNo === 'number') getActiveController()?.goToLine(lineNo);
         },
         manifest.id,
       ),
@@ -1148,7 +1207,7 @@ export const plugin: IPlugin = {
           category: '编辑',
           when: 'hasActiveDoc',
         },
-        () => controllerRef.current?.insertImage(),
+        () => getActiveController()?.insertImage(),
         manifest.id,
       ),
     );
@@ -1157,7 +1216,7 @@ export const plugin: IPlugin = {
       ctx.commands.register(
         { id: 'editor.setSearchHighlights', title: '设置查找高亮区间', category: '编辑' },
         (ranges: unknown, queryState?: unknown) => {
-          controllerRef.current?.setSearchHighlights(
+          getActiveController()?.setSearchHighlights(
             Array.isArray(ranges) ? ranges : [],
             queryState as (PreviewFindQuery & { activeIdx: number }) | undefined,
           );
@@ -1190,24 +1249,24 @@ export const plugin: IPlugin = {
       }
     };
 
-    regFmt('fmt.bold', '加粗', 'CmdOrCtrl+B', () => controllerRef.current?.wrapSelection('**'));
-    regFmt('fmt.italic', '斜体', 'CmdOrCtrl+I', () => controllerRef.current?.wrapSelection('*'));
-    regFmt('fmt.strike', '删除线', 'CmdOrCtrl+D', () => controllerRef.current?.wrapSelection('~~'));
-    regFmt('fmt.code', '行内代码', 'CmdOrCtrl+`', () => controllerRef.current?.wrapInlineCode());
-    regFmt('fmt.link', '插入链接', 'CmdOrCtrl+K', () => controllerRef.current?.insertLink());
+    regFmt('fmt.bold', '加粗', 'CmdOrCtrl+B', () => getActiveController()?.wrapSelection('**'));
+    regFmt('fmt.italic', '斜体', 'CmdOrCtrl+I', () => getActiveController()?.wrapSelection('*'));
+    regFmt('fmt.strike', '删除线', 'CmdOrCtrl+D', () => getActiveController()?.wrapSelection('~~'));
+    regFmt('fmt.code', '行内代码', 'CmdOrCtrl+`', () => getActiveController()?.wrapInlineCode());
+    regFmt('fmt.link', '插入链接', 'CmdOrCtrl+K', () => getActiveController()?.insertLink());
     regFmt('fmt.codeblock', '插入代码块', 'CmdOrCtrl+Shift+C', () =>
-      controllerRef.current?.insertCodeBlock(),
+      getActiveController()?.insertCodeBlock(),
     );
     regFmt('fmt.quote', '引用块', 'CmdOrCtrl+Shift+Q', () =>
-      controllerRef.current?.prefixSelectedLines('> '),
+      getActiveController()?.prefixSelectedLines('> '),
     );
     regFmt('fmt.ul', '无序列表', 'CmdOrCtrl+Shift+U', () =>
-      controllerRef.current?.prefixSelectedLines('- '),
+      getActiveController()?.prefixSelectedLines('- '),
     );
     regFmt('fmt.ol', '有序列表', 'CmdOrCtrl+Shift+O', () =>
-      controllerRef.current?.prefixSelectedLines('1. '),
+      getActiveController()?.prefixSelectedLines('1. '),
     );
-    regFmt('fmt.task', '任务列表', '', () => controllerRef.current?.prefixSelectedLines('- [ ] '));
+    regFmt('fmt.task', '任务列表', '', () => getActiveController()?.prefixSelectedLines('- [ ] '));
 
     // View mode shortcuts
     const setMode = (mode: DocumentViewMode): void => {
@@ -1317,7 +1376,7 @@ export const plugin: IPlugin = {
         group: '10.clipboard',
         order: 10,
         isEnabled: (t) => Boolean(t.hasSelection),
-        action: () => controllerRef.current?.cut(),
+        action: () => getActiveController()?.cut(),
       },
       {
         id: 'editor.ctx.copy',
@@ -1328,7 +1387,7 @@ export const plugin: IPlugin = {
         group: '10.clipboard',
         order: 20,
         isEnabled: (t) => Boolean(t.hasSelection),
-        action: () => controllerRef.current?.copy(),
+        action: () => getActiveController()?.copy(),
       },
       {
         id: 'editor.ctx.paste',
@@ -1338,7 +1397,7 @@ export const plugin: IPlugin = {
         shortcut: 'Ctrl+V',
         group: '10.clipboard',
         order: 30,
-        action: () => controllerRef.current?.paste(),
+        action: () => getActiveController()?.paste(),
       },
       {
         id: 'editor.ctx.selectAll',
@@ -1348,7 +1407,7 @@ export const plugin: IPlugin = {
         shortcut: 'Ctrl+A',
         group: '10.clipboard',
         order: 40,
-        action: () => controllerRef.current?.selectAll(),
+        action: () => getActiveController()?.selectAll(),
       },
       {
         id: 'editor.ctx.bold',
@@ -1358,7 +1417,7 @@ export const plugin: IPlugin = {
         shortcut: 'Ctrl+B',
         group: '20.format',
         order: 10,
-        action: () => controllerRef.current?.wrapSelection('**'),
+        action: () => getActiveController()?.wrapSelection('**'),
       },
       {
         id: 'editor.ctx.italic',
@@ -1368,7 +1427,7 @@ export const plugin: IPlugin = {
         shortcut: 'Ctrl+I',
         group: '20.format',
         order: 20,
-        action: () => controllerRef.current?.wrapSelection('*'),
+        action: () => getActiveController()?.wrapSelection('*'),
       },
       {
         id: 'editor.ctx.code',
@@ -1378,7 +1437,7 @@ export const plugin: IPlugin = {
         shortcut: 'Ctrl+`',
         group: '20.format',
         order: 30,
-        action: () => controllerRef.current?.wrapInlineCode(),
+        action: () => getActiveController()?.wrapInlineCode(),
       },
       {
         id: 'editor.ctx.link',
@@ -1388,7 +1447,7 @@ export const plugin: IPlugin = {
         shortcut: 'Ctrl+K',
         group: '20.format',
         order: 40,
-        action: () => controllerRef.current?.insertLink(),
+        action: () => getActiveController()?.insertLink(),
       },
       {
         id: 'editor.ctx.codeblock',
@@ -1398,7 +1457,7 @@ export const plugin: IPlugin = {
         shortcut: 'Ctrl+Shift+C',
         group: '20.format',
         order: 50,
-        action: () => controllerRef.current?.insertCodeBlock(),
+        action: () => getActiveController()?.insertCodeBlock(),
       },
       {
         id: 'editor.ctx.image',
@@ -1407,7 +1466,7 @@ export const plugin: IPlugin = {
         label: '插入本地图片…',
         group: '20.format',
         order: 60,
-        action: () => controllerRef.current?.insertImage(),
+        action: () => getActiveController()?.insertImage(),
       },
       {
         id: 'editor.ctx.find',

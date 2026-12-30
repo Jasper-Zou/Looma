@@ -261,7 +261,7 @@ function QuickOpenModal({
       <div className="max-h-[54vh] overflow-y-auto p-1.5">
         {items.length === 0 ? (
           <div className="py-8 text-center text-xs" style={{ color: 'var(--looma-fg-muted)' }}>
-            没有匹配的文件
+            {tr('quickOpen.empty', '没有匹配的文件')}
           </div>
         ) : (
           items.map((item, idx) => {

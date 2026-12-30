@@ -343,6 +343,67 @@ function WelcomeScreen({ ctx }: { readonly ctx: PluginContext }): React.ReactEle
   );
 }
 
+function StatusbarDocMetrics({ ctx }: { readonly ctx: PluginContext }): React.ReactElement | null {
+  useLoomaRevision((cb) => ctx.i18n.onDidChange(cb));
+  const compute = (): { words: number; lines: number; eol: string } | null => {
+    const d = ctx.documents.getActiveDocument();
+    if (!d) return null;
+    const cjk = d.content.match(/[\u4e00-\u9fa5]/g)?.length ?? 0;
+    const words =
+      cjk +
+      d.content
+        .replace(/[\u4e00-\u9fa5]/g, ' ')
+        .split(/\s+/)
+        .filter(Boolean).length;
+    let lines = 1;
+    for (let i = 0; i < d.content.length; i++) {
+      if (d.content.charCodeAt(i) === 10) lines++;
+    }
+    return { words, lines, eol: d.eol };
+  };
+
+  const [metrics, setMetrics] = useState(compute);
+  useEffect(() => {
+    let lastDocId = ctx.documents.getActiveDocument()?.id ?? null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const sub = ctx.documents.onDidChange(() => {
+      const nextId = ctx.documents.getActiveDocument()?.id ?? null;
+      // Switching/closing documents updates immediately; typing inside same doc debounces 150ms (Perf-7)
+      if (nextId !== lastDocId) {
+        lastDocId = nextId;
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        setMetrics(compute());
+        return;
+      }
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        setMetrics(compute());
+      }, 150);
+    });
+    return () => {
+      sub.dispose();
+      if (timer) clearTimeout(timer);
+    };
+  }, [ctx]);
+
+  if (!metrics) return null;
+  return (
+    <>
+      <span>
+        {metrics.words} {ctx.i18n.t('status.words')}
+      </span>
+      <span>
+        {metrics.lines} {ctx.i18n.t('status.lines')}
+      </span>
+      <span className="font-mono">{metrics.eol}</span>
+    </>
+  );
+}
+
 function DefaultWorkbenchShellView({
   ctx,
   props,
@@ -350,7 +411,26 @@ function DefaultWorkbenchShellView({
   readonly ctx: PluginContext;
   readonly props: WorkbenchShellProps;
 }): React.ReactElement {
-  useLoomaRevision((cb) => ctx.documents.onDidChange(cb));
+  // Selective document metadata subscription: typing text does NOT re-render the shell or its 10 SlotOutlets! (Perf-7)
+  const getDocHeaderSig = (): string => {
+    const d = ctx.documents.getActiveDocument();
+    return d
+      ? `${d.id}|${d.name}|${d.dirty ? 1 : 0}|${d.viewMode}|${d.activeViewProviderId ?? ''}`
+      : '';
+  };
+  const [, setDocHeaderSig] = useState(getDocHeaderSig);
+  useEffect(() => {
+    let prev = getDocHeaderSig();
+    const sub = ctx.documents.onDidChange(() => {
+      const next = getDocHeaderSig();
+      if (next !== prev) {
+        prev = next;
+        setDocHeaderSig(next);
+      }
+    });
+    return () => sub.dispose();
+  }, [ctx]);
+
   useLoomaRevision((cb) => props.layout.onDidChange(cb));
   useLoomaRevision((cb) => ctx.i18n.onDidChange(cb));
   useLoomaRevision((cb) => ctx.styles.onDidChange(cb));
@@ -415,14 +495,6 @@ function DefaultWorkbenchShellView({
   ];
 
   const isMac = desktop?.platform === 'darwin';
-  const wordCount = activeDoc
-    ? (activeDoc.content.match(/[\u4e00-\u9fa5]/g)?.length ?? 0) +
-      activeDoc.content
-        .replace(/[\u4e00-\u9fa5]/g, ' ')
-        .split(/\s+/)
-        .filter(Boolean).length
-    : 0;
-  const lineCount = activeDoc ? activeDoc.content.split('\n').length : 0;
   const activePluginsCount = pluginManager
     ? pluginManager.listPlugins().filter((p) => p.status === 'active').length
     : 0;
@@ -816,17 +888,7 @@ function DefaultWorkbenchShellView({
             </button>
           </div>
 
-          {activeDoc && (
-            <>
-              <span>
-                {wordCount} {ctx.i18n.t('status.words')}
-              </span>
-              <span>
-                {lineCount} {ctx.i18n.t('status.lines')}
-              </span>
-              <span className="font-mono">{activeDoc.eol}</span>
-            </>
-          )}
+          <StatusbarDocMetrics ctx={ctx} />
         </div>
       </footer>
     </div>

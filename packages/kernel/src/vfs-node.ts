@@ -3,6 +3,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import {
   applyLineEnding,
+  assertSafeRegexPattern,
   detectLineEnding,
   isBinaryBuffer,
   normalizeLineEndings,
@@ -523,14 +524,16 @@ export class NodeVfsService implements IVfsService {
     if (!query || !(await pathExists(absDir))) return [];
 
     const flags = options?.caseSensitive ? 'g' : 'gi';
+    if (options?.regex) assertSafeRegexPattern(query);
     const re = options?.regex
       ? new RegExp(query, flags)
       : new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags);
     const maxHits = options?.maxHits ?? 300;
+    const deadline = Date.now() + 2500;
     const hits: VfsSearchHit[] = [];
 
     const walk = async (cur: string, depth: number): Promise<void> => {
-      if (depth > MAX_SCAN_DEPTH || hits.length >= maxHits) return;
+      if (depth > MAX_SCAN_DEPTH || hits.length >= maxHits || Date.now() > deadline) return;
       let entries: fs.Dirent[];
       try {
         entries = await fsp.readdir(cur, { withFileTypes: true });

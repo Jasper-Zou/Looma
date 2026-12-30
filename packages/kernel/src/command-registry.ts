@@ -18,7 +18,10 @@ export class CommandRegistry implements ICommandRegistry {
   private readonly commands = new Map<string, CommandRecord>();
   private readonly listeners = new Set<() => void>();
 
-  constructor(private readonly contextKeys: IContextKeyService) {}
+  constructor(
+    private readonly contextKeys: IContextKeyService,
+    private readonly translate?: (key: string) => string,
+  ) {}
 
   register(descriptor: CommandDescriptor, handler: CommandHandler, pluginId: string): Disposable {
     if (this.commands.has(descriptor.id)) {
@@ -61,14 +64,29 @@ export class CommandRegistry implements ICommandRegistry {
   get(commandId: string): RegisteredCommand | undefined {
     const rec = this.commands.get(commandId);
     if (!rec) return undefined;
-    return { descriptor: rec.descriptor, pluginId: rec.pluginId };
+    return this.toRegistered(rec);
   }
 
   list(): ReadonlyArray<RegisteredCommand> {
-    return Array.from(this.commands.values()).map((r) => ({
-      descriptor: r.descriptor,
-      pluginId: r.pluginId,
-    }));
+    return Array.from(this.commands.values()).map((r) => this.toRegistered(r));
+  }
+
+  private toRegistered(rec: CommandRecord): RegisteredCommand {
+    const d = rec.descriptor;
+    if (!this.translate) return { descriptor: d, pluginId: rec.pluginId };
+    const titleKey = `cmd.${d.id}`;
+    const tTitle = this.translate(titleKey);
+    const title = tTitle && tTitle !== titleKey ? tTitle : d.title;
+    let category = d.category;
+    if (category) {
+      const catKey = `cmdCat.${category}`;
+      const tCat = this.translate(catKey);
+      if (tCat && tCat !== catKey) category = tCat;
+    }
+    return {
+      descriptor: title === d.title && category === d.category ? d : { ...d, title, category },
+      pluginId: rec.pluginId,
+    };
   }
 
   onDidChange(listener: () => void): Disposable {

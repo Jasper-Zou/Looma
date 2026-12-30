@@ -36,6 +36,7 @@ export interface IDesktopHostBridge {
   onMaximizeChange(listener: (maximized: boolean) => void): Disposable;
   toggleDevTools(): Promise<void>;
   syncNativeTheme(mode: 'light' | 'dark' | 'eyecare', backgroundColor: string): Promise<void>;
+  setLocale?(locale: string): Promise<void>;
   openFilesDialog(defaultDir?: string): Promise<ReadonlyArray<string> | null>;
   openFolderDialog(defaultDir?: string): Promise<string | null>;
   saveFileAsDialog(options: { defaultName?: string; defaultDir?: string }): Promise<string | null>;

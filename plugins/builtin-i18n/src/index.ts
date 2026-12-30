@@ -1,4 +1,9 @@
-import type { IPlugin, PluginContext, PluginManifest } from '@looma/plugin-sdk';
+import {
+  DesktopBridgeToken,
+  type IPlugin,
+  type PluginContext,
+  type PluginManifest,
+} from '@looma/plugin-sdk';
 
 export const manifest: PluginManifest = {
   id: 'builtin.i18n',
@@ -202,6 +207,70 @@ const ZH_CN: Record<string, string> = {
   'ctx.example.actions.ctxInsertToolbar': '插入多按钮交互操作栏 (:::actions)',
   'ctx.example.actions.ctxInsertStatus': '插入行内状态胶囊 ([status:TODO])',
   'ctx.example.sketch.ctxInsert': '插入原位矢量画板 (.draw.svg)',
+  'quickOpen.empty': '没有匹配的文件',
+  'cmdCat.文件': '文件',
+  'cmdCat.编辑': '编辑',
+  'cmdCat.格式': '格式',
+  'cmdCat.视图': '视图',
+  'cmdCat.外观': '外观',
+  'cmdCat.导航': '导航',
+  'cmdCat.设置': '设置',
+  'cmdCat.插件': '插件',
+  'cmdCat.界面': '界面',
+  'cmdCat.开发': '开发',
+  'cmdCat.活文档': '活文档',
+  'cmdCat.其它': '其它',
+  'cmd.file.new': '新建 Markdown 文档',
+  'cmd.file.open': '打开文件…',
+  'cmd.file.openPath': '按路径打开文件',
+  'cmd.file.openFromDeepLink': '从 looma:// 协议打开文件',
+  'cmd.file.save': '保存当前文档',
+  'cmd.file.saveAs': '另存为…',
+  'cmd.file.close': '关闭当前文档',
+  'cmd.file.reload': '从磁盘重新加载当前文档',
+  'cmd.app.confirmCloseDirtyDocs': '关闭窗口前确认未保存文档',
+  'cmd.app.toggleDevTools': '切换开发者工具',
+  'cmd.view.toggleSidebar': '显示 / 隐藏左侧栏',
+  'cmd.view.toggleWrap': '切换自动换行',
+  'cmd.view.mode.live': '切换到单栏实时预览模式',
+  'cmd.view.mode.split': '切换到左右分屏模式',
+  'cmd.view.mode.source': '切换到纯源码模式',
+  'cmd.view.mode.reading': '切换到纯阅读模式',
+  'cmd.view.zoomIn': '放大正文字号',
+  'cmd.view.zoomOut': '缩小正文字号',
+  'cmd.view.zoomReset': '重置正文字号',
+  'cmd.edit.find': '在当前文档中查找',
+  'cmd.edit.replace': '在当前文档中查找并替换',
+  'cmd.editor.goToLine': '跳转到指定行',
+  'cmd.editor.insertImage': '插入本地图片…',
+  'cmd.editor.setSearchHighlights': '设置查找高亮区间',
+  'cmd.fmt.bold': '加粗',
+  'cmd.fmt.italic': '斜体',
+  'cmd.fmt.strike': '删除线',
+  'cmd.fmt.code': '行内代码',
+  'cmd.fmt.link': '插入链接',
+  'cmd.fmt.codeblock': '插入代码块',
+  'cmd.fmt.quote': '引用块',
+  'cmd.fmt.ul': '无序列表',
+  'cmd.fmt.ol': '有序列表',
+  'cmd.fmt.task': '任务列表',
+  'cmd.palette.openCommands': '打开命令面板',
+  'cmd.palette.quickOpen': '快速打开文件',
+  'cmd.workspace.openFolder': '打开工作区文件夹…',
+  'cmd.workspace.refresh': '刷新工作区文件夹',
+  'cmd.theme.set': '切换指定主题预设',
+  'cmd.theme.cycleMode': '切换浅色 / 深色 / 护眼模式',
+  'cmd.theme.setPalette': '切换配色色系（6 套精选）',
+  'cmd.theme.resetAppearance': '重置所有外观与排版微调',
+  'cmd.settings.open': '打开设置中心',
+  'cmd.keybindings.open': '快捷键管理…',
+  'cmd.plugins.openManager': '打开插件管理中心',
+  'cmd.plugins.loadExternalDir': '加载本地外部插件目录…',
+  'cmd.i18n.setLocale': '切换界面语言 / Switch Language',
+  'cmd.zen.exit': '退出禅模式（恢复默认工作台外壳）',
+  'cmd.actions.insertToolbar': '插入多按钮交互操作栏 (:::actions)',
+  'cmd.actions.insertStatusPill': '插入行内状态胶囊 ([status:TODO])',
+  'cmd.sketch.insert': '插入原位矢量画板 (.draw.svg)',
 };
 
 const EN_US: Record<string, string> = {
@@ -397,6 +466,70 @@ const EN_US: Record<string, string> = {
   'ctx.example.actions.ctxInsertToolbar': 'Insert Action Toolbar (:::actions)',
   'ctx.example.actions.ctxInsertStatus': 'Insert Status Pill ([status:TODO])',
   'ctx.example.sketch.ctxInsert': 'Insert Inline Vector Sketch (.draw.svg)',
+  'quickOpen.empty': 'No matching files',
+  'cmdCat.文件': 'File',
+  'cmdCat.编辑': 'Edit',
+  'cmdCat.格式': 'Format',
+  'cmdCat.视图': 'View',
+  'cmdCat.外观': 'Appearance',
+  'cmdCat.导航': 'Navigation',
+  'cmdCat.设置': 'Settings',
+  'cmdCat.插件': 'Plugins',
+  'cmdCat.界面': 'Interface',
+  'cmdCat.开发': 'Developer',
+  'cmdCat.活文档': 'Living Doc',
+  'cmdCat.其它': 'Other',
+  'cmd.file.new': 'New Markdown Document',
+  'cmd.file.open': 'Open File…',
+  'cmd.file.openPath': 'Open File by Path',
+  'cmd.file.openFromDeepLink': 'Open File from looma:// Link',
+  'cmd.file.save': 'Save Current Document',
+  'cmd.file.saveAs': 'Save As…',
+  'cmd.file.close': 'Close Current Document',
+  'cmd.file.reload': 'Reload Current Document from Disk',
+  'cmd.app.confirmCloseDirtyDocs': 'Confirm Unsaved Documents Before Closing',
+  'cmd.app.toggleDevTools': 'Toggle Developer Tools',
+  'cmd.view.toggleSidebar': 'Toggle Sidebar Visibility',
+  'cmd.view.toggleWrap': 'Toggle Word Wrap',
+  'cmd.view.mode.live': 'Switch to Live Preview Mode',
+  'cmd.view.mode.split': 'Switch to Split Preview Mode',
+  'cmd.view.mode.source': 'Switch to Source Mode',
+  'cmd.view.mode.reading': 'Switch to Reading Mode',
+  'cmd.view.zoomIn': 'Increase Editor Font Size',
+  'cmd.view.zoomOut': 'Decrease Editor Font Size',
+  'cmd.view.zoomReset': 'Reset Editor Font Size',
+  'cmd.edit.find': 'Find in Current Document',
+  'cmd.edit.replace': 'Find and Replace in Current Document',
+  'cmd.editor.goToLine': 'Go to Line',
+  'cmd.editor.insertImage': 'Insert Local Image…',
+  'cmd.editor.setSearchHighlights': 'Set Search Highlight Ranges',
+  'cmd.fmt.bold': 'Bold',
+  'cmd.fmt.italic': 'Italic',
+  'cmd.fmt.strike': 'Strikethrough',
+  'cmd.fmt.code': 'Inline Code',
+  'cmd.fmt.link': 'Insert Link',
+  'cmd.fmt.codeblock': 'Insert Code Block',
+  'cmd.fmt.quote': 'Blockquote',
+  'cmd.fmt.ul': 'Bulleted List',
+  'cmd.fmt.ol': 'Numbered List',
+  'cmd.fmt.task': 'Task List',
+  'cmd.palette.openCommands': 'Open Command Palette',
+  'cmd.palette.quickOpen': 'Quick Open File',
+  'cmd.workspace.openFolder': 'Open Workspace Folder…',
+  'cmd.workspace.refresh': 'Refresh Workspace Folder',
+  'cmd.theme.set': 'Switch to Specific Theme Preset',
+  'cmd.theme.cycleMode': 'Cycle Light / Dark / Eye-Care Mode',
+  'cmd.theme.setPalette': 'Switch Color Palette (6 Curated Palettes)',
+  'cmd.theme.resetAppearance': 'Reset All Appearance & Typography Overrides',
+  'cmd.settings.open': 'Open Settings Center',
+  'cmd.keybindings.open': 'Keybindings Manager…',
+  'cmd.plugins.openManager': 'Open Plugin Manager',
+  'cmd.plugins.loadExternalDir': 'Load Local External Plugin Folder…',
+  'cmd.i18n.setLocale': 'Switch Interface Language / 切换界面语言',
+  'cmd.zen.exit': 'Exit Zen Mode (Restore Default Shell)',
+  'cmd.actions.insertToolbar': 'Insert Action Toolbar (:::actions)',
+  'cmd.actions.insertStatusPill': 'Insert Inline Status Pill ([status:TODO])',
+  'cmd.sketch.insert': 'Insert Inline Vector Sketch (.draw.svg)',
 };
 
 export const plugin: IPlugin = {
@@ -414,8 +547,15 @@ export const plugin: IPlugin = {
       ),
     );
 
+    const syncMainLocale = (locale: string): void => {
+      void ctx.services.tryGet(DesktopBridgeToken)?.setLocale?.(locale);
+    };
+
     const saved = ctx.config.get<string>('locale', 'zh-CN');
-    if (saved) ctx.i18n.setLocale(saved);
+    if (saved) {
+      ctx.i18n.setLocale(saved);
+      syncMainLocale(saved);
+    }
 
     ctx.subscriptions.add(
       ctx.commands.register(
@@ -433,6 +573,7 @@ export const plugin: IPlugin = {
                 ? 'en-US'
                 : 'zh-CN';
           ctx.i18n.setLocale(next);
+          syncMainLocale(next);
           ctx.config.set('locale', next);
           ctx.notifications.notify(
             'info',
@@ -469,7 +610,10 @@ export const plugin: IPlugin = {
       ctx.config.onDidChange((key) => {
         if (key === 'locale') {
           const loc = ctx.config.get<string>('locale');
-          if (loc) ctx.i18n.setLocale(loc);
+          if (loc) {
+            ctx.i18n.setLocale(loc);
+            syncMainLocale(loc);
+          }
         }
       }),
     );

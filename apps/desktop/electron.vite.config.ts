@@ -67,6 +67,29 @@ export default defineConfig({
       outDir: path.resolve(desktopDir, 'out/renderer'),
       rollupOptions: {
         input: { index: path.resolve(desktopDir, 'src/renderer/index.html') },
+        output: {
+          manualChunks(id) {
+            // Keep dynamic language grammars (`@codemirror/legacy-modes`, non-markdown `@codemirror/lang-*`) lazy-loaded!
+            if (
+              (id.includes('node_modules/@codemirror') || id.includes('node_modules/@lezer')) &&
+              !id.includes('legacy-modes') &&
+              (!id.includes('@codemirror/lang-') || id.includes('@codemirror/lang-markdown'))
+            ) {
+              return 'vendor-codemirror';
+            }
+            if (id.includes('node_modules/react') || id.includes('node_modules/scheduler')) {
+              return 'vendor-react';
+            }
+            if (
+              id.includes('node_modules/marked') ||
+              id.includes('node_modules/dompurify') ||
+              id.includes('node_modules/lucide-react')
+            ) {
+              return 'vendor-ui-md';
+            }
+            return undefined;
+          },
+        },
       },
     },
   },

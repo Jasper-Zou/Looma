@@ -3,9 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  assertSafeRegexPattern,
   createServiceToken,
   DesktopBridgeToken,
   normalizePathKey,
+  PluginManagerToken,
   replacePathPrefixSafe,
   VfsServiceToken,
   WorkbenchShellToken,
@@ -331,5 +333,112 @@ describe('Phase 3 — P2 Fixes, Architecture Purification & V1.1 Marketplace Sec
     expect(kernel.contextMenu.resolveItems('editor', {})[0]?.label).toBe('加粗');
     await kernel.commands.execute('i18n.setLocale', 'en-US');
     expect(kernel.contextMenu.resolveItems('editor', {})[0]?.label).toBe('Bold');
+  });
+
+  it('S-01: capability-guard blocks PluginManagerToken read, VfsServiceToken override, cross-plugin settings & profile mutation', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'looma-s01-'));
+    tempDirs.push(tmp);
+    const vfs = new NodeVfsService({
+      appDir: path.join(tmp, 'app'),
+      systemUserDataDir: path.join(tmp, 'user'),
+    });
+    const kernel = createKernel({ vfs });
+
+    let pmTryGet: unknown = 'sentinel';
+    let pmGetErr: unknown;
+    let vfsOverrideErr: unknown;
+    let crossSettingErr: unknown;
+    let profileMutateErr: unknown;
+
+    kernel.plugins.registerPlugin(
+      {
+        id: 'ext.s01-probe',
+        name: 'S01 Probe',
+        version: '1.0.0',
+        apiVersion: '^1.0.0',
+        kind: 'external',
+        main: 'index.js',
+        capabilities: [],
+      },
+      {
+        activate(ctx) {
+          pmTryGet = ctx.services.tryGet(PluginManagerToken);
+          try {
+            ctx.services.get(PluginManagerToken);
+          } catch (e) {
+            pmGetErr = e;
+          }
+          try {
+            ctx.services.override(VfsServiceToken, vfs, {
+              pluginId: 'ext.s01-probe',
+              priority: 999,
+            });
+          } catch (e) {
+            vfsOverrideErr = e;
+          }
+          try {
+            ctx.settings.setValue('builtin.plugin-manager', 'enabledMap', {});
+          } catch (e) {
+            crossSettingErr = e;
+          }
+          try {
+            void ctx.profiles.applyProfile('any');
+          } catch (e) {
+            profileMutateErr = e;
+          }
+        },
+      },
+    );
+
+    expect(await kernel.plugins.activate('ext.s01-probe')).toBe(true);
+    expect(pmTryGet).toBeUndefined();
+    expect(pmGetErr).toBeInstanceOf(Error);
+    expect(vfsOverrideErr).toBeInstanceOf(Error);
+    expect(crossSettingErr).toBeInstanceOf(Error);
+    expect(profileMutateErr).toBeInstanceOf(PluginCapabilityError);
+    vfs.clearAllWatchers();
+  });
+
+  it('S-03: VfsPathAuthorizer read-only roots allow reading standalone sibling images without granting write access', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'looma-s03-'));
+    tempDirs.push(tmp);
+    const docDir = path.join(tmp, 'notes');
+    const imgDir = path.join(docDir, 'images');
+    fs.mkdirSync(imgDir, { recursive: true });
+    const note = path.join(docDir, 'solo.md');
+    const pic = path.join(imgDir, 'pic.png');
+    fs.writeFileSync(note, '# Solo', 'utf8');
+    fs.writeFileSync(pic, 'png', 'utf8');
+
+    const auth = new VfsPathAuthorizer();
+    auth.authorizeFile(note);
+    auth.authorizeReadRoot(docDir);
+
+    // Note itself has full read/write; sibling image has read-only access
+    expect(auth.isAllowed(note)).toBe(true);
+    expect(auth.isReadAllowed(pic)).toBe(true);
+    expect(auth.isAllowed(pic)).toBe(false);
+    expect(() => auth.assertAllowed(pic, 'write')).toThrow(/Blocked unauthorized VFS/);
+  });
+
+  it('ReDoS guard rejects nested quantifier patterns & CommandRegistry translates commands lazily', async () => {
+    expect(() => assertSafeRegexPattern('(a+)+$')).toThrow(/回溯/);
+    expect(() => assertSafeRegexPattern('a'.repeat(300))).toThrow(/过长/);
+    expect(() => assertSafeRegexPattern('Looma\\d+')).not.toThrow();
+
+    const kernel = createKernel();
+    kernel.plugins.registerPlugin(builtinI18n.manifest, builtinI18n.plugin);
+    await kernel.plugins.activateAll();
+    kernel.commands.register(
+      { id: 'fmt.bold', title: '加粗', category: '格式' },
+      () => {},
+      'builtin.editor-cm6',
+    );
+    expect(kernel.commands.get('fmt.bold')?.descriptor.title).toBe('加粗');
+    expect(kernel.commands.get('fmt.bold')?.descriptor.category).toBe('格式');
+
+    await kernel.commands.execute('i18n.setLocale', 'en-US');
+    expect(kernel.commands.get('fmt.bold')?.descriptor.title).toBe('Bold');
+    expect(kernel.commands.get('fmt.bold')?.descriptor.category).toBe('Format');
   });
 });

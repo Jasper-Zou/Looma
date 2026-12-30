@@ -499,12 +499,16 @@ test.describe('Looma V1.0 Real Electron E2E Suite (M3)', () => {
     await expect(copyBtn).toHaveText('已复制 ✓');
 
     const copiedViaBtn = await page.evaluate(async () => {
-      const desktop = (
+      const k = (
         window as unknown as {
-          loomaDesktop: { clipboard: { readText: () => Promise<string> } };
+          __loomaKernel: {
+            services: {
+              get: (t: { id: string }) => { readClipboardText: () => Promise<string> };
+            };
+          };
         }
-      ).loomaDesktop;
-      return desktop.clipboard.readText();
+      ).__loomaKernel;
+      return k.services.get({ id: 'looma.desktop.host' }).readClipboardText();
     });
     expect(copiedViaBtn.trim()).toBe('int answer = 42;');
 

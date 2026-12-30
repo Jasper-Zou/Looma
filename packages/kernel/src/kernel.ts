@@ -96,10 +96,10 @@ export class LoomaKernel {
     this.services = new ServiceRegistry();
     this.events = new EventBus();
     this.contextKeys = new ContextKeyService();
-    this.commands = new CommandRegistry(this.contextKeys);
+    this.i18n = new I18nService();
+    this.commands = new CommandRegistry(this.contextKeys, (k) => this.i18n.t(k));
     this.keybindings = new KeybindingService(this.contextKeys);
     this.slots = new SlotRegistry(this.contextKeys);
-    this.i18n = new I18nService();
     this.contextMenu = new ContextMenuService(this.contextKeys, (k) => this.i18n.t(k));
     this.layout = new LayoutEngine(options.initialLayout);
     this.configStore = new ConfigStore(options.configAdapter);

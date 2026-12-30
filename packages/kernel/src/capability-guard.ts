@@ -36,7 +36,13 @@ export class PluginCapabilityError extends Error {
   }
 }
 
-const RESTRICTED_SERVICE_TOKENS = new Set<string>([DesktopBridgeToken.id, PluginManagerToken.id]);
+const RESTRICTED_SERVICE_TOKENS = new Set<string>([
+  DesktopBridgeToken.id,
+  PluginManagerToken.id,
+  VfsServiceToken.id,
+]);
+
+const PRIVATE_HOST_TOKENS = new Set<string>([DesktopBridgeToken.id, PluginManagerToken.id]);
 
 function wrapVfsByCapabilities(
   vfs: IVfsService,
@@ -128,16 +134,16 @@ export function wrapContextWithCapabilities(base: PluginContext): PluginContext 
     },
     getPinned: (token) => base.services.getPinned(token),
     has: (token) => {
-      if (token.id === DesktopBridgeToken.id) return false;
+      if (PRIVATE_HOST_TOKENS.has(token.id)) return false;
       if (token.id === VfsServiceToken.id && !hasCap('vfs.read') && !hasCap('vfs.write')) {
         return false;
       }
       return base.services.has(token);
     },
     get<T>(token: ServiceToken<T>): T {
-      if (token.id === DesktopBridgeToken.id) {
+      if (PRIVATE_HOST_TOKENS.has(token.id)) {
         throw new Error(
-          `External plugin "${pluginId}" cannot access internal DesktopBridgeToken directly`,
+          `External plugin "${pluginId}" cannot access restricted host service "${token.id}" directly`,
         );
       }
       if (token.id === VfsServiceToken.id) {
@@ -150,7 +156,7 @@ export function wrapContextWithCapabilities(base: PluginContext): PluginContext 
       return base.services.get(token);
     },
     tryGet<T>(token: ServiceToken<T>): T | undefined {
-      if (token.id === DesktopBridgeToken.id) return undefined;
+      if (PRIVATE_HOST_TOKENS.has(token.id)) return undefined;
       if (token.id === VfsServiceToken.id) {
         if (!hasCap('vfs.read') && !hasCap('vfs.write')) return undefined;
         const raw = base.services.tryGet(VfsServiceToken);
@@ -161,7 +167,7 @@ export function wrapContextWithCapabilities(base: PluginContext): PluginContext 
       return base.services.tryGet(token);
     },
     getAll<T>(token: ServiceToken<T>) {
-      if (token.id === DesktopBridgeToken.id) return [];
+      if (PRIVATE_HOST_TOKENS.has(token.id)) return [];
       if (token.id === VfsServiceToken.id) {
         if (!hasCap('vfs.read') && !hasCap('vfs.write')) return [];
         return base.services.getAll(VfsServiceToken).map((c) => ({
@@ -175,7 +181,15 @@ export function wrapContextWithCapabilities(base: PluginContext): PluginContext 
       }
       return base.services.getAll(token);
     },
-    onDidChange: (token, listener) => base.services.onDidChange(token, listener),
+    onDidChange: (token, listener) => {
+      if (PRIVATE_HOST_TOKENS.has(token.id)) {
+        return { dispose: () => {} };
+      }
+      if (token.id === VfsServiceToken.id && !hasCap('vfs.read') && !hasCap('vfs.write')) {
+        return { dispose: () => {} };
+      }
+      return base.services.onDidChange(token, listener);
+    },
   };
 
   const slots: ISlotRegistry = {
@@ -359,8 +373,36 @@ export function wrapContextWithCapabilities(base: PluginContext): PluginContext 
     },
     listSections: () => base.settings.listSections(),
     getValue: (pId, key, def) => base.settings.getValue(pId, key, def),
-    setValue: (pId, key, val) => base.settings.setValue(pId, key, val),
+    setValue(pId, key, val) {
+      if (pId !== pluginId) {
+        throw new Error(
+          `External plugin "${pluginId}" is not allowed to modify settings belonging to "${pId}"`,
+        );
+      }
+      base.settings.setValue(pluginId, key, val);
+    },
     onDidChange: (listener) => base.settings.onDidChange(listener),
+  };
+
+  const profiles = {
+    captureCurrent: (meta: { id: string; name: string; description?: string }) =>
+      base.profiles.captureCurrent(meta),
+    getProfile: (id: string) => base.profiles.getProfile(id),
+    listProfiles: () => base.profiles.listProfiles(),
+    exportProfileJson: (id: string) => base.profiles.exportProfileJson(id),
+    onDidChange: (listener: () => void) => base.profiles.onDidChange(listener),
+    saveProfile(): never {
+      throw new PluginCapabilityError(pluginId, 'ui.shell', 'mutate workspace profiles');
+    },
+    deleteProfile(): never {
+      throw new PluginCapabilityError(pluginId, 'ui.shell', 'delete workspace profiles');
+    },
+    applyProfile(): never {
+      throw new PluginCapabilityError(pluginId, 'ui.shell', 'apply workspace profiles');
+    },
+    importProfileJson(): never {
+      throw new PluginCapabilityError(pluginId, 'ui.shell', 'import workspace profiles');
+    },
   };
 
   return {
@@ -377,5 +419,6 @@ export function wrapContextWithCapabilities(base: PluginContext): PluginContext 
     styles,
     workspaceIndex,
     settings,
+    profiles,
   };
 }

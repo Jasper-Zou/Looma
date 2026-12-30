@@ -427,3 +427,19 @@ export function isBinaryBuffer(bytes: Uint8Array, sampleLength = 8192): boolean 
   }
   return false;
 }
+
+/**
+ * Lightweight ReDoS guard rejecting overly long patterns or classic catastrophic
+ * nested quantifier constructs (e.g. `(a+)+`, `(.*)*`, `(\w+){2,}`) before `new RegExp`.
+ */
+export function assertSafeRegexPattern(pattern: string, maxLength = 256): void {
+  if (pattern.length > maxLength) {
+    throw new Error(`正则表达式过长（超过 ${maxLength} 字符）`);
+  }
+  // Detect nested quantifiers inside a quantified group, e.g. (a+)+, (a*)*, (a|aa)+, (.+){2,}
+  const nestedQuantifier =
+    /\([^()]*[+*][^()]*\)\s*(?:[+*]|\{\s*\d+\s*,)|\([^()]*\{[^}]*,[^}]*\}[^()]*\)\s*(?:[+*]|\{\s*\d+\s*,)/;
+  if (nestedQuantifier.test(pattern)) {
+    throw new Error('检测到可能导致灾难性回溯的嵌套量词正则表达式，已安全拦截');
+  }
+}

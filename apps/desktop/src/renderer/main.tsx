@@ -70,7 +70,8 @@ function mergeInitialLayout(saved: unknown): LayoutBlueprint {
 }
 
 async function bootstrap(): Promise<void> {
-  const api = window.loomaDesktop;
+  // Claim the one-shot preload IPC bridge BEFORE any plugin activates so external code cannot call raw IPC
+  const api = window.__loomaClaimDesktopBridge?.() ?? null;
   const persistedRaw = api ? await api.storage.load() : {};
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
   let dirtyState = false;

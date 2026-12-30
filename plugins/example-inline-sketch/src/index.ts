@@ -353,6 +353,7 @@ export const plugin: IPlugin = {
                 memoryCache.set(resolvedPath, nextSketch);
                 if (vfs) {
                   await vfs.writeFile(resolvedPath, svgText, 'LF');
+                  await ctx.events.emit('asset:saved', { path: resolvedPath });
                 }
               } else if (!resolvedPath) {
                 ctx.notifications.notify(
@@ -417,6 +418,7 @@ export const plugin: IPlugin = {
               if (vfs && doc.filePath) {
                 const saved = await vfs.writeFile(doc.filePath, svgText, 'LF');
                 ctx.documents.markSaved(doc.id, { mtime: saved.mtime });
+                await ctx.events.emit('asset:saved', { path: doc.filePath });
               }
             },
           });

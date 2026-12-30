@@ -127,14 +127,19 @@ test.describe('Audit Regression E2E Suite — Real Electron P0/P1/P2 Verificatio
         { timeout: 15_000 },
       );
 
-      // Verify Electron 35 webUtils.getPathForFile bridge is exposed (P0-4)
+      // Verify Electron 35 webUtils.getPathForFile bridge is wired into DesktopBridgeToken (P0-4 & S-02)
       const hasWebUtils = await page.evaluate(() => {
-        const api = (
+        const k = (
           window as unknown as {
-            loomaDesktop?: { files?: { getPathForFile?: unknown } };
+            __loomaKernel?: {
+              services: {
+                tryGet: (t: { id: string }) => { getPathForFile?: unknown } | undefined;
+              };
+            };
           }
-        ).loomaDesktop;
-        return typeof api?.files?.getPathForFile === 'function';
+        ).__loomaKernel;
+        const desktop = k?.services.tryGet({ id: 'looma.desktop.host' });
+        return typeof desktop?.getPathForFile === 'function';
       });
       expect(hasWebUtils).toBe(true);
 
@@ -1388,6 +1393,7 @@ export default {
         ).__loomaKernel;
         await k.commands.execute('file.new');
       });
+      await expect(page.locator('.cm-scroller')).toBeVisible();
       const zenCheck = await page.evaluate(() => {
         const k = (
           window as unknown as {
@@ -1423,5 +1429,292 @@ export default {
       });
       await expect(page.locator('[data-looma-shell="default"]')).toBeVisible();
     });
+
+    test('Acceptance Closures: S-02 one-shot preload bridge, R-01 live image cache invalidation & SlotItemBoundary hot-reload recovery', async () => {
+      // 1. S-02: Preload IPC bridge was claimed once at startup; subsequent claims return null & window.loomaDesktop has no raw IPC
+      const bridgeIsolation = await page.evaluate(() => {
+        const w = window as unknown as {
+          __loomaClaimDesktopBridge?: () => unknown;
+          loomaDesktop?: Record<string, unknown>;
+        };
+        return {
+          secondClaim: w.__loomaClaimDesktopBridge?.() ?? null,
+          hasIsolatedMarker: Boolean(w.loomaDesktop?.isolated),
+          hasRawVfs: Boolean(w.loomaDesktop && 'vfs' in w.loomaDesktop),
+          hasRawStorage: Boolean(w.loomaDesktop && 'storage' in w.loomaDesktop),
+          hasRawPlugins: Boolean(w.loomaDesktop && 'plugins' in w.loomaDesktop),
+        };
+      });
+      expect(bridgeIsolation.secondClaim).toBeNull();
+      expect(bridgeIsolation.hasIsolatedMarker).toBe(true);
+      expect(bridgeIsolation.hasRawVfs).toBe(false);
+      expect(bridgeIsolation.hasRawStorage).toBe(false);
+      expect(bridgeIsolation.hasRawPlugins).toBe(false);
+
+      // 2. R-01: Editing & saving a `.draw.svg` invalidates preview image cache immediately (zero stale image!)
+      const r01Dir = path.join(tmpRoot, 'r01-assets');
+      const r01Assets = path.join(r01Dir, 'assets');
+      fs.mkdirSync(r01Assets, { recursive: true });
+      const sketchFile = path.join(r01Assets, 'live.draw.svg');
+      const mdFile = path.join(r01Dir, 'doc.md');
+      fs.writeFileSync(
+        sketchFile,
+        '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><text>VERSION_ONE</text></svg>',
+        'utf8',
+      );
+      fs.writeFileSync(mdFile, '![LiveDiagram](./assets/live.draw.svg)\n', 'utf8');
+
+      await page.evaluate(async (docPath) => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              commands: { execute: (id: string, ...args: unknown[]) => Promise<unknown> };
+            };
+          }
+        ).__loomaKernel;
+        await k.commands.execute('file.openPath', docPath);
+        await k.commands.execute('view.mode.reading');
+      }, mdFile);
+
+      const previewImg = page.locator('[data-looma-preview-pane="true"] img[alt="LiveDiagram"]');
+      await page.waitForFunction(() => {
+        const img = document.querySelector<HTMLImageElement>(
+          '[data-looma-preview-pane="true"] img[alt="LiveDiagram"]',
+        );
+        return Boolean(img?.src?.startsWith('data:image/svg+xml;base64,'));
+      });
+      const srcBefore = (await previewImg.getAttribute('src')) ?? '';
+      expect(Buffer.from(srcBefore.split(',')[1] ?? '', 'base64').toString('utf8')).toContain(
+        'VERSION_ONE',
+      );
+
+      // Overwrite the exact same `.draw.svg` file on disk & emit `asset:saved` (simulating sketch save)
+      fs.writeFileSync(
+        sketchFile,
+        '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><text>VERSION_TWO_UPDATED</text></svg>',
+        'utf8',
+      );
+      await page.evaluate(async (p) => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              events: { emit: (name: string, payload: unknown) => Promise<unknown> };
+            };
+          }
+        ).__loomaKernel;
+        await k.events.emit('asset:saved', { path: p });
+      }, sketchFile);
+
+      await page.waitForFunction(
+        (prevSrc) => {
+          const img = document.querySelector<HTMLImageElement>(
+            '[data-looma-preview-pane="true"] img[alt="LiveDiagram"]',
+          );
+          return Boolean(img?.src && img.src !== prevSrc);
+        },
+        srcBefore,
+        { timeout: 8_000 },
+      );
+      const srcAfter = (await previewImg.getAttribute('src')) ?? '';
+      expect(Buffer.from(srcAfter.split(',')[1] ?? '', 'base64').toString('utf8')).toContain(
+        'VERSION_TWO_UPDATED',
+      );
+
+      // 3. SlotItemBoundary hot-reload recovery: throwing slot item recovers cleanly when fixed under SAME item.id!
+      await page.evaluate(() => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              slots: {
+                register: (c: {
+                  id: string;
+                  slot: string;
+                  pluginId: string;
+                  render: () => unknown;
+                }) => { dispose: () => void };
+              };
+            };
+          }
+        ).__loomaKernel;
+        const brokenSub = k.slots.register({
+          id: 'test.recover.slot',
+          slot: 'statusbar.left',
+          pluginId: 'test.recover',
+          render() {
+            throw new Error('Initial broken slot render');
+          },
+        });
+        (window as unknown as { __recoverSub?: { dispose: () => void } }).__recoverSub = brokenSub;
+      });
+      await page.waitForTimeout(80);
+      await expect(page.locator('[data-looma-shell="default"]')).toBeVisible();
+
+      // Hot-reload fixed contribution under the EXACT SAME slot item ID
+      await page.evaluate(() => {
+        const w = window as unknown as {
+          __recoverSub?: { dispose: () => void };
+          __loomaKernel: {
+            slots: {
+              register: (c: {
+                id: string;
+                slot: string;
+                pluginId: string;
+                render: () => unknown;
+              }) => { dispose: () => void };
+            };
+          };
+        };
+        w.__recoverSub?.dispose();
+        w.__recoverSub = w.__loomaKernel.slots.register({
+          id: 'test.recover.slot',
+          slot: 'statusbar.left',
+          pluginId: 'test.recover',
+          render() {
+            const span = document.createElement('span');
+            span.setAttribute('data-slot-recovered', 'yes');
+            span.textContent = 'SLOT_RECOVERED_OK';
+            return span;
+          },
+        });
+      });
+      await expect(page.locator('[data-slot-recovered="yes"]')).toHaveText('SLOT_RECOVERED_OK');
+      await page.evaluate(() => {
+        (window as unknown as { __recoverSub?: { dispose: () => void } }).__recoverSub?.dispose();
+      });
+    });
+  });
+
+  test('S-02 & S-03 Enforced Production VFS Boundary: blocks outside reads/scans while allowing standalone sibling images & renamed file save', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'looma-vfs-boundary-'));
+    let app: ElectronApplication | undefined;
+    try {
+      const userData = path.join(tmp, 'user-data');
+      const noteDir = path.join(tmp, 'standalone');
+      const imgDir = path.join(noteDir, 'images');
+      const outsideDir = path.join(tmp, 'outside-secret');
+      fs.mkdirSync(imgDir, { recursive: true });
+      fs.mkdirSync(outsideDir, { recursive: true });
+
+      const png1x1 = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=',
+        'base64',
+      );
+      fs.writeFileSync(path.join(imgDir, 'sibling.png'), png1x1);
+      const standaloneMd = path.join(noteDir, 'solo.md');
+      fs.writeFileSync(standaloneMd, '# Solo\n\n![SiblingImg](./images/sibling.png)\n', 'utf8');
+      const secretFile = path.join(outsideDir, 'secret.txt');
+      fs.writeFileSync(secretFile, 'TOP_SECRET', 'utf8');
+
+      const env = buildCleanElectronEnv(userData);
+      env.LOOMA_ENFORCE_VFS_BOUNDARY = '1';
+
+      app = await electron.launch({
+        args: buildElectronArgs(standaloneMd),
+        env,
+      });
+      const page = await app.firstWindow();
+      await page.waitForSelector('[data-looma-shell="default"]', { timeout: 20_000 });
+      await page.waitForFunction(
+        () => Boolean((window as unknown as { __loomaKernel?: unknown }).__loomaKernel),
+        undefined,
+        { timeout: 15_000 },
+      );
+
+      // Wait for standalone CLI file to load and verify sibling image renders in Reading mode (S-03)
+      await page.waitForFunction(
+        () => {
+          const k = (
+            window as unknown as {
+              __loomaKernel: {
+                documents: { getActiveDocument: () => { name: string } | undefined };
+              };
+            }
+          ).__loomaKernel;
+          return k.documents.getActiveDocument()?.name === 'solo.md';
+        },
+        undefined,
+        { timeout: 10_000 },
+      );
+      await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: { commands: { execute: (id: string) => Promise<unknown> } };
+          }
+        ).__loomaKernel;
+        await k.commands.execute('view.mode.reading');
+      });
+      await page.waitForFunction(
+        () => {
+          const img = document.querySelector<HTMLImageElement>(
+            '[data-looma-preview-pane="true"] img[alt="SiblingImg"]',
+          );
+          return Boolean(img && img.complete && img.naturalWidth > 0);
+        },
+        undefined,
+        { timeout: 10_000 },
+      );
+
+      // Verify: (a) unauthorized outside read fails, (b) unauthorized plugin dir scan fails,
+      // (c) renaming standalone file + writing to renamed path succeeds!
+      const boundaryResult = await page.evaluate(
+        async ({ secret, outside, solo }) => {
+          const k = (
+            window as unknown as {
+              __loomaKernel: {
+                services: {
+                  get: (t: { id: string }) => {
+                    readFile: (p: string) => Promise<unknown>;
+                    rename: (o: string, n: string) => Promise<{ newPath: string }>;
+                    writeFile: (p: string, c: string, eol: string) => Promise<unknown>;
+                    scanExternalPluginDir?: (d: string) => Promise<unknown>;
+                  };
+                };
+              };
+            }
+          ).__loomaKernel;
+          const vfs = k.services.get({ id: 'looma.vfs' });
+          const desktop = k.services.get({ id: 'looma.desktop.host' });
+
+          let outsideReadBlocked = false;
+          try {
+            await vfs.readFile(secret);
+          } catch {
+            outsideReadBlocked = true;
+          }
+
+          let outsidePluginScanBlocked = false;
+          try {
+            await desktop.scanExternalPluginDir?.(outside);
+          } catch {
+            outsidePluginScanBlocked = true;
+          }
+
+          const renamed = await vfs.rename(solo, 'solo-renamed.md');
+          let saveAfterRenameOk = false;
+          try {
+            await vfs.writeFile(renamed.newPath, '# Renamed & Saved\n', 'LF');
+            saveAfterRenameOk = true;
+          } catch {
+            saveAfterRenameOk = false;
+          }
+
+          return {
+            outsideReadBlocked,
+            outsidePluginScanBlocked,
+            saveAfterRenameOk,
+            renamedPath: renamed.newPath,
+          };
+        },
+        { secret: secretFile, outside: outsideDir, solo: standaloneMd },
+      );
+
+      expect(boundaryResult.outsideReadBlocked).toBe(true);
+      expect(boundaryResult.outsidePluginScanBlocked).toBe(true);
+      expect(boundaryResult.saveAfterRenameOk).toBe(true);
+      expect(fs.readFileSync(boundaryResult.renamedPath, 'utf8')).toContain('# Renamed & Saved');
+    } finally {
+      if (app) await app.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

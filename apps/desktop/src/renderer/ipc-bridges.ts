@@ -11,7 +11,8 @@ import type { LoomaDesktopPreloadApi } from '../preload/index.ts';
 
 declare global {
   interface Window {
-    loomaDesktop?: LoomaDesktopPreloadApi;
+    loomaDesktop?: { readonly platform: string; readonly isolated: boolean };
+    __loomaClaimDesktopBridge?: () => LoomaDesktopPreloadApi | null;
   }
 }
 
@@ -58,6 +59,7 @@ export function createDesktopHostBridge(api: LoomaDesktopPreloadApi): IDesktopHo
     onMaximizeChange: (listener) => toDisposable(api.win.onMaximizedChanged(listener)),
     toggleDevTools: () => api.win.toggleDevTools(),
     syncNativeTheme: (mode, bg) => api.win.syncNativeTheme(mode, bg),
+    setLocale: (locale) => api.app.setLocale(locale),
     openFilesDialog: (dir) => api.dialog.openFiles(dir),
     openFolderDialog: (dir) => api.dialog.openFolder(dir),
     saveFileAsDialog: (opts) => api.dialog.saveAs(opts),

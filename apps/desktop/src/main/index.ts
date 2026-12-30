@@ -98,19 +98,36 @@ const pendingDeepLinks: string[] = [];
 const pendingOpenFiles: string[] = [];
 const allowedPluginRoots = new Set<string>();
 const pluginRootById = new Map<string, string>();
+let activeLocale = 'zh-CN';
 
-// Main-process VFS Authorized Path Boundary (enforced in packaged production builds)
-const ENFORCE_VFS_BOUNDARY = app.isPackaged && process.env.LOOMA_E2E !== '1';
+const dialogTitle = (zh: string, en: string): string => (activeLocale.startsWith('en') ? en : zh);
+
+// Main-process VFS Authorized Path Boundary (enforced in packaged production builds or explicit LOOMA_ENFORCE_VFS_BOUNDARY=1)
+const ENFORCE_VFS_BOUNDARY =
+  (app.isPackaged && process.env.LOOMA_E2E !== '1') ||
+  process.env.LOOMA_ENFORCE_VFS_BOUNDARY === '1';
 const vfsAuth = new VfsPathAuthorizer();
+const pluginDirAuth = new VfsPathAuthorizer();
 vfsAuth.authorizeRoot(USER_DATA_DIR);
+pluginDirAuth.authorizeRoot(PLUGINS_DIR);
 
-// Seed VFS authorizer with previously saved workspace directory and open files from trusted state file
+function authorizeStandaloneDocFile(filePath: string): void {
+  vfsAuth.authorizeFile(filePath);
+  const dir = path.dirname(filePath);
+  vfsAuth.authorizeRoot(path.join(dir, 'assets'));
+  // Grant read-only access to the standalone document's folder so sibling images (`./pic.png`, `./images/...`) render in packaged builds (S-03)
+  vfsAuth.authorizeReadRoot(dir);
+}
+
+// Seed VFS & plugin dir authorizers with previously saved paths from trusted state file
 (function seedAuthorizedPathsFromState(): void {
   try {
     const raw = fs.readFileSync(STORAGE_FILE, 'utf8');
     const parsed = JSON.parse(raw) as {
       config?: Record<string, Record<string, unknown>>;
     };
+    const locale = parsed.config?.['builtin.i18n']?.locale;
+    if (typeof locale === 'string' && locale) activeLocale = locale;
     const wsDir = parsed.config?.['builtin.sidebar-explorer']?.workspaceDir;
     if (typeof wsDir === 'string' && wsDir) vfsAuth.authorizeRoot(wsDir);
     const lastSession = parsed.config?.['builtin.session-guard']?.lastSession as
@@ -118,9 +135,14 @@ vfsAuth.authorizeRoot(USER_DATA_DIR);
     if (Array.isArray(lastSession?.openPaths)) {
       for (const p of lastSession.openPaths) {
         if (typeof p === 'string' && p) {
-          vfsAuth.authorizeFile(p);
-          vfsAuth.authorizeRoot(path.join(path.dirname(p), 'assets'));
+          authorizeStandaloneDocFile(p);
         }
+      }
+    }
+    const extDirs = parsed.config?.['builtin.plugin-manager']?.externalDirs;
+    if (Array.isArray(extDirs)) {
+      for (const d of extDirs) {
+        if (typeof d === 'string' && d) pluginDirAuth.authorizeRoot(d);
       }
     }
   } catch {
@@ -132,6 +154,51 @@ function assertVfsAllowed(targetPath: string, operation: string): void {
   if (!ENFORCE_VFS_BOUNDARY) return;
   vfsAuth.assertAllowed(targetPath, operation);
 }
+
+function assertVfsReadAllowed(targetPath: string, operation: string): void {
+  if (!ENFORCE_VFS_BOUNDARY) return;
+  vfsAuth.assertReadAllowed(targetPath, operation);
+}
+
+function assertPluginScanAllowed(dirPath: string): void {
+  if (!ENFORCE_VFS_BOUNDARY) return;
+  pluginDirAuth.assertAllowed(dirPath, 'scan-plugin-dir');
+}
+
+function sanitizePersistedStateForBoundary(data: Record<string, unknown>): Record<string, unknown> {
+  if (!ENFORCE_VFS_BOUNDARY) return data;
+  const cloned = structuredClone(data);
+  const cfg = cloned.config as Record<string, Record<string, unknown>> | undefined;
+  if (!cfg || typeof cfg !== 'object') return cloned;
+
+  const sidebarCfg = cfg['builtin.sidebar-explorer'];
+  if (sidebarCfg && typeof sidebarCfg.workspaceDir === 'string' && sidebarCfg.workspaceDir) {
+    if (!vfsAuth.isAllowed(sidebarCfg.workspaceDir)) {
+      sidebarCfg.workspaceDir = null;
+    }
+  }
+
+  const sessionCfg = cfg['builtin.session-guard'];
+  const lastSession = sessionCfg?.lastSession as { openPaths?: unknown } | undefined;
+  if (lastSession && Array.isArray(lastSession.openPaths)) {
+    lastSession.openPaths = lastSession.openPaths.filter(
+      (p) => typeof p === 'string' && vfsAuth.isAllowed(p),
+    );
+  }
+
+  const pmCfg = cfg['builtin.plugin-manager'];
+  if (pmCfg && Array.isArray(pmCfg.externalDirs)) {
+    pmCfg.externalDirs = pmCfg.externalDirs.filter(
+      (d) => typeof d === 'string' && pluginDirAuth.isAllowed(d),
+    );
+  }
+  return cloned;
+}
+
+const mainImageDataUrlCache = new Map<
+  string,
+  { readonly mtimeMs: number; readonly size: number; readonly dataUrl: string }
+>();
 
 function isRealPathInside(parent: string, child: string): boolean {
   try {
@@ -247,8 +314,7 @@ function extractCliArgs(argv: ReadonlyArray<string>): void {
         const resolved = path.resolve(arg);
         if (resolved.toLowerCase() === selfEntry) continue;
         if (fs.statSync(resolved).isFile()) {
-          vfsAuth.authorizeFile(resolved);
-          vfsAuth.authorizeRoot(path.join(path.dirname(resolved), 'assets'));
+          authorizeStandaloneDocFile(resolved);
           pendingOpenFiles.push(resolved);
         }
       } catch {
@@ -449,15 +515,14 @@ function registerIpcHandlers(): void {
   ipcMain.handle('dialog:open-files', async (_e, defaultDir?: string) => {
     if (!mainWindow) return null;
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: '打开文件',
+      title: dialogTitle('打开文件', 'Open Files'),
       defaultPath: defaultDir && fs.existsSync(defaultDir) ? defaultDir : app.getPath('documents'),
       filters: MD_FILTERS,
       properties: ['openFile', 'multiSelections'],
     });
     if (res.canceled || res.filePaths.length === 0) return null;
     for (const p of res.filePaths) {
-      vfsAuth.authorizeFile(p);
-      vfsAuth.authorizeRoot(path.join(path.dirname(p), 'assets'));
+      authorizeStandaloneDocFile(p);
     }
     return res.filePaths;
   });
@@ -465,7 +530,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('dialog:open-folder', async (_e, defaultDir?: string) => {
     if (!mainWindow) return null;
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: '打开工作区文件夹',
+      title: dialogTitle('打开工作区文件夹', 'Open Workspace Folder'),
       defaultPath: defaultDir && fs.existsSync(defaultDir) ? defaultDir : app.getPath('documents'),
       properties: ['openDirectory', 'createDirectory'],
     });
@@ -484,13 +549,12 @@ function registerIpcHandlers(): void {
           ? opts.defaultDir
           : app.getPath('documents');
       const res = await dialog.showSaveDialog(mainWindow, {
-        title: '另存为',
+        title: dialogTitle('另存为', 'Save As'),
         defaultPath: path.join(dir, opts.defaultName || '未命名.md'),
         filters: MD_FILTERS,
       });
       if (res.canceled || !res.filePath) return null;
-      vfsAuth.authorizeFile(res.filePath);
-      vfsAuth.authorizeRoot(path.join(path.dirname(res.filePath), 'assets'));
+      authorizeStandaloneDocFile(res.filePath);
       return res.filePath;
     },
   );
@@ -498,7 +562,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('dialog:pick-image', async (_e, defaultDir?: string) => {
     if (!mainWindow) return null;
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: '选择图片',
+      title: dialogTitle('选择图片', 'Choose Image'),
       defaultPath: defaultDir && fs.existsSync(defaultDir) ? defaultDir : app.getPath('pictures'),
       filters: [
         { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp'] },
@@ -514,10 +578,13 @@ function registerIpcHandlers(): void {
   ipcMain.handle('dialog:pick-plugin-dir', async () => {
     if (!mainWindow) return null;
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: '选择外部插件目录',
+      title: dialogTitle('选择外部插件目录', 'Select External Plugin Directory'),
       properties: ['openDirectory'],
     });
-    return res.canceled || res.filePaths.length === 0 ? null : (res.filePaths[0] ?? null);
+    if (res.canceled || res.filePaths.length === 0) return null;
+    const picked = res.filePaths[0] ?? null;
+    if (picked) pluginDirAuth.authorizeRoot(picked);
+    return picked;
   });
 
   ipcMain.on('vfs:authorize-dropped-file', (event, droppedPath: unknown) => {
@@ -525,8 +592,7 @@ function registerIpcHandlers(): void {
       try {
         const resolved = path.resolve(droppedPath);
         if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
-          vfsAuth.authorizeFile(resolved);
-          vfsAuth.authorizeRoot(path.join(path.dirname(resolved), 'assets'));
+          authorizeStandaloneDocFile(resolved);
         }
       } catch {
         // Ignore invalid dropped path
@@ -568,14 +634,24 @@ function registerIpcHandlers(): void {
     assertVfsAllowed(dir, 'create-folder');
     return vfs.createFolder(dir, name);
   });
-  ipcMain.handle('vfs:rename', (_e, oldPath: string, newName: string) => {
+  ipcMain.handle('vfs:rename', async (_e, oldPath: string, newName: string) => {
     assertVfsAllowed(oldPath, 'rename');
-    return vfs.rename(oldPath, newName);
+    const res = await vfs.rename(oldPath, newName);
+    if (!res.unchanged) {
+      if (res.isDir) vfsAuth.authorizeRoot(res.newPath);
+      else authorizeStandaloneDocFile(res.newPath);
+    }
+    return res;
   });
-  ipcMain.handle('vfs:move', (_e, srcPath: string, destDir: string) => {
+  ipcMain.handle('vfs:move', async (_e, srcPath: string, destDir: string) => {
     assertVfsAllowed(srcPath, 'move');
     assertVfsAllowed(destDir, 'move');
-    return vfs.move(srcPath, destDir);
+    const res = await vfs.move(srcPath, destDir);
+    if (!res.unchanged) {
+      if (res.isDir) vfsAuth.authorizeRoot(res.newPath);
+      else authorizeStandaloneDocFile(res.newPath);
+    }
+    return res;
   });
   ipcMain.handle('vfs:trash', (_e, targetPath: string) => {
     assertVfsAllowed(targetPath, 'trash');
@@ -611,19 +687,29 @@ function registerIpcHandlers(): void {
   );
   ipcMain.handle('vfs:portable-info', () => vfs.getPortableInfo());
 
-  // Images & .draw.svg assets
+  // Images & .draw.svg assets (mtime+size validated cache avoids redundant disk reads AND never serves stale edits — Fixes R-01)
   ipcMain.handle('asset:read-data-url', (_e, filePath: string) => {
     try {
       const localPath = filePath.startsWith('file://') ? fileURLToPath(filePath) : filePath;
       const abs = path.resolve(localPath);
-      assertVfsAllowed(abs, 'read-asset');
+      assertVfsReadAllowed(abs, 'read-asset');
       const ext = path.extname(abs).toLowerCase();
       const mime = IMAGE_MIME[ext];
       if (!mime) return null;
       const stat = fs.statSync(abs);
       if (!stat.isFile() || stat.size > 20 * 1024 * 1024) return null;
+      const cached = mainImageDataUrlCache.get(abs);
+      if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+        return cached.dataUrl;
+      }
       const buf = fs.readFileSync(abs);
-      return `data:${mime};base64,${buf.toString('base64')}`;
+      const dataUrl = `data:${mime};base64,${buf.toString('base64')}`;
+      if (mainImageDataUrlCache.size >= 150) {
+        const oldest = mainImageDataUrlCache.keys().next().value;
+        if (oldest !== undefined) mainImageDataUrlCache.delete(oldest);
+      }
+      mainImageDataUrlCache.set(abs, { mtimeMs: stat.mtimeMs, size: stat.size, dataUrl });
+      return dataUrl;
     } catch {
       return null;
     }
@@ -696,7 +782,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('storage:save', (_e, data: Record<string, unknown>) => {
     try {
-      atomicWriteJson(STORAGE_FILE, data);
+      atomicWriteJson(STORAGE_FILE, sanitizePersistedStateForBoundary(data));
       return true;
     } catch {
       return false;
@@ -747,15 +833,20 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('app:is-debug-mode', () => !app.isPackaged || process.env.LOOMA_E2E === '1');
+  ipcMain.handle('app:set-locale', (_e, locale: string) => {
+    if (typeof locale === 'string' && locale) activeLocale = locale;
+  });
 
   // F8: External Local Plugin Discovery & Marketplace-Ready Package Reader
   ipcMain.handle('plugins:get-default-dir', () => {
     fs.mkdirSync(PLUGINS_DIR, { recursive: true });
+    pluginDirAuth.authorizeRoot(PLUGINS_DIR);
     return PLUGINS_DIR;
   });
 
   ipcMain.handle('plugins:scan-dir', (_e, dir: string): ExternalPluginScanItem[] => {
     const absDir = path.resolve(dir);
+    assertPluginScanAllowed(absDir);
     if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) return [];
 
     const tryReadPluginDir = (candidateDir: string): ExternalPluginScanItem | null => {
@@ -845,8 +936,7 @@ if (!gotLock) {
 
   app.on('open-file', (event, filePath) => {
     event.preventDefault();
-    vfsAuth.authorizeFile(filePath);
-    vfsAuth.authorizeRoot(path.join(path.dirname(filePath), 'assets'));
+    authorizeStandaloneDocFile(filePath);
     pendingOpenFiles.push(filePath);
     flushPendingRequests();
   });

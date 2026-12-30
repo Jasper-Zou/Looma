@@ -79,7 +79,8 @@ export function DomOrReact({ value }: { readonly value: unknown }): React.ReactE
 interface SlotItemBoundaryProps {
   readonly itemId: string;
   readonly pluginId: string;
-  readonly renderItem: () => unknown;
+  readonly renderFn: (ctx: unknown) => unknown;
+  readonly ctx?: unknown;
 }
 
 interface SlotItemBoundaryState {
@@ -89,6 +90,7 @@ interface SlotItemBoundaryState {
 /**
  * Per-slot-item crash isolator: ensures a throwing third-party statusbar/titlebar/sidebar
  * plugin NEVER bubbles up and trips the entire WorkbenchShell ErrorBoundary.
+ * Automatically resets `failed` when the plugin hot-reloads with a new `renderFn`!
  */
 class SlotItemBoundary extends React.Component<SlotItemBoundaryProps, SlotItemBoundaryState> {
   override state: SlotItemBoundaryState = { failed: false };
@@ -106,10 +108,19 @@ class SlotItemBoundary extends React.Component<SlotItemBoundaryProps, SlotItemBo
     }
   }
 
+  override componentDidUpdate(prevProps: SlotItemBoundaryProps): void {
+    if (
+      this.state.failed &&
+      (prevProps.renderFn !== this.props.renderFn || prevProps.itemId !== this.props.itemId)
+    ) {
+      this.setState({ failed: false });
+    }
+  }
+
   override render(): React.ReactNode {
     if (this.state.failed) return null;
     try {
-      return <DomOrReact value={this.props.renderItem()} />;
+      return <DomOrReact value={this.props.renderFn(this.props.ctx)} />;
     } catch (error) {
       if (typeof console !== 'undefined') {
         console.error(
@@ -154,7 +165,8 @@ export function SlotOutlet({
           key={item.id}
           itemId={item.id}
           pluginId={item.pluginId}
-          renderItem={() => item.render(ctx)}
+          renderFn={item.render}
+          ctx={ctx}
         />
       ))}
     </div>

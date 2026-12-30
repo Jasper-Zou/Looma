@@ -122,6 +122,13 @@ class WorkspaceServiceImpl implements IWorkspaceService {
       }
     };
     walk(nodes);
+    const liveKeys = new Set(files.map((f) => normPath(f.path)));
+    // Prune orphaned index entries for files deleted or moved externally
+    for (const entry of this.ctx.workspaceIndex.listEntries()) {
+      if (!liveKeys.has(normPath(entry.path))) {
+        this.ctx.workspaceIndex.removeDocument(entry.path);
+      }
+    }
     for (const file of files.slice(0, 200)) {
       try {
         const existing = this.ctx.workspaceIndex.getEntry(file.path);

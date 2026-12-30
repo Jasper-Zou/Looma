@@ -120,6 +120,7 @@ export interface LoomaDesktopPreloadApi {
   };
   app: {
     isDebugMode(): Promise<boolean>;
+    setLocale(locale: string): Promise<void>;
   };
   files: {
     getPathForFile(file: File): string;
@@ -209,6 +210,7 @@ const api: LoomaDesktopPreloadApi = {
   },
   app: {
     isDebugMode: () => ipcRenderer.invoke('app:is-debug-mode'),
+    setLocale: (locale: string) => ipcRenderer.invoke('app:set-locale', locale),
   },
   files: {
     getPathForFile: (file: File) => {
@@ -225,4 +227,15 @@ const api: LoomaDesktopPreloadApi = {
   },
 };
 
-contextBridge.exposeInMainWorld('loomaDesktop', api);
+// One-shot bridge claim: renderer bootstrap claims full IPC API once BEFORE any plugin activates.
+// External ESM plugins running in the same window cannot retrieve raw IPC handles from `window.loomaDesktop` (S-02).
+let desktopBridgeClaimed = false;
+contextBridge.exposeInMainWorld('__loomaClaimDesktopBridge', (): LoomaDesktopPreloadApi | null => {
+  if (desktopBridgeClaimed) return null;
+  desktopBridgeClaimed = true;
+  return api;
+});
+contextBridge.exposeInMainWorld('loomaDesktop', {
+  platform: process.platform,
+  isolated: true,
+});

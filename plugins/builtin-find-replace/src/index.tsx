@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Replace, X } from 'lucide-react';
-import type { IPlugin, PluginContext, PluginManifest } from '@looma/plugin-sdk';
+import {
+  assertSafeRegexPattern,
+  type IPlugin,
+  type PluginContext,
+  type PluginManifest,
+} from '@looma/plugin-sdk';
 import { useLoomaRevision } from '@looma/ui-kit';
 
 export const manifest: PluginManifest = {
@@ -31,6 +36,7 @@ export function buildSearchRegex(
   opts: { caseSensitive: boolean; wholeWord: boolean; regex: boolean },
   globalFlag = true,
 ): RegExp {
+  if (opts.regex) assertSafeRegexPattern(query);
   const body = opts.regex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // Apply ASCII word boundaries when query edge is ASCII word char; keep CJK continuous sentences matchable (Fixes L4-3)
   let pattern = body;
