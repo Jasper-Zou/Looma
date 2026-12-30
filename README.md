@@ -31,7 +31,7 @@
 
 ## Highlights
 
-- **Strict "All is Plugin" Four-Plane Architecture** — `packages/kernel` contains zero hardcoded UI or Markdown features. All 11 built-in workbench plugins, 3 reference example plugins, and third-party external plugins run strictly on the public `@looma/plugin-sdk` (no private backdoor APIs).
+- **Strict "All is Plugin" Four-Plane Architecture** — `packages/kernel` contains zero hardcoded UI or Markdown features. All 12 built-in workbench plugins (including headless `builtin.document-commands`), 3 reference example plugins, and third-party external plugins run strictly on the public `@looma/plugin-sdk` (no private backdoor APIs), with runtime `manifest.capabilities` enforcement and multi-file `looma-plugin://` ESM loading.
 - **Standard Markdown First, Living Markdown Opt-In** — Your `.md` files stay pure CommonMark / GFM with lossless EOL (`CRLF`/`LF`) and trailing-space preservation. Interactive extensions degrade gracefully: embedded sketches are standard `.draw.svg` vector files referenced via `![](...)`, so they render cleanly on GitHub and any other Markdown viewer.
 - **Four-Mode Seamless Editor** — Powered by CodeMirror 6 + Lezer AST: switch effortlessly between **Live Preview**, **Split View**, **Source**, and **Reading** modes without losing cursor position, scroll state, or `Ctrl+Z` undo history.
 - **18 Built-in Themes + Five-Layer CSS Token Engine** — 6 curated color palettes (_Obsidian Indigo_, _Nordic Teal_, _Atelier Copper_, _Cobalt Precision_, _Rose Quartz_, _Monochrome Ink_) × 3 modes (_Light_, _Dark_, _Eye-Care_), plus live visual sliders for typography (`11px–36px`), UI zoom (`11px–24px`), spacing, custom CSS export, and shareable **Loom Profiles** (`IProfileService`).
@@ -73,19 +73,20 @@ Any plugin can register a higher-priority `IWorkbenchShell` to replace the entir
 
 ## Built-in & Demonstration Plugins (V1.0)
 
-**11 Core Workbench Plugins** (all implemented via `@looma/plugin-sdk`):
+**12 Core Workbench Plugins** (all implemented via `@looma/plugin-sdk`):
 
-1. `builtin.workbench-shell` — Frameless custom titlebar, floating-canvas layout, theme-aware context menu portal, and crash-safe shell fallback.
-2. `builtin.editor-cm6` — CodeMirror 6 four-mode Markdown editor (Live Preview / Split / Source / Reading) with AST hiding, Frontmatter cards, footnotes, syntax highlighting, and image paste/drop.
-3. `builtin.sidebar-explorer` — Silent three-section accordion (_Open / Folder / Outline_) with hover-revealed actions, `F2` rename, `Del` OS trash, drag-and-drop move, filter, and full-text workspace search.
-4. `builtin.command-palette` — Command palette (`Ctrl+Shift+P`) and Quick Open file switcher (`Ctrl+P`).
-5. `builtin.find-replace` — Unified Find & Replace overlay across Edit, Split, and Reading modes (live match counter, case, CJK-safe whole-word, regex `$1` capture groups).
-6. `builtin.theme-system` — 6 palettes × 3 modes (18 themes), five-layer CSS Token customizer, plugin theme registration, and custom CSS export.
-7. `builtin.keybindings` — Visual shortcut editor distinguishing explicit _Unbind_ from _Reset to Default_, with live conflict detection.
-8. `builtin.settings-center` — Dynamic settings center + **Loom Profiles** snapshot import/export.
-9. `builtin.plugin-manager` — Enable/disable built-in & external plugins, inspect load timings & crash isolation logs, load local plugin folders, and one-click hot reload.
-10. `builtin.i18n` — Simplified Chinese (`zh-CN`) and English (`en-US`) runtime language switching.
-11. `builtin.session-guard` — Session restore, optional auto-save, crash draft recovery, external file change detection banner, and safe dirty-close guard.
+1. `builtin.workbench-shell` — Pure UI default shell: frameless custom titlebar, floating-canvas layout, and crash-safe shell fallback (can be disabled when another `IWorkbenchShell` is active).
+2. `builtin.document-commands` — Headless file & document command lifecycle (`file.new/open/save/close/reload`, unsaved confirmation dialog, `looma://` deep links, and universal input context menu) decoupled from any UI shell.
+3. `builtin.editor-cm6` — CodeMirror 6 four-mode Markdown editor (Live Preview / Split / Source / Reading) with AST hiding, optional collapsed markers, Frontmatter cards, footnotes, syntax highlighting, and self-contained scoped CSS.
+4. `builtin.sidebar-explorer` — Silent three-section accordion (_Open / Folder / Outline_) with hover-revealed actions, `F2` rename, `Del` OS trash, drag-and-drop move, filter, dynamic custom view extensions, and full-text workspace search.
+5. `builtin.command-palette` — Command palette (`Ctrl+Shift+P`) and Quick Open file switcher (`Ctrl+P`).
+6. `builtin.find-replace` — Unified Find & Replace overlay across Edit, Split, and Reading modes (live match counter, case, CJK-safe whole-word, regex `$1` capture groups).
+7. `builtin.theme-system` — 6 palettes × 3 modes (18 themes), five-layer CSS Token customizer, plugin theme registration, and custom CSS export.
+8. `builtin.keybindings` — Visual shortcut editor distinguishing explicit _Unbind_ from _Reset to Default_, with live conflict detection.
+9. `builtin.settings-center` — Dynamic settings center + **Loom Profiles** snapshot import/export.
+10. `builtin.plugin-manager` — Enable/disable built-in & external plugins, inspect load timings & crash isolation logs, load/remove local plugin folders, and one-click hot reload.
+11. `builtin.i18n` — Simplified Chinese (`zh-CN`) and English (`en-US`) runtime language switching across shells, dialogs, and right-click menus.
+12. `builtin.session-guard` — Session restore, optional auto-save, crash draft recovery, external file change detection banner, and safe dirty-close guard.
 
 **3 Flexibility Proof Plugins**:
 
@@ -103,9 +104,14 @@ Download pre-built binaries from [GitHub Releases](https://github.com/Jasper-Zou
 - **macOS**: `Looma-<version>-mac-arm64.dmg` (Apple Silicon) / `Looma-<version>-mac-x64.dmg` (Intel).
 - **Linux**: `Looma-<version>-linux-x64.AppImage` or `.deb`.
 
+> **First-Launch Note (Unsigned Open-Source Builds)**: Pre-built GitHub Release binaries are not yet commercially code-signed.
+>
+> - **Windows**: If Windows SmartScreen displays _"Windows protected your PC"_, click **More info** → **Run anyway**.
+> - **macOS**: If macOS Gatekeeper says the app is damaged or from an unidentified developer, run `xattr -cr /Applications/Looma.app` in Terminal (or right-click → **Open**).
+
 ### Loading External Plugins
 
-Drop any plugin folder containing `manifest.json` + `index.js` into `<UserData>/plugins/<plugin-id>/` (or click **Load Local Plugin Directory** inside the Plugin Manager). A ready-to-copy zero-build template lives in [templates/plugin-starter/](templates/plugin-starter/).
+Drop any plugin folder containing `manifest.json` + `index.js` (including multi-file relative `import './helper.js'` modules) into `<UserData>/plugins/<plugin-id>/` (or click **Load Local Plugin Directory** inside the Plugin Manager). A ready-to-copy zero-build template lives in [templates/plugin-starter/](templates/plugin-starter/).
 
 ---
 

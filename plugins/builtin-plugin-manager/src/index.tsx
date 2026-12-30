@@ -1,8 +1,17 @@
 import React, { useState } from 'react';
-import { AlertCircle, FolderPlus, Pin, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react';
+import {
+  AlertCircle,
+  FolderPlus,
+  Pin,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
 import {
   DesktopBridgeToken,
   ModalHostToken,
+  normalizePathKey,
   PluginManagerToken,
   WorkbenchShellToken,
   type ExternalPluginLoader,
@@ -27,27 +36,46 @@ export const manifest: PluginManifest = {
 };
 
 /**
- * Evaluate a self-contained ESM external plugin module via Blob dynamic import (F8).
- * External plugins export either `export default { activate, deactivate }` or `export const plugin = ...` or `export function activate(ctx)`.
+ * Resolve an ESM module export shape into `IPlugin`:
+ * supports `export default { activate, deactivate }`, `export const plugin = ...`, or `export function activate(ctx)`.
  */
-async function loadExternalModuleFromCode(code: string): Promise<IPlugin> {
+function extractPluginExport(mod: {
+  default?: IPlugin;
+  plugin?: IPlugin;
+  activate?: IPlugin['activate'];
+  deactivate?: IPlugin['deactivate'];
+}): IPlugin {
+  const candidate = mod.plugin ?? mod.default;
+  if (candidate && typeof candidate.activate === 'function') {
+    return candidate;
+  }
+  if (typeof mod.activate === 'function') {
+    return { activate: mod.activate, deactivate: mod.deactivate };
+  }
+  throw new Error('外部插件入口模块必须导出 activate(ctx) 函数或 default/plugin 对象');
+}
+
+/**
+ * Load an external ESM plugin via `looma-plugin://` (supports multi-file `import './helper.js'`)
+ * with automatic Blob URL fallback for headless test environments.
+ */
+async function loadExternalModule(opts: {
+  readonly entryUrl?: string;
+  readonly readCode: () => Promise<string>;
+}): Promise<IPlugin> {
+  if (opts.entryUrl) {
+    const cacheBusted = `${opts.entryUrl}?v=${Date.now()}`;
+    const mod = (await import(/* @vite-ignore */ cacheBusted)) as Parameters<
+      typeof extractPluginExport
+    >[0];
+    return extractPluginExport(mod);
+  }
+  const code = await opts.readCode();
   const blob = new Blob([code], { type: 'text/javascript' });
   const url = URL.createObjectURL(blob);
   try {
-    const mod = (await import(/* @vite-ignore */ url)) as {
-      default?: IPlugin;
-      plugin?: IPlugin;
-      activate?: IPlugin['activate'];
-      deactivate?: IPlugin['deactivate'];
-    };
-    const candidate = mod.plugin ?? mod.default;
-    if (candidate && typeof candidate.activate === 'function') {
-      return candidate;
-    }
-    if (typeof mod.activate === 'function') {
-      return { activate: mod.activate, deactivate: mod.deactivate };
-    }
-    throw new Error('外部插件入口模块必须导出 activate(ctx) 函数或 default/plugin 对象');
+    const mod = (await import(/* @vite-ignore */ url)) as Parameters<typeof extractPluginExport>[0];
+    return extractPluginExport(mod);
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -57,6 +85,7 @@ function PluginManagerModal({ ctx }: { readonly ctx: PluginContext }): React.Rea
   const pm = ctx.services.tryGet(PluginManagerToken);
   useLoomaRevision((cb) => (pm ? pm.onDidChange(cb) : { dispose: () => {} }), pm);
   useLoomaRevision((cb) => ctx.shellHost.onDidChange(cb));
+  useLoomaRevision((cb) => ctx.config.onDidChange(cb));
   useLoomaRevision((cb) => ctx.i18n.onDidChange(cb));
   const tr = (key: string, fallback: string): string => {
     const val = ctx.i18n.t(key);
@@ -65,6 +94,25 @@ function PluginManagerModal({ ctx }: { readonly ctx: PluginContext }): React.Rea
 
   const [filter, setFilter] = useState('');
   if (!pm) return <div className="p-4 text-xs">PluginManager 不可用</div>;
+
+  const savedExternalDirs = ctx.config.get<string[]>('externalDirs', []) ?? [];
+  const removeExternalDir = async (dirToRemove: string): Promise<void> => {
+    const nextDirs = savedExternalDirs.filter((d) => d !== dirToRemove);
+    ctx.config.set('externalDirs', nextDirs);
+    const normTarget = normalizePathKey(dirToRemove);
+    for (const info of pm.listPlugins()) {
+      if (info.manifest.kind !== 'external' || !info.sourceDir) continue;
+      const normSrc = normalizePathKey(info.sourceDir);
+      if (normSrc === normTarget || normSrc.startsWith(normTarget + '/')) {
+        await pm.unregisterPlugin(info.manifest.id);
+      }
+    }
+    ctx.config.set('enabledMap', pm.getEnabledMap());
+    ctx.notifications.notify(
+      'info',
+      `${tr('plugins.removedDir', '已移除外部插件目录：')}${dirToRemove}`,
+    );
+  };
 
   const plugins = pm.listPlugins().filter((p) => {
     const q = filter.trim().toLowerCase();
@@ -134,7 +182,7 @@ function PluginManagerModal({ ctx }: { readonly ctx: PluginContext }): React.Rea
             className="flex items-center gap-1.5 font-medium"
             style={{ color: 'var(--looma-accent)' }}
           >
-            <Pin size={13} /> 整窗外壳仲裁（F3 显式置顶）：
+            <Pin size={13} /> {tr('plugins.shellPinTitle', '整窗外壳仲裁（F3 显式置顶）：')}
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <button
@@ -148,7 +196,7 @@ function PluginManagerModal({ ctx }: { readonly ctx: PluginContext }): React.Rea
                   pinnedShell === null ? 'var(--looma-accent-fg)' : 'var(--looma-fg-secondary)',
               }}
             >
-              自动按优先级
+              {tr('plugins.shellPinAuto', '自动按优先级')}
             </button>
             {shells.map((s) => (
               <button
@@ -198,7 +246,7 @@ function PluginManagerModal({ ctx }: { readonly ctx: PluginContext }): React.Rea
                     onClick={() => ctx.shellHost.clearShellFault(fault.pluginId)}
                     className="rounded px-2 py-0.5 font-medium underline"
                   >
-                    清除熔断状态
+                    {tr('plugins.clearFault', '清除熔断状态')}
                   </button>
                 </div>
               ))}
@@ -206,14 +254,51 @@ function PluginManagerModal({ ctx }: { readonly ctx: PluginContext }): React.Rea
           );
         })()}
 
+      {/* Saved Custom External Plugin Directories with One-Click Removal */}
+      {savedExternalDirs.length > 0 && (
+        <div
+          className="flex flex-col gap-1.5 rounded-lg px-3 py-2 text-xs"
+          style={{
+            background: 'var(--looma-bg-sidebar)',
+            border: '1px solid var(--looma-border-subtle)',
+          }}
+          data-looma-external-dirs="true"
+        >
+          <div className="font-medium" style={{ color: 'var(--looma-fg-secondary)' }}>
+            {tr('plugins.externalDirsTitle', '已挂载的本地外部插件目录：')}
+          </div>
+          {savedExternalDirs.map((dir) => (
+            <div key={dir} className="flex items-center justify-between gap-2">
+              <span
+                className="min-w-0 flex-1 truncate font-mono text-[11px]"
+                style={{ color: 'var(--looma-fg-muted)' }}
+                title={dir}
+              >
+                {dir}
+              </span>
+              <button
+                type="button"
+                onClick={() => void removeExternalDir(dir)}
+                className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[11px] hover:bg-[var(--looma-bg-hover)]"
+                style={{ color: 'var(--looma-danger, #DC2626)' }}
+              >
+                <Trash2 size={11} /> {tr('plugins.removeDir', '移除目录')}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Plugin Cards */}
       <div className="flex max-h-[54vh] flex-col gap-2 overflow-y-auto pr-1">
         {plugins.map((info) => {
           const isActive = info.status === 'active';
           const isExternal = info.manifest.kind === 'external';
+          // Pure UI default shell can now be disabled whenever another IWorkbenchShell is active!
           const isProtectedCore =
-            info.manifest.id === 'builtin.workbench-shell' ||
-            info.manifest.id === 'builtin.plugin-manager';
+            info.manifest.id === 'builtin.plugin-manager' ||
+            info.manifest.id === 'builtin.document-commands' ||
+            (info.manifest.id === 'builtin.workbench-shell' && shells.length <= 1);
 
           return (
             <div
@@ -244,7 +329,9 @@ function PluginManagerModal({ ctx }: { readonly ctx: PluginContext }): React.Rea
                         color: isExternal ? '#0D9488' : 'var(--looma-fg-muted)',
                       }}
                     >
-                      {isExternal ? '外部插件' : '内置'}
+                      {isExternal
+                        ? tr('plugins.external', '外部插件')
+                        : tr('plugins.builtin', '内置')}
                     </span>
                     <span
                       className="rounded px-1.5 py-0.5 text-[10px] font-medium"
@@ -325,7 +412,7 @@ function PluginManagerModal({ ctx }: { readonly ctx: PluginContext }): React.Rea
                         border: '1px solid var(--looma-border-subtle)',
                       }}
                     >
-                      <RefreshCw size={11} /> 热重载
+                      <RefreshCw size={11} /> {tr('plugins.hotReload', '热重载')}
                     </button>
                   )}
 
@@ -347,7 +434,7 @@ function PluginManagerModal({ ctx }: { readonly ctx: PluginContext }): React.Rea
                       border: '1px solid var(--looma-border-subtle)',
                     }}
                   >
-                    {isActive ? '已启用' : '启用'}
+                    {isActive ? tr('plugins.enabled', '已启用') : tr('plugins.enable', '启用')}
                   </button>
                 </div>
               </div>
@@ -392,8 +479,10 @@ export const plugin: IPlugin = {
         const loader: ExternalPluginLoader = async (_manifest, sourceDir) => {
           const freshItems = await desktop.scanExternalPluginDir(sourceDir);
           const fresh = freshItems.find((s) => s.manifest.id === item.manifest.id) ?? item;
-          const code = await desktop.readExternalPluginCode(fresh.entryPath);
-          const rawPlugin = await loadExternalModuleFromCode(code);
+          const rawPlugin = await loadExternalModule({
+            entryUrl: fresh.entryUrl,
+            readCode: () => desktop.readExternalPluginCode(fresh.entryPath),
+          });
           const css = fresh.stylePath
             ? await desktop.readExternalPluginCode(fresh.stylePath)
             : null;

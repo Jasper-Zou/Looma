@@ -22,6 +22,7 @@ import {
 } from '@looma/plugin-sdk';
 import { useLoomaRevision } from '@looma/ui-kit';
 import { EditorStateCache } from './editor-state-cache.ts';
+import { EDITOR_CM6_CSS } from './editor-styles.ts';
 import {
   buildLivePreviewPlugin,
   bumpLiveScanEpoch,
@@ -50,7 +51,7 @@ export const manifest: PluginManifest = {
   description:
     '严格标准 CommonMark/GFM，基于 Lezer AST 的实时预览、左右分屏同步滚动、纯源码与纯阅读，完整保留跨模式/跨壳撤销栈与平面 C 微件桥接',
   author: 'Looma Core',
-  capabilities: ['view.provider', 'doc.widget', 'doc.pipeline'],
+  capabilities: ['view.provider', 'doc.widget', 'doc.pipeline', 'style.tokens'],
   essentialInSafeMode: true,
 };
 
@@ -150,6 +151,7 @@ function CodeMirrorWorkspaceView({
 
   const lineWrap = Boolean(ctx.config.get('lineWrap', true));
   const showLineNumbers = Boolean(ctx.config.get('showLineNumbers', false));
+  const liveSyntaxStyle = String(ctx.config.get('livePreviewSyntaxStyle', 'fade'));
   const viewMode: DocumentViewMode = doc?.viewMode ?? 'live';
 
   // Create & tear down CodeMirror 6 instance while preserving EditorState + undo history in `stateCache` (Fixes P0-2 & R1)
@@ -821,7 +823,7 @@ function CodeMirrorWorkspaceView({
     <div ref={splitContainerRef} className="relative flex h-full w-full overflow-hidden">
       {/* CodeMirror 6 Editor Pane */}
       <div
-        className={`looma-cm-host min-w-0 ${viewMode === 'split' ? 'looma-cm-fullwidth' : ''}`}
+        className={`looma-cm-host min-w-0 ${viewMode === 'split' ? 'looma-cm-fullwidth' : ''} ${viewMode === 'live' && liveSyntaxStyle === 'hide' ? 'looma-cm-hide-markers' : ''}`}
         style={{
           width: viewMode === 'split' ? `${Math.round(splitRatio * 1000) / 10}%` : '100%',
         }}
@@ -985,6 +987,9 @@ function CodeMirrorWorkspaceView({
 
 export const plugin: IPlugin = {
   activate(ctx: PluginContext): void {
+    // Inject CodeMirror 6 & Markdown Preview stylesheet via F1 Scoped CSS (zero CSS residue when disabled)
+    ctx.subscriptions.add(ctx.styles.registerScopedCss('editor-cm6', EDITOR_CM6_CSS, manifest.id));
+
     const controllerRef: React.MutableRefObject<EditorController | null> = { current: null };
     const stateCache = new EditorStateCache();
 
@@ -1277,6 +1282,17 @@ export const plugin: IPlugin = {
             description: '在编辑器左侧装订线显示行号',
             kind: 'boolean',
             defaultValue: false,
+          },
+          {
+            key: 'livePreviewSyntaxStyle',
+            label: '实时预览标记风格',
+            description: '非当前编辑行的 Markdown 语法符号（#、**、*）是淡化显示还是完全折叠隐藏',
+            kind: 'select',
+            defaultValue: 'fade',
+            options: [
+              { value: 'fade', label: '柔和淡化（默认 · 光标不跳动）' },
+              { value: 'hide', label: '完全隐藏（类 Typora / Obsidian 沉浸感）' },
+            ],
           },
         ],
       }),

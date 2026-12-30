@@ -1,5 +1,6 @@
 import {
   extractHeadings,
+  normalizePathKey,
   toDisposable,
   type Disposable,
   type IndexedDocumentEntry,
@@ -17,6 +18,11 @@ export class WorkspaceIndexService implements IWorkspaceIndexService {
   private readonly rawContents = new Map<string, string>();
   private readonly extractors: IIndexExtractor<unknown>[] = [];
   private readonly listeners = new Set<(changedPath?: string) => void>();
+  private readonly caseInsensitive?: boolean;
+
+  constructor(options?: { readonly caseInsensitive?: boolean }) {
+    this.caseInsensitive = options?.caseInsensitive;
+  }
 
   registerExtractor<T>(extractor: IIndexExtractor<T>): Disposable {
     this.extractors.push(extractor as IIndexExtractor<unknown>);
@@ -118,7 +124,7 @@ export class WorkspaceIndexService implements IWorkspaceIndexService {
   }
 
   private normKey(p: string): string {
-    return p.replace(/[\\/]+/g, '/').toLowerCase();
+    return normalizePathKey(p, this.caseInsensitive);
   }
 
   private notify(changedPath?: string): void {

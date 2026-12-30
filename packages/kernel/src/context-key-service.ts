@@ -70,6 +70,9 @@ function tokenizeWhen(expr: string): ExprToken[] {
           j++;
         }
       }
+      if (j >= expr.length) {
+        throw new Error(`Unterminated string literal in when expression "${expr}"`);
+      }
       tokens.push({ kind: 'string', value: str });
       i = j + 1;
       continue;
@@ -129,14 +132,21 @@ class WhenParser {
     return this.parsePrimary();
   }
 
+  hasRemaining(): boolean {
+    return this.pos < this.tokens.length;
+  }
+
   private parsePrimary(): boolean {
     const tok = this.peek();
-    if (!tok) return false;
+    if (!tok) throw new Error('Unexpected end of when expression');
 
     if (tok.kind === 'lparen') {
       this.pos++;
       const val = this.parseOr();
-      if (this.peek()?.kind === 'rparen') this.pos++;
+      if (this.peek()?.kind !== 'rparen') {
+        throw new Error('Unclosed parenthesis in when expression');
+      }
+      this.pos++;
       return val;
     }
 
@@ -154,17 +164,17 @@ class WhenParser {
 
   private readAtomValue(): ContextKeyValue {
     const tok = this.peek();
-    if (!tok) return undefined;
+    if (!tok) throw new Error('Expected operand in when expression');
+    if (tok.kind !== 'string' && tok.kind !== 'number' && tok.kind !== 'ident') {
+      throw new Error(`Unexpected token "${tok.value}" in when expression`);
+    }
     this.pos++;
     if (tok.kind === 'string') return tok.value;
     if (tok.kind === 'number') return Number(tok.value);
-    if (tok.kind === 'ident') {
-      if (tok.value === 'true') return true;
-      if (tok.value === 'false') return false;
-      if (tok.value === 'null') return null;
-      return this.lookup(tok.value);
-    }
-    return undefined;
+    if (tok.value === 'true') return true;
+    if (tok.value === 'false') return false;
+    if (tok.value === 'null') return null;
+    return this.lookup(tok.value);
   }
 
   private peek(): ExprToken | undefined {
@@ -209,7 +219,9 @@ export class ContextKeyService implements IContextKeyService {
       const tokens = tokenizeWhen(whenExpr);
       if (tokens.length === 0) return true;
       const parser = new WhenParser(tokens, (k) => this.values.get(k));
-      return parser.parseOr();
+      const result = parser.parseOr();
+      if (parser.hasRemaining()) return false;
+      return result;
     } catch {
       return false;
     }

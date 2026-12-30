@@ -19,6 +19,7 @@ import {
   type PluginManifest,
 } from '@looma/plugin-sdk';
 import { CommandRegistry } from './command-registry.ts';
+import { wrapContextWithCapabilities } from './capability-guard.ts';
 import { ConfigStore, type ConfigPersistenceAdapter } from './config-store.ts';
 import { ContextMenuService } from './context-menu-service.ts';
 import { ContextKeyService } from './context-key-service.ts';
@@ -98,7 +99,8 @@ export class LoomaKernel {
     this.commands = new CommandRegistry(this.contextKeys);
     this.keybindings = new KeybindingService(this.contextKeys);
     this.slots = new SlotRegistry(this.contextKeys);
-    this.contextMenu = new ContextMenuService(this.contextKeys);
+    this.i18n = new I18nService();
+    this.contextMenu = new ContextMenuService(this.contextKeys, (k) => this.i18n.t(k));
     this.layout = new LayoutEngine(options.initialLayout);
     this.configStore = new ConfigStore(options.configAdapter);
     this.notifications = new NotificationService();
@@ -106,7 +108,6 @@ export class LoomaKernel {
       get: (pluginId, key, def) => this.configStore.forPlugin(pluginId).get(key, def),
       set: (pluginId, key, value) => this.configStore.forPlugin(pluginId).set(key, value),
     });
-    this.i18n = new I18nService();
     this.styles = new StyleTokenService();
     this.documents = new DocumentService();
     this.docExtensions = new DocExtensionBridge(this.contextKeys, this.documents);
@@ -199,7 +200,7 @@ export class LoomaKernel {
     manifest: PluginManifest,
     subscriptions: DisposableStore,
   ): PluginContext {
-    return {
+    const base: PluginContext = {
       manifest,
       services: this.services,
       commands: this.commands,
@@ -225,6 +226,7 @@ export class LoomaKernel {
       config: this.configStore.forPlugin(manifest.id),
       subscriptions,
     };
+    return wrapContextWithCapabilities(base);
   }
 
   dispose(): void {

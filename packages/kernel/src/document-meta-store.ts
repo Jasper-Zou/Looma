@@ -1,4 +1,9 @@
-import { toDisposable, type Disposable, type IDocumentMetaStore } from '@looma/plugin-sdk';
+import {
+  normalizePathKey,
+  toDisposable,
+  type Disposable,
+  type IDocumentMetaStore,
+} from '@looma/plugin-sdk';
 
 /**
  * F7: Non-Polluting Document Sidecar Metadata Store.
@@ -7,6 +12,11 @@ import { toDisposable, type Disposable, type IDocumentMetaStore } from '@looma/p
 export class DocumentMetaStore implements IDocumentMetaStore {
   private data: Record<string, Record<string, unknown>> = {};
   private readonly listeners = new Set<(docKey: string, namespace: string) => void>();
+  private readonly caseInsensitive?: boolean;
+
+  constructor(options?: { readonly caseInsensitive?: boolean }) {
+    this.caseInsensitive = options?.caseInsensitive;
+  }
 
   get<T = unknown>(docKey: string, namespace: string): T | undefined {
     const bucket = this.data[this.normKey(docKey)];
@@ -56,7 +66,7 @@ export class DocumentMetaStore implements IDocumentMetaStore {
   }
 
   private normKey(docKey: string): string {
-    return docKey.replace(/[\\/]+/g, '/').toLowerCase();
+    return normalizePathKey(docKey, this.caseInsensitive);
   }
 
   private notify(docKey: string, namespace: string): void {

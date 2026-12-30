@@ -33,6 +33,7 @@ export class ServiceRegistry implements IServiceRegistry {
   private readonly registrations = new Map<string, InternalRegistration<unknown>[]>();
   private readonly decorators = new Map<string, InternalDecorator<unknown>[]>();
   private readonly pins = new Map<string, string>();
+  private readonly resolvedCache = new Map<string, unknown>();
   private readonly listeners = new Map<string, Set<(next: unknown) => void>>();
 
   register<T>(token: ServiceToken<T>, impl: T, options: ServiceRegistrationOptions): Disposable {
@@ -96,10 +97,15 @@ export class ServiceRegistry implements IServiceRegistry {
   }
 
   tryGet<T>(token: ServiceToken<T>): T | undefined {
+    if (this.resolvedCache.has(token.id)) {
+      return this.resolvedCache.get(token.id) as T | undefined;
+    }
     const candidates = this.getAll(token);
     const primary = candidates[0];
     if (!primary) return undefined;
-    return this.applyDecorators(token.id, primary.impl);
+    const resolved = this.applyDecorators(token.id, primary.impl);
+    this.resolvedCache.set(token.id, resolved);
+    return resolved;
   }
 
   has<T>(token: ServiceToken<T>): boolean {
@@ -183,6 +189,7 @@ export class ServiceRegistry implements IServiceRegistry {
   }
 
   private notify<T>(token: ServiceToken<T>): void {
+    this.resolvedCache.delete(token.id);
     const set = this.listeners.get(token.id);
     if (!set || set.size === 0) return;
     const next = this.tryGet(token);

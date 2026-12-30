@@ -8,6 +8,7 @@ import { NodeVfsService } from '@looma/kernel/node';
 
 import * as builtinI18n from '@looma/plugins/builtin-i18n/src/index.ts';
 import * as builtinThemeSystem from '@looma/plugins/builtin-theme-system/src/index.tsx';
+import * as builtinDocumentCommands from '@looma/plugins/builtin-document-commands/src/index.tsx';
 import * as builtinWorkbenchShell from '@looma/plugins/builtin-workbench-shell/src/index.tsx';
 import * as builtinSidebarExplorer from '@looma/plugins/builtin-sidebar-explorer/src/index.tsx';
 import * as builtinEditorCm6 from '@looma/plugins/builtin-editor-cm6/src/index.tsx';
@@ -18,9 +19,10 @@ import * as builtinSettingsCenter from '@looma/plugins/builtin-settings-center/s
 import * as builtinPluginManager from '@looma/plugins/builtin-plugin-manager/src/index.tsx';
 import * as builtinSessionGuard from '@looma/plugins/builtin-session-guard/src/index.tsx';
 
-const ALL_11_BUILTINS: ReadonlyArray<{ manifest: PluginManifest; plugin: IPlugin }> = [
+const ALL_BUILTINS: ReadonlyArray<{ manifest: PluginManifest; plugin: IPlugin }> = [
   builtinI18n,
   builtinThemeSystem,
+  builtinDocumentCommands,
   builtinWorkbenchShell,
   builtinSidebarExplorer,
   builtinEditorCm6,
@@ -32,7 +34,7 @@ const ALL_11_BUILTINS: ReadonlyArray<{ manifest: PluginManifest; plugin: IPlugin
   builtinSessionGuard,
 ];
 
-describe('M2 — All 11 Built-in Workbench Plugins Integration', () => {
+describe('M2 — All 12 Built-in Workbench Plugins Integration', () => {
   const tempDirs: string[] = [];
 
   afterEach(() => {
@@ -41,15 +43,15 @@ describe('M2 — All 11 Built-in Workbench Plugins Integration', () => {
     }
   });
 
-  it('activates all 11 built-in plugins cleanly via public @looma/plugin-sdk with zero faults', async () => {
+  it('activates all 12 built-in plugins cleanly via public @looma/plugin-sdk with zero faults', async () => {
     const kernel = createKernel();
-    for (const mod of ALL_11_BUILTINS) {
+    for (const mod of ALL_BUILTINS) {
       kernel.plugins.registerPlugin(mod.manifest, mod.plugin);
     }
 
     await kernel.plugins.activateAll();
     const list = kernel.plugins.listPlugins();
-    expect(list).toHaveLength(11);
+    expect(list).toHaveLength(12);
     for (const info of list) {
       expect(info.status, `Plugin ${info.manifest.id} failed: ${info.error ?? ''}`).toBe('active');
     }
@@ -101,7 +103,7 @@ describe('M2 — All 11 Built-in Workbench Plugins Integration', () => {
     fs.mkdirSync(wsDir, { recursive: true });
 
     const kernel = createKernel({ vfs });
-    for (const mod of ALL_11_BUILTINS) {
+    for (const mod of ALL_BUILTINS) {
       kernel.plugins.registerPlugin(mod.manifest, mod.plugin);
     }
     await kernel.plugins.activateAll();
@@ -157,7 +159,7 @@ describe('M2 — All 11 Built-in Workbench Plugins Integration', () => {
 
   it('regresses sidebar toggle with open folder, zoom commands, plus-key combo, and editorFocus guard', async () => {
     const kernel = createKernel();
-    for (const mod of ALL_11_BUILTINS) {
+    for (const mod of ALL_BUILTINS) {
       kernel.plugins.registerPlugin(mod.manifest, mod.plugin);
     }
     await kernel.plugins.activateAll();

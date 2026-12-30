@@ -122,7 +122,7 @@ test.describe('Looma V1.0 Real Electron E2E Suite (M3)', () => {
     });
 
     expect(bootInfo.hasPreload).toBe(true);
-    expect(bootInfo.activeCount).toBe(13); // 11 builtin + inline-actions + inline-sketch
+    expect(bootInfo.activeCount).toBe(14); // 12 builtin + inline-actions + inline-sketch
     expect(bootInfo.zenStatus).toBe('disabled');
 
     // Open test workspace folder programmatically (no native OS modal blocking CI)

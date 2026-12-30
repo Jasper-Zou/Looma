@@ -407,7 +407,7 @@ export const plugin: IPlugin = {
         const doc = ctx.documents.getDocument(opts.docId);
         if (!doc || !fromStr) return;
 
-        // Replace all occurrences outside fenced code blocks & :::actions blocks (Fixes L4-1)
+        // Replace all occurrences outside fenced code blocks, :::actions blocks, inline code spans & inline widgets
         const protectedRanges: Array<{ from: number; to: number }> = [
           { from: opts.blockFrom, to: opts.blockTo },
           ...matchActionsBlocks(doc.content).map((b) => ({ from: b.from, to: b.to })),
@@ -426,6 +426,13 @@ export const plugin: IPlugin = {
               fenceStart = -1;
             }
             fence = tr;
+          } else if (!fence) {
+            for (const r of getExcludedInlineRanges(line)) {
+              protectedRanges.push({ from: lineOff + r.from, to: lineOff + r.to });
+            }
+            for (const iw of matchInlineStatusAndButtons(line, lineOff)) {
+              protectedRanges.push({ from: iw.from, to: iw.to });
+            }
           }
           lineOff += line.length + 1;
         }

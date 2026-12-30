@@ -27,7 +27,7 @@ export function createIpcVfsProxy(
     rename: (oldPath, newName) => api.vfs.rename(oldPath, newName),
     move: (srcPath, destDir) => api.vfs.move(srcPath, destDir),
     trash: (targetPath) => api.vfs.trash(targetPath),
-    scanDirectory: (dir) => api.vfs.scanDir(dir),
+    scanDirectory: (dir, opts) => api.vfs.scanDir(dir, opts),
     searchInDirectory: (dir, query, opts) => api.vfs.searchDir(dir, query, opts),
     watchFile: (p): Disposable => {
       void api.vfs.watch(p);

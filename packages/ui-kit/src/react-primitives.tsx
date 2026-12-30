@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { Disposable, ISlotRegistry, SlotId } from '@looma/plugin-sdk';
+import type { Disposable, ISlotRegistry, LoomaMountHandle, SlotId } from '@looma/plugin-sdk';
 
 /**
  * Lightweight React hook subscribing to any Looma SDK `onDidChange` source.
@@ -21,27 +21,56 @@ export function useLoomaRevision(
   return rev;
 }
 
+function isMountHandle(value: unknown): value is LoomaMountHandle {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as LoomaMountHandle).__loomaMount === 'function'
+  );
+}
+
 /**
- * Mounts either a ReactNode OR a native DOM Node returned by zero-build external JS plugins.
+ * Mounts either a ReactNode, a native DOM Node, OR a stateful `{ __loomaMount(el) }` handle
+ * returned by zero-build external JS plugins.
  */
 export function DomOrReact({ value }: { readonly value: unknown }): React.ReactElement | null {
   const hostRef = useRef<HTMLSpanElement | null>(null);
   const isDomNode = typeof Node !== 'undefined' && value instanceof Node;
+  const mountHandle = isMountHandle(value) ? value : null;
+  const mountFnRef = useRef(mountHandle?.__loomaMount);
+  mountFnRef.current = mountHandle?.__loomaMount;
+  const mountIdentity = mountHandle ? (mountHandle.key ?? mountHandle) : null;
 
   useEffect(() => {
     const host = hostRef.current;
-    if (!host || !isDomNode) return;
-    host.innerHTML = '';
-    host.appendChild(value as Node);
-    return () => {
-      const cleanup = (value as { __loomaDispose?: () => void }).__loomaDispose;
-      cleanup?.();
+    if (!host) return;
+
+    if (mountIdentity !== null && mountFnRef.current) {
       host.innerHTML = '';
-    };
-  }, [value, isDomNode]);
+      const res = mountFnRef.current(host);
+      return () => {
+        if (typeof res === 'function') res();
+        else if (res && typeof (res as Disposable).dispose === 'function') {
+          (res as Disposable).dispose();
+        }
+        host.innerHTML = '';
+      };
+    }
+
+    if (isDomNode) {
+      host.innerHTML = '';
+      host.appendChild(value as Node);
+      return () => {
+        const cleanup = (value as { __loomaDispose?: () => void }).__loomaDispose;
+        cleanup?.();
+        host.innerHTML = '';
+      };
+    }
+    return undefined;
+  }, [isDomNode ? value : null, isDomNode, mountIdentity]);
 
   if (value === null || value === undefined || value === false) return null;
-  if (isDomNode) {
+  if (isDomNode || mountHandle) {
     return <span ref={hostRef} className="contents" />;
   }
   return <>{value as React.ReactNode}</>;

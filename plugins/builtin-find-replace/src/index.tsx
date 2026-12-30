@@ -82,6 +82,21 @@ export function computeReplacementText(
   }
 }
 
+export function computeNextActiveMatchIndex(
+  content: string,
+  target: FindMatch,
+  insert: string,
+  query: string,
+  opts: { caseSensitive: boolean; wholeWord: boolean; regex: boolean },
+): number {
+  const afterEnd = target.from + insert.length;
+  const nextContent = content.slice(0, target.from) + insert + content.slice(target.to);
+  const { matches } = computeMatches(nextContent, query, opts);
+  if (matches.length === 0) return 0;
+  const nextIdx = matches.findIndex((m) => m.from >= afterEnd);
+  return nextIdx >= 0 ? nextIdx : 0;
+}
+
 interface FindBarController {
   open: boolean;
   showReplace: boolean;
@@ -178,18 +193,18 @@ function FindReplaceBar({
   const replaceCurrent = (): void => {
     const target = matches[safeIdx];
     if (!target) return;
+    const opts = { caseSensitive, wholeWord, regex };
     const slice = doc.content.slice(target.from, target.to);
-    const insert = computeReplacementText(slice, query, replacement, {
-      caseSensitive,
-      wholeWord,
-      regex,
-    });
+    const insert = computeReplacementText(slice, query, replacement, opts);
+    // Advance past the newly inserted text so self-matching replacements (e.g. `foo` -> `foobar`) never loop on index 0 (Fixes B-12)
+    const nextIdx = computeNextActiveMatchIndex(doc.content, target, insert, query, opts);
     ctx.docExtensions.dispatchTransaction({
       docId: doc.id,
       changes: [{ from: target.from, to: target.to, insert }],
       origin: 'plugin:builtin.find-replace',
       addToHistory: true,
     });
+    setActiveIndex(nextIdx);
   };
 
   const replaceAll = (): void => {

@@ -1,14 +1,38 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, shell } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  dialog,
+  ipcMain,
+  nativeTheme,
+  protocol,
+  screen,
+  shell,
+} from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { detectPortableMode, NodeVfsService } from '@looma/kernel/node';
+import { detectPortableMode, NodeVfsService, VfsPathAuthorizer } from '@looma/kernel/node';
 import type {
   DraftSnapshot,
   ExternalPluginScanItem,
   LineEnding,
   PluginManifest,
+  VfsScanOptions,
 } from '@looma/plugin-sdk';
+
+// Register `looma-plugin://` as a privileged secure ESM scheme BEFORE app.whenReady() (V1.1 multi-file plugins)
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'looma-plugin',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+    },
+  },
+]);
 
 const mainDir = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = process.env.PORTABLE_EXECUTABLE_DIR
@@ -59,7 +83,8 @@ if (process.env.LOOMA_DISABLE_GPU === '1') {
 
 const vfs = new NodeVfsService({
   appDir: APP_DIR,
-  systemUserDataDir: app.getPath('userData'),
+  systemUserDataDir: USER_DATA_DIR,
+  portableInfo,
   trashHandler: async (targetPath: string) => {
     await shell.trashItem(targetPath);
   },
@@ -72,6 +97,66 @@ let closeAckTimer: ReturnType<typeof setTimeout> | null = null;
 const pendingDeepLinks: string[] = [];
 const pendingOpenFiles: string[] = [];
 const allowedPluginRoots = new Set<string>();
+const pluginRootById = new Map<string, string>();
+
+// Main-process VFS Authorized Path Boundary (enforced in packaged production builds)
+const ENFORCE_VFS_BOUNDARY = app.isPackaged && process.env.LOOMA_E2E !== '1';
+const vfsAuth = new VfsPathAuthorizer();
+vfsAuth.authorizeRoot(USER_DATA_DIR);
+
+// Seed VFS authorizer with previously saved workspace directory and open files from trusted state file
+(function seedAuthorizedPathsFromState(): void {
+  try {
+    const raw = fs.readFileSync(STORAGE_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as {
+      config?: Record<string, Record<string, unknown>>;
+    };
+    const wsDir = parsed.config?.['builtin.sidebar-explorer']?.workspaceDir;
+    if (typeof wsDir === 'string' && wsDir) vfsAuth.authorizeRoot(wsDir);
+    const lastSession = parsed.config?.['builtin.session-guard']?.lastSession as
+      { openPaths?: unknown } | undefined;
+    if (Array.isArray(lastSession?.openPaths)) {
+      for (const p of lastSession.openPaths) {
+        if (typeof p === 'string' && p) {
+          vfsAuth.authorizeFile(p);
+          vfsAuth.authorizeRoot(path.join(path.dirname(p), 'assets'));
+        }
+      }
+    }
+  } catch {
+    // First launch or no saved state yet
+  }
+})();
+
+function assertVfsAllowed(targetPath: string, operation: string): void {
+  if (!ENFORCE_VFS_BOUNDARY) return;
+  vfsAuth.assertAllowed(targetPath, operation);
+}
+
+function isRealPathInside(parent: string, child: string): boolean {
+  try {
+    const realParent = fs.realpathSync(parent);
+    const realChild = fs.realpathSync(child);
+    const rel = path.relative(realParent, realChild);
+    return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  } catch {
+    return false;
+  }
+}
+
+const PLUGIN_ASSET_MIME: Record<string, string> = {
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.woff2': 'font/woff2',
+  '.wasm': 'application/wasm',
+};
 
 interface WindowBoundsState {
   width: number;
@@ -81,15 +166,49 @@ interface WindowBoundsState {
   maximized?: boolean;
 }
 
+function isRectVisibleOnAnyDisplay(rect: {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}): boolean {
+  try {
+    const displays = screen.getAllDisplays();
+    if (displays.length === 0) return true;
+    return displays.some((d) => {
+      const area = d.workArea;
+      const overlapX =
+        Math.min(rect.x + rect.width, area.x + area.width) - Math.max(rect.x, area.x);
+      const overlapY =
+        Math.min(rect.y + rect.height, area.y + area.height) - Math.max(rect.y, area.y);
+      return overlapX >= 100 && overlapY >= 60;
+    });
+  } catch {
+    return true;
+  }
+}
+
 function loadWindowState(): WindowBoundsState {
   try {
     const raw = fs.readFileSync(WINDOW_STATE_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<WindowBoundsState>;
+    const width = Math.max(920, parsed.width ?? 1320);
+    const height = Math.max(620, parsed.height ?? 840);
+    let x = typeof parsed.x === 'number' ? parsed.x : undefined;
+    let y = typeof parsed.y === 'number' ? parsed.y : undefined;
+    if (
+      typeof x === 'number' &&
+      typeof y === 'number' &&
+      !isRectVisibleOnAnyDisplay({ x, y, width, height })
+    ) {
+      x = undefined;
+      y = undefined;
+    }
     return {
-      width: Math.max(920, parsed.width ?? 1320),
-      height: Math.max(620, parsed.height ?? 840),
-      x: typeof parsed.x === 'number' ? parsed.x : undefined,
-      y: typeof parsed.y === 'number' ? parsed.y : undefined,
+      width,
+      height,
+      x,
+      y,
       maximized: Boolean(parsed.maximized),
     };
   } catch {
@@ -127,7 +246,11 @@ function extractCliArgs(argv: ReadonlyArray<string>): void {
       try {
         const resolved = path.resolve(arg);
         if (resolved.toLowerCase() === selfEntry) continue;
-        if (fs.statSync(resolved).isFile()) pendingOpenFiles.push(resolved);
+        if (fs.statSync(resolved).isFile()) {
+          vfsAuth.authorizeFile(resolved);
+          vfsAuth.authorizeRoot(path.join(path.dirname(resolved), 'assets'));
+          pendingOpenFiles.push(resolved);
+        }
       } catch {
         // ignore
       }
@@ -331,7 +454,12 @@ function registerIpcHandlers(): void {
       filters: MD_FILTERS,
       properties: ['openFile', 'multiSelections'],
     });
-    return res.canceled || res.filePaths.length === 0 ? null : res.filePaths;
+    if (res.canceled || res.filePaths.length === 0) return null;
+    for (const p of res.filePaths) {
+      vfsAuth.authorizeFile(p);
+      vfsAuth.authorizeRoot(path.join(path.dirname(p), 'assets'));
+    }
+    return res.filePaths;
   });
 
   ipcMain.handle('dialog:open-folder', async (_e, defaultDir?: string) => {
@@ -341,7 +469,10 @@ function registerIpcHandlers(): void {
       defaultPath: defaultDir && fs.existsSync(defaultDir) ? defaultDir : app.getPath('documents'),
       properties: ['openDirectory', 'createDirectory'],
     });
-    return res.canceled || res.filePaths.length === 0 ? null : (res.filePaths[0] ?? null);
+    if (res.canceled || res.filePaths.length === 0) return null;
+    const folder = res.filePaths[0] ?? null;
+    if (folder) vfsAuth.authorizeRoot(folder);
+    return folder;
   });
 
   ipcMain.handle(
@@ -357,7 +488,10 @@ function registerIpcHandlers(): void {
         defaultPath: path.join(dir, opts.defaultName || '未命名.md'),
         filters: MD_FILTERS,
       });
-      return res.canceled || !res.filePath ? null : res.filePath;
+      if (res.canceled || !res.filePath) return null;
+      vfsAuth.authorizeFile(res.filePath);
+      vfsAuth.authorizeRoot(path.join(path.dirname(res.filePath), 'assets'));
+      return res.filePath;
     },
   );
 
@@ -371,7 +505,10 @@ function registerIpcHandlers(): void {
       ],
       properties: ['openFile'],
     });
-    return res.canceled || res.filePaths.length === 0 ? null : (res.filePaths[0] ?? null);
+    if (res.canceled || res.filePaths.length === 0) return null;
+    const imgPath = res.filePaths[0] ?? null;
+    if (imgPath) vfsAuth.authorizeFile(imgPath);
+    return imgPath;
   });
 
   ipcMain.handle('dialog:pick-plugin-dir', async () => {
@@ -381,6 +518,21 @@ function registerIpcHandlers(): void {
       properties: ['openDirectory'],
     });
     return res.canceled || res.filePaths.length === 0 ? null : (res.filePaths[0] ?? null);
+  });
+
+  ipcMain.on('vfs:authorize-dropped-file', (event, droppedPath: unknown) => {
+    if (typeof droppedPath === 'string' && droppedPath) {
+      try {
+        const resolved = path.resolve(droppedPath);
+        if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+          vfsAuth.authorizeFile(resolved);
+          vfsAuth.authorizeRoot(path.join(path.dirname(resolved), 'assets'));
+        }
+      } catch {
+        // Ignore invalid dropped path
+      }
+    }
+    event.returnValue = true;
   });
 
   ipcMain.handle('shell:reveal', (_e, targetPath: string) => {
@@ -396,25 +548,43 @@ function registerIpcHandlers(): void {
     clipboard.writeText(typeof text === 'string' ? text : '');
   });
 
-  // VFS Operations (backed directly by @looma/kernel NodeVfsService)
-  ipcMain.handle('vfs:read', (_e, filePath: string) => vfs.readFile(filePath));
-  ipcMain.handle('vfs:write', (_e, filePath: string, content: string, eol: LineEnding) =>
-    vfs.writeFile(filePath, content, eol),
-  );
+  // VFS Operations (backed directly by @looma/kernel NodeVfsService + authorized path boundary)
+  ipcMain.handle('vfs:read', (_e, filePath: string) => {
+    assertVfsAllowed(filePath, 'read');
+    return vfs.readFile(filePath);
+  });
+  ipcMain.handle('vfs:write', (_e, filePath: string, content: string, eol: LineEnding) => {
+    assertVfsAllowed(filePath, 'write');
+    return vfs.writeFile(filePath, content, eol);
+  });
   ipcMain.handle(
     'vfs:create-file',
-    (_e, dir: string, name?: string, content?: string, eol?: LineEnding) =>
-      vfs.createFileInDir(dir, name, content, eol),
+    (_e, dir: string, name?: string, content?: string, eol?: LineEnding) => {
+      assertVfsAllowed(dir, 'create-file');
+      return vfs.createFileInDir(dir, name, content, eol);
+    },
   );
-  ipcMain.handle('vfs:create-folder', (_e, dir: string, name?: string) =>
-    vfs.createFolder(dir, name),
-  );
-  ipcMain.handle('vfs:rename', (_e, oldPath: string, newName: string) =>
-    vfs.rename(oldPath, newName),
-  );
-  ipcMain.handle('vfs:move', (_e, srcPath: string, destDir: string) => vfs.move(srcPath, destDir));
-  ipcMain.handle('vfs:trash', (_e, targetPath: string) => vfs.trash(targetPath));
-  ipcMain.handle('vfs:scan-dir', (_e, dir: string) => vfs.scanDirectory(dir));
+  ipcMain.handle('vfs:create-folder', (_e, dir: string, name?: string) => {
+    assertVfsAllowed(dir, 'create-folder');
+    return vfs.createFolder(dir, name);
+  });
+  ipcMain.handle('vfs:rename', (_e, oldPath: string, newName: string) => {
+    assertVfsAllowed(oldPath, 'rename');
+    return vfs.rename(oldPath, newName);
+  });
+  ipcMain.handle('vfs:move', (_e, srcPath: string, destDir: string) => {
+    assertVfsAllowed(srcPath, 'move');
+    assertVfsAllowed(destDir, 'move');
+    return vfs.move(srcPath, destDir);
+  });
+  ipcMain.handle('vfs:trash', (_e, targetPath: string) => {
+    assertVfsAllowed(targetPath, 'trash');
+    return vfs.trash(targetPath);
+  });
+  ipcMain.handle('vfs:scan-dir', (_e, dir: string, options?: VfsScanOptions) => {
+    assertVfsAllowed(dir, 'scan-dir');
+    return vfs.scanDirectory(dir, options);
+  });
   ipcMain.handle(
     'vfs:search-dir',
     (
@@ -422,9 +592,13 @@ function registerIpcHandlers(): void {
       dir: string,
       query: string,
       options?: { caseSensitive?: boolean; regex?: boolean; maxHits?: number },
-    ) => vfs.searchInDirectory(dir, query, options),
+    ) => {
+      assertVfsAllowed(dir, 'search-dir');
+      return vfs.searchInDirectory(dir, query, options);
+    },
   );
   ipcMain.handle('vfs:watch', (_e, filePath: string) => {
+    assertVfsAllowed(filePath, 'watch');
     vfs.watchFile(filePath);
     return true;
   });
@@ -442,6 +616,7 @@ function registerIpcHandlers(): void {
     try {
       const localPath = filePath.startsWith('file://') ? fileURLToPath(filePath) : filePath;
       const abs = path.resolve(localPath);
+      assertVfsAllowed(abs, 'read-asset');
       const ext = path.extname(abs).toLowerCase();
       const mime = IMAGE_MIME[ext];
       if (!mime) return null;
@@ -470,6 +645,7 @@ function registerIpcHandlers(): void {
       const targetDir = hasBase
         ? path.join(opts.baseDir!, 'assets')
         : path.join(USER_DATA_DIR, 'draft-assets');
+      assertVfsAllowed(targetDir, 'save-asset');
       fs.mkdirSync(targetDir, { recursive: true });
 
       const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
@@ -578,17 +754,6 @@ function registerIpcHandlers(): void {
     return PLUGINS_DIR;
   });
 
-  const isRealPathInside = (parent: string, child: string): boolean => {
-    try {
-      const realParent = fs.realpathSync(parent);
-      const realChild = fs.realpathSync(child);
-      const rel = path.relative(realParent, realChild);
-      return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
-    } catch {
-      return false;
-    }
-  };
-
   ipcMain.handle('plugins:scan-dir', (_e, dir: string): ExternalPluginScanItem[] => {
     const absDir = path.resolve(dir);
     if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) return [];
@@ -613,10 +778,19 @@ function registerIpcHandlers(): void {
 
         const apiVersion = raw.apiVersion || raw.engines?.looma || '^1.0.0';
         allowedPluginRoots.add(realCandidate);
+        pluginRootById.set(raw.id, realCandidate);
+        const relMain = path
+          .relative(realCandidate, fs.realpathSync(entryPath))
+          .replace(/\\/g, '/');
+        const entryUrl = `looma-plugin://local/${encodeURIComponent(raw.id)}/${relMain
+          .split('/')
+          .map(encodeURIComponent)
+          .join('/')}`;
         return {
           sourceDir: realCandidate,
           manifest: { ...raw, apiVersion, kind: 'external' },
           entryPath,
+          entryUrl,
           stylePath,
         };
       } catch {
@@ -671,6 +845,8 @@ if (!gotLock) {
 
   app.on('open-file', (event, filePath) => {
     event.preventDefault();
+    vfsAuth.authorizeFile(filePath);
+    vfsAuth.authorizeRoot(path.join(path.dirname(filePath), 'assets'));
     pendingOpenFiles.push(filePath);
     flushPendingRequests();
   });
@@ -678,6 +854,46 @@ if (!gotLock) {
   extractCliArgs(process.argv);
 
   void app.whenReady().then(() => {
+    // Serve scanned external plugin modules & sibling ESM files strictly within their realpath root
+    protocol.handle('looma-plugin', (request) => {
+      try {
+        const parsed = new URL(request.url);
+        if (parsed.hostname !== 'local') {
+          return new Response('Forbidden', { status: 403 });
+        }
+        const segments = parsed.pathname.replace(/^\/+/, '').split('/').filter(Boolean);
+        if (segments.length < 2) {
+          return new Response('Not Found', { status: 404 });
+        }
+        const pluginId = decodeURIComponent(segments[0]!);
+        const relPath = segments.slice(1).map(decodeURIComponent).join('/');
+        const rootDir = pluginRootById.get(pluginId);
+        if (!rootDir) {
+          return new Response('Forbidden', { status: 403 });
+        }
+        const candidate = path.resolve(rootDir, relPath);
+        if (!isRealPathInside(rootDir, candidate)) {
+          return new Response('Forbidden', { status: 403 });
+        }
+        const realFile = fs.realpathSync(candidate);
+        if (!fs.statSync(realFile).isFile()) {
+          return new Response('Not Found', { status: 404 });
+        }
+        const ext = path.extname(realFile).toLowerCase();
+        const mime = PLUGIN_ASSET_MIME[ext] ?? 'application/octet-stream';
+        const data = fs.readFileSync(realFile);
+        return new Response(data, {
+          status: 200,
+          headers: {
+            'Content-Type': mime,
+            'Cache-Control': 'no-store',
+          },
+        });
+      } catch {
+        return new Response('Not Found', { status: 404 });
+      }
+    });
+
     if (!app.isDefaultProtocolClient('looma')) {
       try {
         app.setAsDefaultProtocolClient('looma');

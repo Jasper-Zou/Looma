@@ -17,7 +17,10 @@ export class ContextMenuService implements IContextMenuService {
   private readonly listeners = new Set<(session: ContextMenuSession | null) => void>();
   private activeSession: ContextMenuSession | null = null;
 
-  constructor(private readonly contextKeys: IContextKeyService) {}
+  constructor(
+    private readonly contextKeys: IContextKeyService,
+    private readonly translate?: (key: string) => string,
+  ) {}
 
   registerItem(item: ContextMenuItem): Disposable {
     this.items.set(item.id, item);
@@ -50,15 +53,20 @@ export class ContextMenuService implements IContextMenuService {
       return a.id.localeCompare(b.id);
     });
 
-    return matched.map((item) => ({
-      id: item.id,
-      label: item.label,
-      group: item.group ?? '50.default',
-      shortcut: item.shortcut,
-      danger: item.danger,
-      disabled: item.isEnabled ? !item.isEnabled(target) : false,
-      action: () => item.action(target),
-    }));
+    return matched.map((item) => {
+      const i18nKey = `ctx.${item.id}`;
+      const translated = this.translate?.(i18nKey);
+      const label = translated && translated !== i18nKey ? translated : item.label;
+      return {
+        id: item.id,
+        label,
+        group: item.group ?? '50.default',
+        shortcut: item.shortcut,
+        danger: item.danger,
+        disabled: item.isEnabled ? !item.isEnabled(target) : false,
+        action: () => item.action(target),
+      };
+    });
   }
 
   show(

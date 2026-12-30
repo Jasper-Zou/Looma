@@ -15,6 +15,7 @@ import {
   type PortableModeInfo,
   type VfsExternalChangeEvent,
   type VfsFilePayload,
+  type VfsScanOptions,
   type VfsScanResult,
   type VfsSearchHit,
   type VfsTreeNode,
@@ -54,6 +55,8 @@ interface WatchedEntry {
 export interface NodeVfsOptions {
   readonly appDir: string;
   readonly systemUserDataDir: string;
+  /** Pre-detected portable mode info from host main process to avoid duplicate write probes (B-15). */
+  readonly portableInfo?: PortableModeInfo;
   /** Platform trash handler (e.g. Electron `shell.trashItem`). Falls back to recursive remove if omitted in tests. */
   readonly trashHandler?: (targetPath: string) => Promise<void>;
   readonly selfWriteWindowMs?: number;
@@ -145,7 +148,8 @@ export class NodeVfsService implements IVfsService {
   private readonly trashHandler: (targetPath: string) => Promise<void>;
 
   constructor(options: NodeVfsOptions) {
-    this.portableInfo = detectPortableMode(options.appDir, options.systemUserDataDir);
+    this.portableInfo =
+      options.portableInfo ?? detectPortableMode(options.appDir, options.systemUserDataDir);
     this.selfWriteWindowMs = options.selfWriteWindowMs ?? SELF_WRITE_WINDOW_MS;
     this.trashHandler =
       options.trashHandler ??
@@ -422,7 +426,7 @@ export class NodeVfsService implements IVfsService {
     return { isDir, path: abs };
   }
 
-  async scanDirectory(dir: string): Promise<VfsScanResult> {
+  async scanDirectory(dir: string, options?: VfsScanOptions): Promise<VfsScanResult> {
     const absDir = path.resolve(dir);
     let dirStat: fs.Stats;
     try {
@@ -433,6 +437,18 @@ export class NodeVfsService implements IVfsService {
     if (!dirStat.isDirectory()) {
       throw new Error('文件夹不存在');
     }
+
+    const extraExts = (options?.extraExtensions ?? [])
+      .map((ext) => ext.trim().toLowerCase())
+      .filter((ext) => ext.length > 0 && ext !== '*')
+      .map((ext) => (ext.startsWith('.') ? ext : `.${ext}`));
+
+    const matchesAllowedFile = (fileName: string): boolean => {
+      if (TEXT_EXT_RE.test(fileName)) return true;
+      if (extraExts.length === 0) return false;
+      const lower = fileName.toLowerCase();
+      return extraExts.some((ext) => lower.endsWith(ext));
+    };
 
     const counter = { n: 0 };
     const cmp = (a: VfsTreeNode, b: VfsTreeNode): number => {
@@ -472,7 +488,7 @@ export class NodeVfsService implements IVfsService {
             path: full,
             children: await scan(full, depth + 1),
           });
-        } else if (ent.isFile() && TEXT_EXT_RE.test(ent.name)) {
+        } else if (ent.isFile() && matchesAllowedFile(ent.name)) {
           counter.n++;
           let mtime: number | undefined;
           try {

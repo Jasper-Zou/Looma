@@ -355,6 +355,29 @@ export function buildLinkInsertion(
 }
 
 /**
+ * Platform-aware path case sensitivity helper (B-14):
+ * Windows drive paths (`C:\...`) and Win32/macOS runtimes are case-insensitive;
+ * Linux POSIX filesystems preserve case so `README.md` and `readme.md` never collide.
+ */
+export function isCaseInsensitivePathPlatform(samplePath?: string): boolean {
+  if (samplePath && /^[A-Za-z]:[\\/]/.test(samplePath)) return true;
+  if (typeof process !== 'undefined' && typeof process.platform === 'string') {
+    return process.platform === 'win32' || process.platform === 'darwin';
+  }
+  if (typeof navigator !== 'undefined' && typeof navigator.platform === 'string') {
+    return /win|mac/i.test(navigator.platform);
+  }
+  return false;
+}
+
+export function normalizePathKey(p: string, caseInsensitive?: boolean): string {
+  const slashes = p.replace(/[\\/]+/g, '/');
+  const trimmed = slashes.length > 1 ? slashes.replace(/\/$/, '') : slashes;
+  const ci = caseInsensitive ?? isCaseInsensitivePathPlatform(trimmed);
+  return ci ? trimmed.toLowerCase() : trimmed;
+}
+
+/**
  * MarkPad Invariant #15:
  * Replace path prefix safely using separator boundaries so renaming `old-sub`
  * NEVER corrupts sibling `old-sub2`.
@@ -364,12 +387,15 @@ export function replacePathPrefixSafe(
   oldRoot: string,
   newRoot: string,
   isDir: boolean,
-  caseInsensitive = true,
+  caseInsensitive?: boolean,
 ): string {
+  const ci =
+    caseInsensitive ??
+    (isCaseInsensitivePathPlatform(fullPath) || isCaseInsensitivePathPlatform(oldRoot));
   const sep = fullPath.includes('\\') || oldRoot.includes('\\') ? '\\' : '/';
   const norm = (p: string): string => {
     const cleaned = p.replace(/[\\/]+/g, sep).replace(/[\\/]$/, '');
-    return caseInsensitive ? cleaned.toLowerCase() : cleaned;
+    return ci ? cleaned.toLowerCase() : cleaned;
   };
 
   const fullKey = norm(fullPath);

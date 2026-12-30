@@ -31,7 +31,7 @@
 
 ## 核心特性
 
-- **四平面彻底「All is Plugin」微内核架构** — `packages/kernel` 零硬编码业务 UI 与 Markdown 逻辑；全部 11 个基础内置插件、3 个灵活度示范插件与第三方外部插件共用同一套公开 `@looma/plugin-sdk`（无后门 API），单插件异常自动熔断隔离。
+- **四平面彻底「All is Plugin」微内核架构** — `packages/kernel` 零硬编码业务 UI 与 Markdown 逻辑；全部 12 个基础内置插件（含与 UI 外壳解耦的无头命令插件 `builtin.document-commands`）、3 个灵活度示范插件与第三方外部插件共用同一套公开 `@looma/plugin-sdk`（无后门 API），并内置运行时 `manifest.capabilities` 权限隔离、多文件 `looma-plugin://` ESM 加载与单插件崩溃自动熔断。
 - **默认标准 Markdown，活文档优雅降级** — 严格保真原始换行符（`CRLF`/`LF`）与行尾硬换行；交互式活文档能力由插件按需注入并遵守 Living Markdown 规范（例如原位矢量画图保存为合法独立的 `.draw.svg` 并以标准 `![](...)` 引用，传到 GitHub 或其他编辑器依然清晰呈现）。
 - **四态融合 CodeMirror 6 编辑器** — 支持**实时预览（Live Preview）/ 左右分屏 / 纯源码 / 纯阅读**一键切换，切标签、切模式、甚至切换整窗外壳都不丢失光标位置与 `Ctrl+Z` 撤销历史。
 - **6 大精选色系 × 3 种明暗模式 + 五层视觉 Token 引擎** — 内置 _曜石靛紫 / 极光青翠 / 暖铜陶韵 / 钴蓝精工 / 暮樱绯霞 / 墨玉极简_ × _浅色 / 深色 / 护眼_ 共 18 套预设主题，并提供可视化外观微调面板（正文 `11px–36px` 超宽字号、界面 `11px–24px` 全局缩放、行高、版心、主题 CSS 导出）与可一键分享的 **织机配方（Profiles）**。
@@ -81,9 +81,14 @@
 - **macOS**：`Looma-<version>-mac-arm64.dmg`（Apple Silicon） / `Looma-<version>-mac-x64.dmg`（Intel）
 - **Linux**：`Looma-<version>-linux-x64.AppImage` 或 `.deb`
 
-### 加载外部插件（免编译热重载）
+> **首次启动说明（未商业签名的开源构建）**：当前 GitHub Releases 自动构建产物暂未购买商业代码签名证书。
+>
+> - **Windows**：若 SmartScreen 提示「Windows 已保护你的电脑」，点击 **「更多信息」→「仍要运行」** 即可。
+> - **macOS**：若系统 Gatekeeper 提示「已损坏」或「无法验证开发者」，在终端执行 `xattr -cr /Applications/Looma.app`（或在 Finder 中右键应用选择「打开」）即可放行。
 
-将包含 `manifest.json` 与标准 ES Module `index.js` 的插件文件夹放入 `<UserData>/plugins/<plugin-id>/`，或在「插件管理」中点击「加载本地插件目录」即可直接启用并一键热重载。最小零构建插件模板见 [templates/plugin-starter/](templates/plugin-starter/)。
+### 加载外部插件（免编译、支持多文件热重载）
+
+将包含 `manifest.json` 与标准 ES Module `index.js`（支持同目录相对路径 `import './helper.js'` 多文件拆分）的插件文件夹放入 `<UserData>/plugins/<plugin-id>/`，或在「插件管理」中点击「加载本地外部插件目录」即可直接启用并一键热重载。最小零构建插件模板见 [templates/plugin-starter/](templates/plugin-starter/)。
 
 ---
 

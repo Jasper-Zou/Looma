@@ -12,9 +12,10 @@ import { createDesktopHostBridge, createIpcVfsProxy } from './ipc-bridges.ts';
 import { KernelRoot } from './KernelRoot.tsx';
 import './styles/app.css';
 
-// All 11 built-in plugins registered purely via public @looma/plugin-sdk contract
+// All 12 built-in plugins registered purely via public @looma/plugin-sdk contract
 import * as builtinI18n from '@looma/plugins/builtin-i18n/src/index.ts';
 import * as builtinThemeSystem from '@looma/plugins/builtin-theme-system/src/index.tsx';
+import * as builtinDocumentCommands from '@looma/plugins/builtin-document-commands/src/index.tsx';
 import * as builtinWorkbenchShell from '@looma/plugins/builtin-workbench-shell/src/index.tsx';
 import * as builtinSidebarExplorer from '@looma/plugins/builtin-sidebar-explorer/src/index.tsx';
 import * as builtinEditorCm6 from '@looma/plugins/builtin-editor-cm6/src/index.tsx';
@@ -36,6 +37,7 @@ const BUILTIN_PLUGINS: ReadonlyArray<{
 }> = [
   builtinI18n,
   builtinThemeSystem,
+  builtinDocumentCommands,
   builtinWorkbenchShell,
   builtinSidebarExplorer,
   builtinEditorCm6,

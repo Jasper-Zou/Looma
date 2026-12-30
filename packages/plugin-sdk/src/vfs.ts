@@ -19,6 +19,11 @@ export interface VfsTreeNode {
   readonly children?: ReadonlyArray<VfsTreeNode>;
 }
 
+export interface VfsScanOptions {
+  /** Extra lowercase file extensions (e.g. `['.csv', '.kanban']`) from registered IViewProviders (F11). */
+  readonly extraExtensions?: ReadonlyArray<string>;
+}
+
 export interface VfsScanResult {
   readonly dir: string;
   readonly name: string;
@@ -85,7 +90,7 @@ export interface IVfsService {
   }>;
   /** Releases subtree watchers and moves target to system trash (Invariant #18). */
   trash(targetPath: string): Promise<{ isDir: boolean; path: string }>;
-  scanDirectory(dir: string): Promise<VfsScanResult>;
+  scanDirectory(dir: string, options?: VfsScanOptions): Promise<VfsScanResult>;
   searchInDirectory(
     dir: string,
     query: string,

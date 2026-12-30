@@ -34,6 +34,11 @@ function parseNumericToken(raw: string | undefined, fallback: number): number {
 
 function ProfilesPanel({ ctx }: { readonly ctx: PluginContext }): React.ReactElement {
   useLoomaRevision((cb) => ctx.profiles.onDidChange(cb));
+  useLoomaRevision((cb) => ctx.i18n.onDidChange(cb));
+  const tr = (key: string, fallback: string): string => {
+    const val = ctx.i18n.t(key);
+    return val === key ? fallback : val;
+  };
   const [name, setName] = useState('');
   const [importJson, setImportJson] = useState('');
   const [exportedJson, setExportedJson] = useState('');
@@ -56,10 +61,14 @@ function ProfilesPanel({ ctx }: { readonly ctx: PluginContext }): React.ReactEle
   return (
     <div className="flex flex-col gap-4" data-looma-profiles="true">
       <div>
-        <h3 className="text-sm font-semibold">织机配方（Workspace Profiles · F9）</h3>
+        <h3 className="text-sm font-semibold">
+          {tr('profiles.title', '织机配方（Workspace Profiles · F9）')}
+        </h3>
         <p className="mt-1 text-xs" style={{ color: 'var(--looma-fg-muted)' }}>
-          一键保存、切换或 JSON 分享你的「整窗外壳 + 面板布局 + 主题色系 + 文字/面板尺寸微调 +
-          启用插件列表」。
+          {tr(
+            'profiles.desc',
+            '一键保存、切换或 JSON 分享你的「整窗外壳 + 面板布局 + 主题色系 + 文字/面板尺寸微调 + 启用插件列表」。',
+          )}
         </p>
       </div>
 
@@ -67,7 +76,7 @@ function ProfilesPanel({ ctx }: { readonly ctx: PluginContext }): React.ReactEle
         <input
           value={name}
           onChange={(e) => setName(e.target.value)}
-          placeholder="输入新配方名称（如：专注写作 / 技术文档）"
+          placeholder={tr('profiles.placeholder', '输入新配方名称（如：专注写作 / 技术文档）')}
           className="min-w-0 flex-1 rounded-md px-3 py-1.5 text-xs outline-none"
           style={{
             background: 'var(--looma-bg-canvas)',
@@ -81,7 +90,7 @@ function ProfilesPanel({ ctx }: { readonly ctx: PluginContext }): React.ReactEle
           className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium"
           style={{ background: 'var(--looma-accent)', color: 'var(--looma-accent-fg)' }}
         >
-          <Save size={13} /> 保存当前状态为配方
+          <Save size={13} /> {tr('profiles.saveBtn', '保存当前状态为配方')}
         </button>
       </div>
 
@@ -94,7 +103,10 @@ function ProfilesPanel({ ctx }: { readonly ctx: PluginContext }): React.ReactEle
               color: 'var(--looma-fg-muted)',
             }}
           >
-            尚未保存任何配方。调整好主题、字号、布局或外壳后点击上方按钮即可保存。
+            {tr(
+              'profiles.empty',
+              '尚未保存任何配方。调整好主题、字号、布局或外壳后点击上方按钮即可保存。',
+            )}
           </div>
         ) : (
           profiles.map((p) => (
@@ -122,7 +134,7 @@ function ProfilesPanel({ ctx }: { readonly ctx: PluginContext }): React.ReactEle
                   className="rounded px-2.5 py-1 text-[11px] font-medium"
                   style={{ background: 'var(--looma-accent-soft)', color: 'var(--looma-accent)' }}
                 >
-                  应用
+                  {tr('profiles.apply', '应用')}
                 </button>
                 <button
                   type="button"
@@ -174,7 +186,7 @@ function ProfilesPanel({ ctx }: { readonly ctx: PluginContext }): React.ReactEle
         style={{ borderTop: '1px solid var(--looma-border-subtle)' }}
       >
         <div className="text-[11px] font-medium" style={{ color: 'var(--looma-fg-secondary)' }}>
-          从 JSON 导入配方：
+          {tr('profiles.importLabel', '从 JSON 导入配方：')}
         </div>
         <textarea
           rows={3}
@@ -210,7 +222,7 @@ function ProfilesPanel({ ctx }: { readonly ctx: PluginContext }): React.ReactEle
               border: '1px solid var(--looma-border-subtle)',
             }}
           >
-            <Upload size={12} /> 导入配方
+            <Upload size={12} /> {tr('profiles.importBtn', '导入配方')}
           </button>
         </div>
       </div>
@@ -377,6 +389,65 @@ function SettingsCenterModal({
       );
     }
 
+    if (field.kind === 'number') {
+      const min = field.min;
+      const max = field.max;
+      const num = parseNumericToken(
+        typeof rawValue === 'string' ? rawValue : String(rawValue ?? ''),
+        Number(field.defaultValue ?? 0),
+      );
+      return (
+        <div className="flex items-center gap-1.5">
+          <input
+            type="number"
+            min={min}
+            max={max}
+            step={field.step ?? 1}
+            value={num}
+            onChange={(e) => {
+              if (e.target.value.trim() === '') return;
+              const parsed = Number(e.target.value);
+              if (!Number.isFinite(parsed)) return;
+              let clamped = parsed;
+              if (typeof min === 'number') clamped = Math.max(min, clamped);
+              if (typeof max === 'number') clamped = Math.min(max, clamped);
+              updateVal(clamped);
+            }}
+            className="w-24 rounded-md px-2.5 py-1 text-right font-mono text-xs outline-none"
+            style={{
+              background: 'var(--looma-bg-canvas)',
+              border: '1px solid var(--looma-border-strong)',
+              color: 'var(--looma-fg-primary)',
+            }}
+          />
+          {field.unit && (
+            <span className="text-xs" style={{ color: 'var(--looma-fg-muted)' }}>
+              {field.unit}
+            </span>
+          )}
+        </div>
+      );
+    }
+
+    if (field.kind === 'font') {
+      const fontVal = String(rawValue ?? field.defaultValue ?? '');
+      return (
+        <input
+          type="text"
+          value={fontVal}
+          onChange={(e) => updateVal(e.target.value)}
+          placeholder='Inter, "Noto Sans SC", sans-serif'
+          className="w-64 rounded-md px-2.5 py-1.5 text-xs outline-none"
+          style={{
+            background: 'var(--looma-bg-canvas)',
+            border: '1px solid var(--looma-border-strong)',
+            color: 'var(--looma-fg-primary)',
+            fontFamily: fontVal || undefined,
+          }}
+        />
+      );
+    }
+
     if (field.kind === 'color') {
       const overrides = ctx.styles.getUserOverrides();
       const hasOverride = Boolean(tokenName && overrides[tokenName]);
@@ -530,10 +601,43 @@ function SettingsCenterModal({
 
             {currentSection.id === 'section.appearance' &&
               (() => {
+                const allPresets = ctx.styles.getThemePresets();
                 const curId = ctx.styles.getActiveThemeId() ?? DEFAULT_THEME_ID;
-                const curPreset = ctx.styles.getThemePresets().find((p) => p.id === curId);
-                const curPal = curPreset?.paletteId ?? 'obsidian-indigo';
+                const curPreset = allPresets.find((p) => p.id === curId);
+                const curGroupKey = curPreset?.paletteId ?? curPreset?.id ?? 'obsidian-indigo';
                 const curMode: ThemeMode = curPreset?.mode ?? 'light';
+
+                // Derive swatches dynamically from registered theme presets so third-party themes appear automatically
+                const groups = new Map<
+                  string,
+                  {
+                    id: string;
+                    label: string;
+                    accent: string;
+                    presets: typeof allPresets;
+                  }
+                >();
+                for (const preset of allPresets) {
+                  const gKey = preset.paletteId ?? preset.id;
+                  const existing = groups.get(gKey);
+                  if (existing) {
+                    (existing.presets as Array<(typeof allPresets)[number]>).push(preset);
+                    continue;
+                  }
+                  const builtinMeta = LOOMA_PALETTES.find((pal) => pal.id === gKey);
+                  groups.set(gKey, {
+                    id: gKey,
+                    label: builtinMeta
+                      ? isEn
+                        ? builtinMeta.name
+                        : builtinMeta.nameZh
+                      : preset.name,
+                    accent:
+                      builtinMeta?.previewAccent ?? preset.tokens['--looma-accent'] ?? '#5E6AD2',
+                    presets: [preset],
+                  });
+                }
+
                 return (
                   <div
                     className="grid grid-cols-3 gap-2 rounded-xl p-3"
@@ -542,13 +646,17 @@ function SettingsCenterModal({
                       border: '1px solid var(--looma-border-subtle)',
                     }}
                   >
-                    {LOOMA_PALETTES.map((pal) => {
-                      const active = pal.id === curPal;
+                    {Array.from(groups.values()).map((group) => {
+                      const active = group.id === curGroupKey;
+                      const targetPreset =
+                        group.presets.find((p) => p.mode === curMode) ?? group.presets[0];
                       return (
                         <button
-                          key={pal.id}
+                          key={group.id}
                           type="button"
-                          onClick={() => ctx.styles.setActiveTheme(`${pal.id}.${curMode}`)}
+                          onClick={() => {
+                            if (targetPreset) ctx.styles.setActiveTheme(targetPreset.id);
+                          }}
                           className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-all"
                           style={{
                             background: active ? 'var(--looma-bg-elevated)' : 'transparent',
@@ -558,9 +666,9 @@ function SettingsCenterModal({
                         >
                           <span
                             className="h-3.5 w-3.5 shrink-0 rounded-full"
-                            style={{ background: pal.previewAccent }}
+                            style={{ background: group.accent }}
                           />
-                          <span className="truncate">{isEn ? pal.name : pal.nameZh}</span>
+                          <span className="truncate">{group.label}</span>
                         </button>
                       );
                     })}

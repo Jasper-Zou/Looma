@@ -34,7 +34,9 @@ export interface ILayoutEngine {
 }
 
 /**
- * Plane B: Named Workbench Slots.
+ * Plane B: Named Workbench Slots rendered by shells.
+ * Note: Command Palette, Settings Sections, and Context Menus use dedicated typed registries
+ * (`ctx.commands`, `ctx.settings`, `ctx.contextMenu`) rather than DOM slots.
  */
 export type StandardSlotId =
   | 'titlebar.left'
@@ -46,13 +48,19 @@ export type StandardSlotId =
   | 'main.banner'
   | 'rightbar.panel'
   | 'statusbar.left'
-  | 'statusbar.right'
-  | 'command-palette.provider'
-  | 'settings.section'
-  | 'context-menu.editor'
-  | 'context-menu.file-tree';
+  | 'statusbar.right';
 
 export type SlotId = StandardSlotId | (string & {});
+
+/**
+ * Stateful zero-build DOM mount handle for external plugins in slots, modals, or shells.
+ * When returned with a stable reference (or stable `key`), `DomOrReact` mounts once and
+ * preserves DOM state & input focus across parent React re-renders.
+ */
+export interface LoomaMountHandle {
+  readonly key?: string;
+  readonly __loomaMount: (container: HTMLElement) => Disposable | (() => void) | void;
+}
 
 export interface SlotContribution {
   readonly id: string;

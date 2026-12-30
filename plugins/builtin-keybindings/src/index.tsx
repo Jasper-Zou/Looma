@@ -24,6 +24,11 @@ export const manifest: PluginManifest = {
 function KeybindingsModal({ ctx }: { readonly ctx: PluginContext }): React.ReactElement {
   useLoomaRevision((cb) => ctx.keybindings.onDidChange(cb));
   useLoomaRevision((cb) => ctx.commands.onDidChange(cb));
+  useLoomaRevision((cb) => ctx.i18n.onDidChange(cb));
+  const tr = (key: string, fallback: string): string => {
+    const val = ctx.i18n.t(key);
+    return val === key ? fallback : val;
+  };
 
   const [filter, setFilter] = useState('');
   const [recordingId, setRecordingId] = useState<string | null>(null);
@@ -97,7 +102,7 @@ function KeybindingsModal({ ctx }: { readonly ctx: PluginContext }): React.React
         <input
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
-          placeholder="搜索命令名称、分组或按键组合…"
+          placeholder={tr('kb.searchPlaceholder', '搜索命令名称、分组或按键组合…')}
           className="min-w-0 flex-1 rounded-md px-3 py-1.5 text-xs outline-none"
           style={{
             background: 'var(--looma-bg-canvas)',
@@ -109,7 +114,7 @@ function KeybindingsModal({ ctx }: { readonly ctx: PluginContext }): React.React
           type="button"
           onClick={() => {
             ctx.keybindings.resetAllOverrides();
-            ctx.notifications.notify('info', '已恢复全部默认快捷键');
+            ctx.notifications.notify('info', tr('kb.resetAll', '已恢复全部默认快捷键'));
           }}
           className="flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium"
           style={{
@@ -117,7 +122,7 @@ function KeybindingsModal({ ctx }: { readonly ctx: PluginContext }): React.React
             border: '1px solid var(--looma-border-subtle)',
           }}
         >
-          <RotateCcw size={12} /> 全部恢复默认
+          <RotateCcw size={12} /> {tr('kb.resetAll', '全部恢复默认')}
         </button>
       </div>
 
@@ -145,9 +150,11 @@ function KeybindingsModal({ ctx }: { readonly ctx: PluginContext }): React.React
         <table className="w-full border-collapse text-xs">
           <thead>
             <tr style={{ background: 'var(--looma-bg-sidebar)', color: 'var(--looma-fg-muted)' }}>
-              <th className="px-3 py-2 text-left font-medium">命令</th>
-              <th className="px-3 py-2 text-left font-medium">当前按键</th>
-              <th className="px-3 py-2 text-right font-medium">操作（解绑 ≠ 恢复默认）</th>
+              <th className="px-3 py-2 text-left font-medium">{tr('kb.colCommand', '命令')}</th>
+              <th className="px-3 py-2 text-left font-medium">{tr('kb.colKey', '当前按键')}</th>
+              <th className="px-3 py-2 text-right font-medium">
+                {tr('kb.colActions', '操作（解绑 ≠ 恢复默认）')}
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -178,7 +185,7 @@ function KeybindingsModal({ ctx }: { readonly ctx: PluginContext }): React.React
                       <input
                         autoFocus
                         readOnly
-                        value="请直接按下组合键… (Esc 取消)"
+                        value={tr('kb.recording', '请直接按下组合键… (Esc 取消)')}
                         onKeyDown={(e) => handleRecordKey(entry.commandId, e)}
                         onBlur={() => setRecordingId(null)}
                         className="w-44 rounded px-2 py-0.5 text-[11px] outline-none"
@@ -204,7 +211,7 @@ function KeybindingsModal({ ctx }: { readonly ctx: PluginContext }): React.React
                         </kbd>
                         {entry.customized && (
                           <span className="text-[10px]" style={{ color: 'var(--looma-accent)' }}>
-                            已自定义
+                            {tr('kb.customized', '已自定义')}
                           </span>
                         )}
                       </span>
@@ -213,7 +220,7 @@ function KeybindingsModal({ ctx }: { readonly ctx: PluginContext }): React.React
                         className="text-[11px] italic"
                         style={{ color: 'var(--looma-fg-muted)' }}
                       >
-                        已解除绑定
+                        {tr('kb.unbound', '已解除绑定')}
                       </span>
                     )}
                   </td>
@@ -225,7 +232,7 @@ function KeybindingsModal({ ctx }: { readonly ctx: PluginContext }): React.React
                         className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] hover:bg-[var(--looma-bg-hover)]"
                         style={{ color: 'var(--looma-accent)' }}
                       >
-                        <Keyboard size={11} /> 录制
+                        <Keyboard size={11} /> {tr('kb.record', '录制')}
                       </button>
                       <button
                         type="button"
@@ -234,7 +241,7 @@ function KeybindingsModal({ ctx }: { readonly ctx: PluginContext }): React.React
                         className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] hover:bg-[var(--looma-bg-hover)]"
                         style={{ color: 'var(--looma-fg-secondary)' }}
                       >
-                        <Unlink size={11} /> 解绑
+                        <Unlink size={11} /> {tr('kb.unbind', '解绑')}
                       </button>
                       {entry.customized && (
                         <button
@@ -244,7 +251,7 @@ function KeybindingsModal({ ctx }: { readonly ctx: PluginContext }): React.React
                           className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] hover:bg-[var(--looma-bg-hover)]"
                           style={{ color: 'var(--looma-fg-muted)' }}
                         >
-                          <RotateCcw size={11} /> 恢复默认
+                          <RotateCcw size={11} /> {tr('kb.resetDefault', '恢复默认')}
                         </button>
                       )}
                     </div>
@@ -277,9 +284,10 @@ export const plugin: IPlugin = {
         { id: 'keybindings.open', title: '快捷键管理…', category: '设置' },
         () => {
           const modalHost = ctx.services.tryGet(ModalHostToken);
+          const kbTitle = ctx.i18n.t('kb.title');
           modalHost?.open({
             id: 'modal.keybindings',
-            title: '快捷键管理',
+            title: kbTitle === 'kb.title' ? '快捷键管理' : kbTitle,
             width: 'lg',
             render: () => <KeybindingsModal ctx={ctx} />,
           });

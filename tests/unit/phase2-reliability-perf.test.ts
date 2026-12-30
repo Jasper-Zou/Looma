@@ -88,6 +88,7 @@ describe('Phase 2 Performance, Async VFS & P1 Reliability Verification', () => {
         apiVersion: '^1.0.0',
         kind: 'external',
         main: 'index.js',
+        capabilities: ['ui.shell'],
       },
       {
         activate(ctx) {

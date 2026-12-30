@@ -76,7 +76,7 @@ function ZenViewHost({
       sub.dispose();
       mountNode.remove();
     };
-  }, [activeProvider?.id, doc.id]);
+  }, [activeProvider, doc.id]);
 
   return <div ref={hostRef} className="min-h-0 flex-1 overflow-hidden" />;
 }
@@ -109,10 +109,22 @@ function ZenWorkbenchShellView({
   }, [desktop]);
 
   const activeDoc = ctx.documents.getActiveDocument();
+  const allPresets = ctx.styles.getThemePresets();
   const activeThemeId = ctx.styles.getActiveThemeId() ?? 'obsidian-indigo.light';
-  const isDark = activeThemeId.endsWith('.dark');
-  const family = activeThemeId.split('.')[0] ?? 'obsidian-indigo';
+  const activePreset = allPresets.find((p) => p.id === activeThemeId);
+  const isDark = activePreset ? activePreset.mode === 'dark' : activeThemeId.endsWith('.dark');
   const isMac = desktop?.platform === 'darwin';
+
+  const toggleZenTheme = (): void => {
+    const targetMode = isDark ? 'light' : 'dark';
+    const samePalette = activePreset?.paletteId
+      ? allPresets.find((p) => p.paletteId === activePreset.paletteId && p.mode === targetMode)
+      : undefined;
+    const anyTargetMode = allPresets.find((p) => p.mode === targetMode);
+    const fallbackNext = allPresets.find((p) => p.id !== activeThemeId);
+    const chosen = samePalette ?? anyTargetMode ?? fallbackNext;
+    if (chosen) ctx.styles.setActiveTheme(chosen.id);
+  };
 
   const exitZen = async (): Promise<void> => {
     if (!pm) return;
@@ -228,7 +240,7 @@ function ZenWorkbenchShellView({
           </button>
           <button
             type="button"
-            onClick={() => ctx.styles.setActiveTheme(`${family}.${isDark ? 'light' : 'dark'}`)}
+            onClick={toggleZenTheme}
             title="快速切换明暗主题"
             className="flex h-7 w-7 items-center justify-center rounded-lg hover:bg-[var(--looma-bg-hover)]"
             style={{ color: 'var(--looma-fg-secondary)' }}
@@ -293,7 +305,7 @@ function ZenWorkbenchShellView({
         <SlotOutlet slots={props.slots} slot="main.toolbar" ctx={ctx} className="shrink-0" />
 
         {activeDoc ? (
-          <div className="mx-auto flex min-h-0 w-full max-w-[920px] flex-1 flex-col overflow-hidden px-4">
+          <div className="flex min-h-0 w-full flex-1 flex-col overflow-hidden">
             <ZenViewHost ctx={ctx} doc={activeDoc} />
           </div>
         ) : (
@@ -308,10 +320,14 @@ function ZenWorkbenchShellView({
               <LoomaBrandMark size={34} />
             </div>
             <div>
-              <h1 className="text-2xl font-semibold tracking-tight">禅模式沉浸写作</h1>
+              <h1 className="text-2xl font-semibold tracking-tight">
+                {tr('zen.welcomeTitle', '禅模式沉浸写作')}
+              </h1>
               <p className="mt-2 text-sm" style={{ color: 'var(--looma-fg-secondary)' }}>
-                本界面由独立插件 <code className="font-mono">example.shell-zen</code> 完全重构，
-                随时可一键切回默认工作台且不丢失任何状态。
+                {tr(
+                  'zen.welcomeDesc',
+                  '本界面由独立插件 example.shell-zen 完全重构，随时可一键切回默认工作台且不丢失任何状态。',
+                )}
               </p>
             </div>
             <div className="flex items-center gap-3">
@@ -324,7 +340,7 @@ function ZenWorkbenchShellView({
                   color: 'var(--looma-accent-fg)',
                 }}
               >
-                <FilePlus size={15} /> 开始新文档
+                <FilePlus size={15} /> {tr('zen.startNew', '开始新文档')}
               </button>
               <button
                 type="button"
@@ -336,7 +352,7 @@ function ZenWorkbenchShellView({
                   color: 'var(--looma-fg-primary)',
                 }}
               >
-                <LogOut size={15} /> 返回默认工作台
+                <LogOut size={15} /> {tr('zen.backDefault', '返回默认工作台')}
               </button>
             </div>
           </div>

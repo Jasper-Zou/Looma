@@ -6,6 +6,7 @@ import type {
   PortableModeInfo,
   VfsExternalChangeEvent,
   VfsFilePayload,
+  VfsScanOptions,
   VfsScanResult,
   VfsSearchHit,
 } from '@looma/plugin-sdk';
@@ -75,7 +76,7 @@ export interface LoomaDesktopPreloadApi {
       unchanged?: boolean;
     }>;
     trash(targetPath: string): Promise<{ isDir: boolean; path: string }>;
-    scanDir(dir: string): Promise<VfsScanResult>;
+    scanDir(dir: string, options?: VfsScanOptions): Promise<VfsScanResult>;
     searchDir(
       dir: string,
       query: string,
@@ -174,7 +175,7 @@ const api: LoomaDesktopPreloadApi = {
     rename: (oldPath, newName) => ipcRenderer.invoke('vfs:rename', oldPath, newName),
     move: (srcPath, destDir) => ipcRenderer.invoke('vfs:move', srcPath, destDir),
     trash: (targetPath) => ipcRenderer.invoke('vfs:trash', targetPath),
-    scanDir: (dir) => ipcRenderer.invoke('vfs:scan-dir', dir),
+    scanDir: (dir, opts) => ipcRenderer.invoke('vfs:scan-dir', dir, opts),
     searchDir: (dir, query, opts) => ipcRenderer.invoke('vfs:search-dir', dir, query, opts),
     watch: (p) => ipcRenderer.invoke('vfs:watch', p),
     unwatch: (p) => ipcRenderer.invoke('vfs:unwatch', p),
@@ -212,7 +213,11 @@ const api: LoomaDesktopPreloadApi = {
   files: {
     getPathForFile: (file: File) => {
       try {
-        return webUtils.getPathForFile(file);
+        const resolved = webUtils.getPathForFile(file);
+        if (resolved) {
+          ipcRenderer.sendSync('vfs:authorize-dropped-file', resolved);
+        }
+        return resolved;
       } catch {
         return '';
       }

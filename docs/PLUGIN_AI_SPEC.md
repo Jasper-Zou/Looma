@@ -10,12 +10,15 @@
 
 ## 1. 外部插件目录结构（零构建标准 ESM）
 
-Looma 外部插件直接采用浏览器/Electron 原生 **ES Module (`.js`)**，**不需要 `npm install`、不需要 Webpack/Vite、不需要 React**，界面直接返回原生 DOM `HTMLElement` 即可被内核的 `DomOrReact` 桥接器无损挂载到任何插槽、弹窗、微件甚至整窗外壳中。
+Looma 外部插件直接采用浏览器/Electron 原生 **ES Module (`.js`)**，**不需要 `npm install`、不需要 Webpack/Vite、不需要 React**，界面直接返回原生 DOM `HTMLElement` 或有状态 `{ __loomaMount(el) }` 挂载句柄即可被内核的 `DomOrReact` 桥接器无损挂载到任何插槽、弹窗、微件甚至整窗外壳中。
+
+在 Electron 桌面环境中，外部插件通过内置安全协议 `looma-plugin://local/<plugin-id>/...` 加载，**原生支持多文件相对路径导入**（例如 `import { helper } from './helper.js'`），不再受限于单文件打包！
 
 ```text
 <plugin-id>/
 ├── manifest.json   # 必填：插件元数据、ABI 兼容范围与权限声明（兼容 V1.1 插件市场）
 ├── index.js        # 必填：标准 ES Module 入口，导出 default: { activate(ctx), deactivate?() }
+├── helper.js       # 可选：任意同目录/子目录 ESM 模块，可通过相对路径 import
 └── styles.css      # 可选：由内核自动按插件作用域注入，停用/卸载时自动清理零残留
 ```
 
@@ -44,8 +47,17 @@ Looma 外部插件直接采用浏览器/Electron 原生 **ES Module (`.js`)**，
 
 - **`id`**：全局唯一命名空间 ID（推荐 `作者名.插件名`，小写字母、数字、点、短横线）。
 - **`engines.looma` / `apiVersion`**：当前 SDK ABI 版本为 **`1.0.0`**，填写 `"^1.0.0"`。
-- **`capabilities`**（透明权限声明，在插件管理中心展示给用户）：
-  - `'style.tokens'` | `'ui.slot'` | `'ui.shell'` | `'doc.widget'` | `'doc.pipeline'` | `'view.provider'` | `'vfs.read'` | `'vfs.write'` | `'index.extract'` | `'command.deeplink'` | `'net.fetch'`
+- **`capabilities`**（**运行时强制执行的权限声明**，并在插件管理中心透明展示给用户；未声明的权限在外部插件调用时会被内核拦截并抛出 `PluginCapabilityError`）：
+  - `'style.tokens'`（注册主题 / 注入作用域 CSS / 修改样式变量）
+  - `'ui.slot'`（注册工作台插槽项或右键菜单项）
+  - `'ui.shell'`（注册/接管或置顶 `IWorkbenchShell` 整窗外壳）
+  - `'doc.widget'`（注册正文块微件 / 行内微件 / `/` 斜杠菜单 / 划词气泡 / 装订线按钮）
+  - `'doc.pipeline'`（注册 Markdown 预览管线钩子）
+  - `'view.provider'`（注册自定义文件视角 `IViewProvider`）
+  - `'vfs.read'` / `'vfs.write'`（通过 `VfsServiceToken` 读写工作区文件，仅声明 `vfs.read` 时强制只读包装）
+  - `'index.extract'`（注册工作区增量索引提取器）
+  - `'command.deeplink'`（将命令暴露给外部 `looma://` 协议调用）
+  - `'net.fetch'`（声明需要网络请求，面向 V1.1 插件市场审核展示）
 
 ---
 
@@ -108,9 +120,10 @@ export default {
 
 ### 3.4 平面 B：工作台插槽与右键菜单
 
-- **命名的 14 个工作台插槽**：
-  `'titlebar.left'` | `'titlebar.center'` | `'titlebar.right'` | `'sidebar.section'` | `'sidebar.footer'` | `'main.toolbar'` | `'main.banner'` | `'rightbar.panel'` | `'statusbar.left'` | `'statusbar.right'` | `'command-palette.provider'` | `'settings.section'` | `'context-menu.editor'` | `'context-menu.file-tree'`
-- `ctx.slots.register({ id, slot, pluginId, order?, when?, replaces?, render: () => HTMLElement | string | null })` → `Disposable`
+- **命名的 10 个工作台渲染插槽**（命令面板、设置分组、右键菜单分别走独立的强类型注册表 `ctx.commands`、`ctx.settings`、`ctx.contextMenu`）：
+  `'titlebar.left'` | `'titlebar.center'` | `'titlebar.right'` | `'sidebar.section'` | `'sidebar.footer'` | `'main.toolbar'` | `'main.banner'` | `'rightbar.panel'` | `'statusbar.left'` | `'statusbar.right'`
+- `ctx.slots.register({ id, slot, pluginId, order?, when?, replaces?, render: () => HTMLElement | LoomaMountHandle | string | null })` → `Disposable`
+  - **有状态交互面板推荐写法（防重渲染丢焦点）**：当插槽内包含输入框或内部状态时，返回一个稳定对象 `{ key: 'my-panel', __loomaMount(container) { /* 只挂载一次 */ return () => { /* 卸载清理 */ }; } }`，宿主机在父组件刷新时不会销毁重建你的 DOM！
 - **可插拔右键菜单（`ctx.contextMenu`）**：
   - 标准区域 `menuId`：`'file-tree'` | `'open-tabs'` | `'editor'` | `'preview'` | `'input'`
   - `ctx.contextMenu.registerItem({ id, menuId, pluginId, label, group?, order?, shortcut?, danger?, when?, isVisible?(target), isEnabled?(target), action(target) })` → `Disposable`
@@ -161,8 +174,9 @@ export default {
 - **无污染文档外挂元信息（F7 Sidecar）**：
   - `ctx.docMeta.get(docKey, namespace)` / `set(docKey, namespace, value)`（持久化至用户数据区，不污染 `.md` 源码）
 - **可选系统能力探测（F6）**：
-  - 剪贴板 / 对话框：`const desktop = ctx.services.tryGet({ id: 'looma.desktop.host' });`（`writeClipboardText`、`readClipboardText`、`openExternalUrl`、`saveImageAsset`）
-  - 跨平台文件系统：`const vfs = ctx.services.tryGet({ id: 'looma.vfs' });`（`readFile`、`writeFile`、`scanDirectory`）
+  - 跨平台文件系统（需在 `manifest.json` 声明 `vfs.read` / `vfs.write`）：`const vfs = ctx.services.tryGet({ id: 'looma.vfs' });`（`readFile`、`writeFile`、`scanDirectory`；在生产包中同时受主进程工作区授权路径边界保护）
+  - 剪贴板与系统交互：外部插件直接调用标准 `navigator.clipboard` 或执行内核公开命令（`ctx.commands.execute(...)`），无需也不应直接访问内部 `DesktopBridgeToken`
+- **内置主题感知通用样式类（零 CSS 开箱美观）**：外部插件可直接复用 `.looma-btn`、`.looma-btn-primary`、`.looma-card`、`.looma-input`、`.looma-badge`，自动适配全部 18 套内置主题与用户自定义配色。
 - **通知提示**：`ctx.notifications.notify('info'|'success'|'warning'|'error', message, { detail?, durationMs? })`
 
 ---

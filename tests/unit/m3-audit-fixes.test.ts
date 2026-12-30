@@ -53,6 +53,7 @@ describe('Audit Regression Suite — Kernel, Markdown Rules, Living Widgets & Se
         apiVersion: '^1.0.0',
         kind: 'external',
         main: 'index.js',
+        capabilities: ['ui.slot'],
       },
       {
         activate(ctx) {

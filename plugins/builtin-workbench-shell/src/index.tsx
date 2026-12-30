@@ -21,7 +21,6 @@ import {
 } from 'lucide-react';
 import {
   DesktopBridgeToken,
-  ModalHostToken,
   PluginManagerToken,
   VfsServiceToken,
   WorkbenchShellToken,
@@ -85,7 +84,7 @@ function ViewMountContainer({
       sub.dispose();
       mountNode.remove();
     };
-  }, [activeProvider?.id, doc.id]);
+  }, [activeProvider, doc.id]);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -253,58 +252,92 @@ function WelcomeScreen({ ctx }: { readonly ctx: PluginContext }): React.ReactEle
           ))}
         </div>
 
-        {/* Modern Quick Theme & 6-Palette Studio Strip */}
-        <div
-          className="mt-8 flex flex-wrap items-center justify-center gap-4 rounded-full px-4 py-2"
-          style={{
-            background: 'var(--looma-bg-elevated)',
-            border: '1px solid var(--looma-border-subtle)',
-          }}
-        >
-          <div className="flex items-center gap-2">
-            {LOOMA_PALETTES.map((pal) => {
-              const selected = pal.id === currentPalette;
-              return (
-                <button
-                  key={pal.id}
-                  type="button"
-                  title={`${pal.nameZh} (${pal.name})`}
-                  onClick={() => ctx.styles.setActiveTheme(`${pal.id}.${currentMode}`)}
-                  className="h-4 w-4 rounded-full transition-transform hover:scale-125"
-                  style={{
-                    background: pal.previewAccent,
-                    boxShadow: selected
-                      ? '0 0 0 2px var(--looma-bg-elevated), 0 0 0 4px var(--looma-accent)'
-                      : 'inset 0 0 0 1px rgba(128,128,128,0.28)',
-                  }}
-                />
-              );
-            })}
-          </div>
+        {/* Modern Quick Theme & Palette Studio Strip (auto-includes third-party themes) */}
+        {(() => {
+          const allPresets = ctx.styles.getThemePresets();
+          const groups = new Map<
+            string,
+            { id: string; title: string; accent: string; presets: typeof allPresets }
+          >();
+          for (const preset of allPresets) {
+            const gKey = preset.paletteId ?? preset.id;
+            const existing = groups.get(gKey);
+            if (existing) {
+              (existing.presets as Array<(typeof allPresets)[number]>).push(preset);
+              continue;
+            }
+            const builtinMeta = LOOMA_PALETTES.find((pal) => pal.id === gKey);
+            groups.set(gKey, {
+              id: gKey,
+              title: builtinMeta ? `${builtinMeta.nameZh} (${builtinMeta.name})` : preset.name,
+              accent: builtinMeta?.previewAccent ?? preset.tokens['--looma-accent'] ?? '#5E6AD2',
+              presets: [preset],
+            });
+          }
+          const activeGroup = activePreset?.paletteId ?? activePreset?.id ?? currentPalette;
+          return (
+            <div
+              className="mt-8 flex flex-wrap items-center justify-center gap-4 rounded-full px-4 py-2"
+              style={{
+                background: 'var(--looma-bg-elevated)',
+                border: '1px solid var(--looma-border-subtle)',
+              }}
+            >
+              <div className="flex items-center gap-2">
+                {Array.from(groups.values()).map((group) => {
+                  const selected = group.id === activeGroup;
+                  const targetPreset =
+                    group.presets.find((p) => p.mode === currentMode) ?? group.presets[0];
+                  return (
+                    <button
+                      key={group.id}
+                      type="button"
+                      title={group.title}
+                      onClick={() => {
+                        if (targetPreset) ctx.styles.setActiveTheme(targetPreset.id);
+                      }}
+                      className="h-4 w-4 rounded-full transition-transform hover:scale-125"
+                      style={{
+                        background: group.accent,
+                        boxShadow: selected
+                          ? '0 0 0 2px var(--looma-bg-elevated), 0 0 0 4px var(--looma-accent)'
+                          : 'inset 0 0 0 1px rgba(128,128,128,0.28)',
+                      }}
+                    />
+                  );
+                })}
+              </div>
 
-          <div className="h-4 w-px" style={{ background: 'var(--looma-border-subtle)' }} />
+              <div className="h-4 w-px" style={{ background: 'var(--looma-border-subtle)' }} />
 
-          <div className="flex items-center gap-1">
-            {modeTabs.map((t) => {
-              const selected = t.mode === currentMode;
-              return (
-                <button
-                  key={t.mode}
-                  type="button"
-                  onClick={() => ctx.styles.setActiveTheme(`${currentPalette}.${t.mode}`)}
-                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition-colors"
-                  style={{
-                    background: selected ? 'var(--looma-accent-soft)' : 'transparent',
-                    color: selected ? 'var(--looma-accent)' : 'var(--looma-fg-secondary)',
-                  }}
-                >
-                  {t.icon}
-                  <span>{t.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
+              <div className="flex items-center gap-1">
+                {modeTabs.map((t) => {
+                  const selected = t.mode === currentMode;
+                  return (
+                    <button
+                      key={t.mode}
+                      type="button"
+                      onClick={() => {
+                        const curGrp = groups.get(activeGroup);
+                        const match = curGrp?.presets.find((p) => p.mode === t.mode);
+                        if (match) ctx.styles.setActiveTheme(match.id);
+                        else ctx.styles.setActiveTheme(`${currentPalette}.${t.mode}`);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition-colors"
+                      style={{
+                        background: selected ? 'var(--looma-accent-soft)' : 'transparent',
+                        color: selected ? 'var(--looma-accent)' : 'var(--looma-fg-secondary)',
+                      }}
+                    >
+                      {t.icon}
+                      <span>{t.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
       </div>
     </div>
   );
@@ -802,391 +835,8 @@ function DefaultWorkbenchShellView({
 
 export const plugin: IPlugin = {
   activate(ctx: PluginContext): void {
-    const openFileByPath = async (filePath: string): Promise<void> => {
-      const vfs = ctx.services.tryGet(VfsServiceToken);
-      if (!vfs) return;
-      try {
-        const payload = await vfs.readFile(filePath);
-        const parts = payload.path.split(/[\\/]/);
-        const name = parts[parts.length - 1] ?? payload.path;
-        ctx.documents.openDocument({
-          filePath: payload.path,
-          name,
-          content: payload.content,
-          eol: payload.eol,
-          mtime: payload.mtime,
-          activate: true,
-        });
-        vfs.watchFile(payload.path);
-      } catch (err) {
-        ctx.notifications.notify(
-          'error',
-          `无法打开文件：${err instanceof Error ? err.message : String(err)}`,
-          { detail: filePath },
-        );
-      }
-    };
-
-    const saveDocument = async (docId?: string, forceSaveAs = false): Promise<boolean> => {
-      const doc = docId ? ctx.documents.getDocument(docId) : ctx.documents.getActiveDocument();
-      if (!doc) return false;
-      const vfs = ctx.services.tryGet(VfsServiceToken);
-      const desktop = ctx.services.tryGet(DesktopBridgeToken);
-      const workspace = ctx.services.tryGet(WorkspaceServiceToken);
-      if (!vfs) return false;
-
-      let targetPath = forceSaveAs ? null : doc.filePath;
-      if (!targetPath) {
-        if (!desktop) return false;
-        targetPath = await desktop.saveFileAsDialog({
-          defaultName: doc.name,
-          defaultDir: workspace?.getRootDir() ?? undefined,
-        });
-        if (!targetPath) return false;
-      }
-
-      const emitBefore = await ctx.events.emit('document:save', {
-        docId: doc.id,
-        filePath: targetPath,
-      });
-      if (emitBefore.canceled) return false;
-
-      try {
-        const res = await vfs.writeFile(targetPath, doc.content, doc.eol);
-        const parts = res.path.split(/[\\/]/);
-        const name = parts[parts.length - 1] ?? doc.name;
-        ctx.documents.markSaved(doc.id, { filePath: res.path, name, mtime: res.mtime });
-        vfs.watchFile(res.path);
-        void desktop?.removeDraft(doc.id);
-        void workspace?.refresh();
-        ctx.notifications.notify('success', `已保存 ${name}`, { durationMs: 1800 });
-        return true;
-      } catch (err) {
-        ctx.notifications.notify(
-          'error',
-          `保存失败：${err instanceof Error ? err.message : String(err)}`,
-        );
-        return false;
-      }
-    };
-
-    // Core file & view commands
-    ctx.subscriptions.add(
-      ctx.commands.register(
-        {
-          id: 'file.new',
-          title: '新建 Markdown 文档',
-          category: '文件',
-          defaultKeybinding: 'CmdOrCtrl+N',
-          allowExternalDeepLink: true,
-        },
-        async () => {
-          const workspace = ctx.services.tryGet(WorkspaceServiceToken);
-          const vfs = ctx.services.tryGet(VfsServiceToken);
-          const rootDir = workspace?.getRootDir();
-          if (rootDir && vfs) {
-            try {
-              const created = await vfs.createFileInDir(rootDir);
-              ctx.documents.openDocument({
-                filePath: created.path,
-                name: created.name,
-                content: created.content,
-                eol: created.eol,
-                mtime: created.mtime,
-                activate: true,
-              });
-              vfs.watchFile(created.path);
-              await workspace?.refresh();
-              return;
-            } catch (err) {
-              ctx.notifications.notify(
-                'error',
-                `新建文件失败：${err instanceof Error ? err.message : String(err)}`,
-              );
-              return;
-            }
-          }
-          ctx.documents.createUntitled();
-        },
-        manifest.id,
-      ),
-    );
-    ctx.subscriptions.add(
-      ctx.keybindings.registerDefault('file.new', 'CmdOrCtrl+N', { pluginId: manifest.id }),
-    );
-
-    ctx.subscriptions.add(
-      ctx.commands.register(
-        { id: 'file.open', title: '打开文件…', category: '文件', defaultKeybinding: 'CmdOrCtrl+O' },
-        async () => {
-          const desktop = ctx.services.tryGet(DesktopBridgeToken);
-          const workspace = ctx.services.tryGet(WorkspaceServiceToken);
-          const paths = await desktop?.openFilesDialog(workspace?.getRootDir() ?? undefined);
-          if (!paths) return;
-          for (const p of paths) await openFileByPath(p);
-        },
-        manifest.id,
-      ),
-    );
-    ctx.subscriptions.add(
-      ctx.keybindings.registerDefault('file.open', 'CmdOrCtrl+O', { pluginId: manifest.id }),
-    );
-
-    ctx.subscriptions.add(
-      ctx.commands.register(
-        { id: 'file.openPath', title: '按路径打开文件', category: '文件' },
-        async (filePath: unknown) => {
-          if (typeof filePath === 'string' && filePath) await openFileByPath(filePath);
-        },
-        manifest.id,
-      ),
-    );
-
-    ctx.subscriptions.add(
-      ctx.commands.register(
-        {
-          id: 'file.openFromDeepLink',
-          title: '从 looma:// 协议打开文件',
-          category: '文件',
-          allowExternalDeepLink: true,
-        },
-        async (filePath: unknown) => {
-          if (typeof filePath === 'string' && filePath) await openFileByPath(filePath);
-        },
-        manifest.id,
-      ),
-    );
-
-    ctx.subscriptions.add(
-      ctx.commands.register(
-        {
-          id: 'file.save',
-          title: '保存当前文档',
-          category: '文件',
-          when: 'hasActiveDoc',
-          defaultKeybinding: 'CmdOrCtrl+S',
-        },
-        (docId?: unknown) => saveDocument(typeof docId === 'string' ? docId : undefined, false),
-        manifest.id,
-      ),
-    );
-    ctx.subscriptions.add(
-      ctx.keybindings.registerDefault('file.save', 'CmdOrCtrl+S', {
-        when: 'hasActiveDoc',
-        pluginId: manifest.id,
-      }),
-    );
-
-    ctx.subscriptions.add(
-      ctx.commands.register(
-        {
-          id: 'file.saveAs',
-          title: '另存为…',
-          category: '文件',
-          when: 'hasActiveDoc',
-          defaultKeybinding: 'CmdOrCtrl+Shift+S',
-        },
-        () => saveDocument(undefined, true),
-        manifest.id,
-      ),
-    );
-    ctx.subscriptions.add(
-      ctx.keybindings.registerDefault('file.saveAs', 'CmdOrCtrl+Shift+S', {
-        when: 'hasActiveDoc',
-        pluginId: manifest.id,
-      }),
-    );
-
-    const promptUnsavedDecision = (
-      title: string,
-      description: string,
-    ): Promise<'save' | 'discard' | 'cancel'> => {
-      const modalHost = ctx.services.tryGet(ModalHostToken);
-      if (!modalHost) return Promise.resolve('discard');
-      return new Promise((resolve) => {
-        let settled = false;
-        const finish = (choice: 'save' | 'discard' | 'cancel'): void => {
-          if (settled) return;
-          settled = true;
-          modalHost.close('modal.unsaved-confirm');
-          resolve(choice);
-        };
-        const sub = modalHost.onDidChange((active) => {
-          if (!active || active.id !== 'modal.unsaved-confirm') {
-            sub.dispose();
-            if (!settled) {
-              settled = true;
-              resolve('cancel');
-            }
-          }
-        });
-        modalHost.open({
-          id: 'modal.unsaved-confirm',
-          title,
-          width: 'sm',
-          render: () => (
-            <div className="flex flex-col gap-4 p-4 text-sm" data-looma-unsaved-dialog="true">
-              <p style={{ color: 'var(--looma-fg-secondary)' }}>{description}</p>
-              <div className="flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  data-looma-unsaved-cancel="true"
-                  onClick={() => finish('cancel')}
-                  className="rounded-lg px-3 py-1.5 text-xs font-medium hover:bg-[var(--looma-bg-hover)]"
-                  style={{
-                    border: '1px solid var(--looma-border-strong)',
-                    color: 'var(--looma-fg-secondary)',
-                  }}
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  data-looma-unsaved-discard="true"
-                  onClick={() => finish('discard')}
-                  className="rounded-lg px-3 py-1.5 text-xs font-medium"
-                  style={{
-                    background: 'rgba(220, 38, 38, 0.12)',
-                    color: 'var(--looma-danger, #DC2626)',
-                    border: '1px solid rgba(220, 38, 38, 0.35)',
-                  }}
-                >
-                  不保存
-                </button>
-                <button
-                  type="button"
-                  data-looma-unsaved-save="true"
-                  onClick={() => finish('save')}
-                  className="rounded-lg px-3.5 py-1.5 text-xs font-medium"
-                  style={{
-                    background: 'var(--looma-accent)',
-                    color: 'var(--looma-accent-fg)',
-                  }}
-                >
-                  保存
-                </button>
-              </div>
-            </div>
-          ),
-        });
-      });
-    };
-
-    const closeDocumentSafe = async (docId?: string, force = false): Promise<boolean> => {
-      const doc =
-        typeof docId === 'string'
-          ? ctx.documents.getDocument(docId)
-          : ctx.documents.getActiveDocument();
-      if (!doc) return true;
-
-      if (doc.dirty && !force) {
-        const decision = await promptUnsavedDecision(
-          '保存未保存的修改？',
-          `文档「${doc.name}」包含尚未保存的更改。如果直接关闭，这些修改将会丢失。`,
-        );
-        if (decision === 'cancel') return false;
-        if (decision === 'save') {
-          const saved = await saveDocument(doc.id, false);
-          if (!saved) return false;
-        }
-      }
-
-      const vfs = ctx.services.tryGet(VfsServiceToken);
-      const desktop = ctx.services.tryGet(DesktopBridgeToken);
-      if (doc.filePath) vfs?.unwatchFile(doc.filePath);
-      void desktop?.removeDraft(doc.id);
-      ctx.documents.closeDocument(doc.id);
-      return true;
-    };
-
-    ctx.subscriptions.add(
-      ctx.commands.register(
-        {
-          id: 'app.confirmCloseDirtyDocs',
-          title: '关闭窗口前确认未保存文档',
-          category: '文件',
-        },
-        async () => {
-          const dirtyDocs = ctx.documents.listDocuments().filter((d) => d.dirty);
-          if (dirtyDocs.length === 0) return true;
-          const names = dirtyDocs.map((d) => `「${d.name}」`).join('、');
-          const decision = await promptUnsavedDecision(
-            '退出前保存修改？',
-            `共有 ${dirtyDocs.length} 份文档有未保存修改（${names}）。是否在退出前保存？`,
-          );
-          if (decision === 'cancel') return false;
-          if (decision === 'save') {
-            for (const d of dirtyDocs) {
-              const saved = await saveDocument(d.id, false);
-              if (!saved) return false;
-            }
-          } else {
-            const desktop = ctx.services.tryGet(DesktopBridgeToken);
-            for (const d of dirtyDocs) {
-              await desktop?.removeDraft(d.id);
-            }
-          }
-          return true;
-        },
-        manifest.id,
-      ),
-    );
-
-    ctx.subscriptions.add(
-      ctx.commands.register(
-        {
-          id: 'file.close',
-          title: '关闭当前文档',
-          category: '文件',
-          when: 'hasActiveDoc',
-          defaultKeybinding: 'CmdOrCtrl+W',
-        },
-        (docId?: unknown, opts?: unknown) => {
-          const force = Boolean(
-            opts && typeof opts === 'object' && (opts as { force?: boolean }).force,
-          );
-          return closeDocumentSafe(typeof docId === 'string' ? docId : undefined, force);
-        },
-        manifest.id,
-      ),
-    );
-    ctx.subscriptions.add(
-      ctx.keybindings.registerDefault('file.close', 'CmdOrCtrl+W', {
-        when: 'hasActiveDoc',
-        pluginId: manifest.id,
-      }),
-    );
-
-    ctx.subscriptions.add(
-      ctx.commands.register(
-        {
-          id: 'file.reload',
-          title: '从磁盘重新加载当前文档',
-          category: '文件',
-          when: 'hasActiveDoc',
-          defaultKeybinding: 'F5',
-        },
-        async (docId?: unknown) => {
-          const doc =
-            typeof docId === 'string'
-              ? ctx.documents.getDocument(docId)
-              : ctx.documents.getActiveDocument();
-          const vfs = ctx.services.tryGet(VfsServiceToken);
-          if (!doc?.filePath || !vfs) return;
-          const payload = await vfs.readFile(doc.filePath);
-          ctx.documents.reloadContent(doc.id, payload.content, payload.eol, payload.mtime);
-          ctx.notifications.notify('info', `已重新加载 ${doc.name}`);
-        },
-        manifest.id,
-      ),
-    );
-    ctx.subscriptions.add(
-      ctx.keybindings.registerDefault('file.reload', 'F5', {
-        when: 'hasActiveDoc',
-        pluginId: manifest.id,
-      }),
-    );
-
+    // Pure UI Shell plugin: all headless document commands (file.new/open/save/close/reload,
+    // unsaved close prompt, devtools & input context menu) live in `builtin.document-commands`.
     ctx.subscriptions.add(
       ctx.commands.register(
         {
@@ -1210,24 +860,6 @@ export const plugin: IPlugin = {
       }),
     );
 
-    ctx.subscriptions.add(
-      ctx.commands.register(
-        {
-          id: 'app.toggleDevTools',
-          title: '切换开发者工具',
-          category: '开发',
-          defaultKeybinding: 'CmdOrCtrl+Shift+D',
-        },
-        () => ctx.services.tryGet(DesktopBridgeToken)?.toggleDevTools(),
-        manifest.id,
-      ),
-    );
-    ctx.subscriptions.add(
-      ctx.keybindings.registerDefault('app.toggleDevTools', 'CmdOrCtrl+Shift+D', {
-        pluginId: manifest.id,
-      }),
-    );
-
     const shell: IWorkbenchShell = {
       id: 'builtin.workbench-shell',
       displayName: 'Looma 默认工作台',
@@ -1239,120 +871,6 @@ export const plugin: IPlugin = {
       ctx.services.register(WorkbenchShellToken, shell, {
         pluginId: manifest.id,
         priority: 0,
-      }),
-    );
-
-    // Universal fallback context menu for all text inputs & textareas (Find, Rename, Settings)
-    const setNativeInputValue = (
-      el: HTMLInputElement | HTMLTextAreaElement,
-      nextValue: string,
-      caretPos: number,
-    ): void => {
-      const proto =
-        el instanceof HTMLTextAreaElement
-          ? HTMLTextAreaElement.prototype
-          : HTMLInputElement.prototype;
-      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-      if (setter) setter.call(el, nextValue);
-      else el.value = nextValue;
-      el.setSelectionRange(caretPos, caretPos);
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      el.focus();
-    };
-
-    const readClip = async (): Promise<string> => {
-      const desktop = ctx.services.tryGet(DesktopBridgeToken);
-      if (desktop) return desktop.readClipboardText();
-      if (typeof navigator !== 'undefined' && navigator.clipboard) {
-        return navigator.clipboard.readText();
-      }
-      return '';
-    };
-
-    const writeClip = async (text: string): Promise<void> => {
-      const desktop = ctx.services.tryGet(DesktopBridgeToken);
-      if (desktop) await desktop.writeClipboardText(text);
-      else if (typeof navigator !== 'undefined' && navigator.clipboard) {
-        await navigator.clipboard.writeText(text);
-      }
-    };
-
-    ctx.subscriptions.add(
-      ctx.contextMenu.registerItem({
-        id: 'shell.input.cut',
-        menuId: 'input',
-        pluginId: manifest.id,
-        label: '剪切',
-        shortcut: 'Ctrl+X',
-        group: '10.clipboard',
-        order: 10,
-        isEnabled: (t) => Boolean(t.hasSelection) && !t.readOnly,
-        action: async (t) => {
-          const el = t.element as HTMLInputElement | HTMLTextAreaElement | undefined;
-          if (!el) return;
-          const start = el.selectionStart ?? 0;
-          const end = el.selectionEnd ?? 0;
-          if (start === end) return;
-          await writeClip(el.value.slice(start, end));
-          setNativeInputValue(el, el.value.slice(0, start) + el.value.slice(end), start);
-        },
-      }),
-    );
-    ctx.subscriptions.add(
-      ctx.contextMenu.registerItem({
-        id: 'shell.input.copy',
-        menuId: 'input',
-        pluginId: manifest.id,
-        label: '复制',
-        shortcut: 'Ctrl+C',
-        group: '10.clipboard',
-        order: 20,
-        isEnabled: (t) => Boolean(t.hasSelection),
-        action: async (t) => {
-          const text = String(t.selectedText ?? '');
-          if (text) await writeClip(text);
-        },
-      }),
-    );
-    ctx.subscriptions.add(
-      ctx.contextMenu.registerItem({
-        id: 'shell.input.paste',
-        menuId: 'input',
-        pluginId: manifest.id,
-        label: '粘贴',
-        shortcut: 'Ctrl+V',
-        group: '10.clipboard',
-        order: 30,
-        isEnabled: (t) => !t.readOnly,
-        action: async (t) => {
-          const el = t.element as HTMLInputElement | HTMLTextAreaElement | undefined;
-          if (!el) return;
-          const text = await readClip();
-          if (!text) return;
-          const start = el.selectionStart ?? el.value.length;
-          const end = el.selectionEnd ?? start;
-          setNativeInputValue(
-            el,
-            el.value.slice(0, start) + text + el.value.slice(end),
-            start + text.length,
-          );
-        },
-      }),
-    );
-    ctx.subscriptions.add(
-      ctx.contextMenu.registerItem({
-        id: 'shell.input.selectAll',
-        menuId: 'input',
-        pluginId: manifest.id,
-        label: '全选',
-        shortcut: 'Ctrl+A',
-        group: '20.select',
-        order: 10,
-        action: (t) => {
-          const el = t.element as HTMLInputElement | HTMLTextAreaElement | undefined;
-          el?.focus();
-          el?.select();
-        },
       }),
     );
   },

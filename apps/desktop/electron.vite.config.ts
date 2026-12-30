@@ -16,9 +16,9 @@ const workspaceAlias = {
 };
 
 const PROD_CSP =
-  "default-src 'self'; script-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self';";
+  "default-src 'self'; script-src 'self' blob: looma-plugin:; style-src 'self' 'unsafe-inline' looma-plugin:; img-src 'self' data: blob: looma-plugin: https: http:; font-src 'self' data: looma-plugin:; connect-src 'self' looma-plugin:;";
 const DEV_CSP =
-  "default-src 'self'; script-src 'self' blob: 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self' ws: http: https:;";
+  "default-src 'self'; script-src 'self' blob: looma-plugin: 'unsafe-inline'; style-src 'self' 'unsafe-inline' looma-plugin:; img-src 'self' data: blob: looma-plugin: https: http:; font-src 'self' data: looma-plugin:; connect-src 'self' looma-plugin: ws: http: https:;";
 
 const cspHtmlPlugin = {
   name: 'looma-csp-mode',

@@ -53,8 +53,13 @@ class ShellErrorBoundary extends React.Component<BoundaryProps, BoundaryState> {
 }
 
 function eventToCombo(e: KeyboardEvent): string | null {
-  const key = e.key;
+  let key = e.key;
   if (key === 'Control' || key === 'Shift' || key === 'Alt' || key === 'Meta') return null;
+  // On macOS, Alt+<letter/digit> emits accented characters (e.g. Alt+A -> 'å'); recover physical ASCII key from e.code (Fixes B-16)
+  if (e.altKey) {
+    if (/^Key[A-Z]$/.test(e.code)) key = e.code.slice(3).toLowerCase();
+    else if (/^Digit[0-9]$/.test(e.code)) key = e.code.slice(5);
+  }
   const parts: string[] = [];
   if (e.ctrlKey || e.metaKey) parts.push('ctrl');
   if (e.altKey) parts.push('alt');
@@ -280,11 +285,20 @@ const ActiveShellLayer = React.memo(function ActiveShellLayer({
   );
 
   if (!active) {
+    const tr = (k: string, fb: string): string => {
+      const v = kernel.i18n.t(k);
+      return v === k ? fb : v;
+    };
     return (
       <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-8 text-center">
-        <div className="text-lg font-semibold">Looma 安全回退提示</div>
+        <div className="text-lg font-semibold">
+          {tr('shell.fallback.title', 'Looma 安全回退提示')}
+        </div>
         <div className="text-sm opacity-70">
-          当前没有活跃的 IWorkbenchShell 插件，请检查插件配置或启用默认外壳。
+          {tr(
+            'shell.fallback.desc',
+            '当前没有活跃的 IWorkbenchShell 插件，请检查插件配置或启用默认外壳。',
+          )}
         </div>
       </div>
     );

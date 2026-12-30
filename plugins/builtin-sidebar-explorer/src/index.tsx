@@ -19,6 +19,7 @@ import {
 import {
   DesktopBridgeToken,
   extractHeadings,
+  normalizePathKey,
   toDisposable,
   VfsServiceToken,
   WorkspaceServiceToken,
@@ -90,7 +91,8 @@ class WorkspaceServiceImpl implements IWorkspaceService {
     const vfs = this.ctx.services.tryGet(VfsServiceToken);
     if (!this.rootDir || !vfs) return;
     try {
-      const scan = await vfs.scanDirectory(this.rootDir);
+      const extraExtensions = this.ctx.views.list().flatMap((p) => p.supportedExtensions);
+      const scan = await vfs.scanDirectory(this.rootDir, { extraExtensions });
       this.rootName = scan.name;
       this.tree = scan.children;
       this.truncated = scan.truncated;
@@ -142,7 +144,7 @@ class WorkspaceServiceImpl implements IWorkspaceService {
 }
 
 function normPath(p: string | null | undefined): string {
-  return (p ?? '').replace(/[\\/]+/g, '/').toLowerCase();
+  return p ? normalizePathKey(p) : '';
 }
 
 function filterTreeNodes(nodes: ReadonlyArray<VfsTreeNode>, q: string): VfsTreeNode[] {
@@ -1452,6 +1454,15 @@ export const plugin: IPlugin = {
             if (closed === false) break;
           }
         },
+      }),
+    );
+
+    // F11: Refresh folder tree automatically whenever a custom IViewProvider registers new file extensions
+    ctx.subscriptions.add(
+      ctx.views.onDidChange(() => {
+        if (workspace.getRootDir()) {
+          void workspace.refresh();
+        }
       }),
     );
   },

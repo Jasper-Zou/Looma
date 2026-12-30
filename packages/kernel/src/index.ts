@@ -19,4 +19,5 @@ export * from './profile-service.ts';
 export * from './deep-link-service.ts';
 export * from './support-services.ts';
 export * from './plugin-manager.ts';
+export * from './capability-guard.ts';
 export * from './kernel.ts';

@@ -824,9 +824,9 @@ test.describe('Audit Regression E2E Suite — Real Electron P0/P1/P2 Verificatio
         path.resolve(ROOT_DIR, 'apps/desktop/out/renderer/index.html'),
         'utf8',
       );
-      expect(builtHtml).toContain("script-src 'self' blob:;");
-      expect(builtHtml).not.toContain("script-src 'self' blob: 'unsafe-inline'");
-      expect(builtHtml).toContain("connect-src 'self';");
+      expect(builtHtml).toContain("script-src 'self' blob: looma-plugin:;");
+      expect(builtHtml).not.toContain("script-src 'self' blob: looma-plugin: 'unsafe-inline'");
+      expect(builtHtml).toContain("connect-src 'self' looma-plugin:;");
 
       // 2. B-02: Command Palette sees & executes fmt.bold after stealing focus from CM6
       await page.evaluate(async () => {
@@ -1230,6 +1230,198 @@ test.describe('Audit Regression E2E Suite — Real Electron P0/P1/P2 Verificatio
         return k.documents.getDocument(id)?.content ?? '';
       }, docB06Id);
       expect(afterUndo).toBe('FreshDiskContent');
+    });
+
+    test('Phase 3 Architecture & V1.1: looma-plugin:// multi-file ESM import, stateful __loomaMount, headless document-commands without default shell, Zen scrollbar & B-12 Replace', async () => {
+      // 1. Multi-file external ESM plugin loaded via `looma-plugin://` importing `./helper.js`
+      //    PLUS stateful `{ key, __loomaMount }` preserving DOM node identity across re-renders!
+      const multiDir = path.join(tmpRoot, 'multi-esm-plugin');
+      fs.mkdirSync(multiDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(multiDir, 'manifest.json'),
+        JSON.stringify(
+          {
+            id: 'community.multi-esm-test',
+            name: 'Multi-File ESM Test Plugin',
+            version: '1.0.0',
+            apiVersion: '^1.0.0',
+            kind: 'external',
+            main: 'index.js',
+            capabilities: ['ui.slot'],
+          },
+          null,
+          2,
+        ),
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(multiDir, 'helper.js'),
+        "export function getHelperTag() { return 'MULTI_ESM_OK'; }\n",
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(multiDir, 'index.js'),
+        `import { getHelperTag } from './helper.js';
+let mountCalls = 0;
+export default {
+  activate(ctx) {
+    ctx.subscriptions.add(
+      ctx.slots.register({
+        id: 'multi.esm.badge',
+        slot: 'statusbar.right',
+        pluginId: ctx.manifest.id,
+        order: 99,
+        render: () => ({
+          key: 'multi-esm-stateful',
+          __loomaMount(container) {
+            mountCalls++;
+            const span = document.createElement('span');
+            span.setAttribute('data-multi-esm-badge', String(mountCalls));
+            span.textContent = getHelperTag();
+            container.appendChild(span);
+            return () => span.remove();
+          },
+        }),
+      }),
+    );
+  },
+};
+`,
+        'utf8',
+      );
+
+      await page.evaluate(async (dir) => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              commands: { execute: (id: string, ...args: unknown[]) => Promise<unknown> };
+            };
+          }
+        ).__loomaKernel;
+        await k.commands.execute('plugins.loadExternalDir', dir);
+      }, multiDir);
+
+      const multiBadge = page.locator('[data-multi-esm-badge]');
+      await expect(multiBadge).toHaveText('MULTI_ESM_OK');
+      expect(await multiBadge.getAttribute('data-multi-esm-badge')).toBe('1');
+
+      // 2. B-12: Replace `foo` -> `foobar` twice advances past newly inserted occurrence cleanly
+      await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              documents: {
+                openDocument: (i: {
+                  filePath: null;
+                  name: string;
+                  content: string;
+                  activate: true;
+                }) => void;
+              };
+              commands: { execute: (id: string) => Promise<unknown> };
+            };
+          }
+        ).__loomaKernel;
+        k.documents.openDocument({
+          filePath: null,
+          name: 'b12.md',
+          content: 'foo foo',
+          activate: true,
+        });
+        await k.commands.execute('view.mode.live');
+        await k.commands.execute('edit.replace');
+      });
+
+      const findBar = page.locator('[data-looma-find-bar="true"]');
+      await expect(findBar).toBeVisible();
+      await findBar.locator('input').nth(0).fill('foo');
+      await findBar.locator('input').nth(1).fill('foobar');
+      const replaceBtn = findBar.locator('button', { hasText: /^替换$|^Replace$/ });
+      await replaceBtn.click();
+      await replaceBtn.click();
+
+      const afterB12 = await page.evaluate(() => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              documents: { getActiveDocument: () => { content: string } | undefined };
+            };
+          }
+        ).__loomaKernel;
+        return k.documents.getActiveDocument()?.content ?? '';
+      });
+      expect(afterB12).toBe('foobar foobar');
+      await page.keyboard.press('Escape');
+
+      // 3. Headless `builtin.document-commands` survives disabling `builtin.workbench-shell` while Zen shell is active,
+      //    AND Zen shell keeps CM6 scroller at full window width (scrollbar at right edge)!
+      await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              plugins: {
+                activate: (id: string) => Promise<boolean>;
+                deactivate: (id: string) => Promise<void>;
+              };
+            };
+          }
+        ).__loomaKernel;
+        await k.plugins.activate('example.shell-zen');
+        await k.plugins.deactivate('builtin.workbench-shell');
+      });
+      await expect(page.locator('[data-looma-shell="zen"]')).toBeVisible();
+
+      // Verify file.new still works even with builtin.workbench-shell completely deactivated!
+      const countBeforeNew = await page.evaluate(() => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: { documents: { listDocuments: () => unknown[] } };
+          }
+        ).__loomaKernel;
+        return k.documents.listDocuments().length;
+      });
+      await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: { commands: { execute: (id: string) => Promise<unknown> } };
+          }
+        ).__loomaKernel;
+        await k.commands.execute('file.new');
+      });
+      const zenCheck = await page.evaluate(() => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: { documents: { listDocuments: () => unknown[] } };
+          }
+        ).__loomaKernel;
+        const scroller = document.querySelector<HTMLElement>('.cm-scroller');
+        const rect = scroller?.getBoundingClientRect();
+        return {
+          docCount: k.documents.listDocuments().length,
+          scrollerRightDelta: rect ? Math.abs(window.innerWidth - rect.right) : 999,
+        };
+      });
+      expect(zenCheck.docCount).toBe(countBeforeNew + 1);
+      expect(zenCheck.scrollerRightDelta).toBeLessThanOrEqual(4);
+
+      // Restore default shell cleanly
+      await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              plugins: {
+                activate: (id: string) => Promise<boolean>;
+                deactivate: (id: string) => Promise<void>;
+                unregisterPlugin: (id: string) => Promise<void>;
+              };
+            };
+          }
+        ).__loomaKernel;
+        await k.plugins.activate('builtin.workbench-shell');
+        await k.plugins.deactivate('example.shell-zen');
+        await k.plugins.unregisterPlugin('community.multi-esm-test');
+      });
+      await expect(page.locator('[data-looma-shell="default"]')).toBeVisible();
     });
   });
 });

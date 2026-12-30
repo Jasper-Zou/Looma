@@ -17,6 +17,8 @@ export interface ExternalPluginScanItem {
   readonly sourceDir: string;
   readonly manifest: PluginManifest;
   readonly entryPath: string;
+  /** Optional `looma-plugin://` protocol URL enabling native multi-file ESM relative imports. */
+  readonly entryUrl?: string;
   readonly stylePath?: string;
 }
 

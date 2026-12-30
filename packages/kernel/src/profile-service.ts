@@ -67,7 +67,7 @@ export class ProfileService implements IProfileService {
     }
 
     const pm = this.getPluginManager();
-    for (const [pluginId, shouldEnable] of Object.entries(profile.enabledPlugins)) {
+    for (const [pluginId, shouldEnable] of Object.entries(profile.enabledPlugins ?? {})) {
       const info = pm.getPluginInfo(pluginId);
       if (!info) continue;
       if (shouldEnable && info.status !== 'active') {
@@ -77,12 +77,12 @@ export class ProfileService implements IProfileService {
       }
     }
 
-    this.services.pin(WorkbenchShellToken, profile.pinnedShellPluginId);
+    this.services.pin(WorkbenchShellToken, profile.pinnedShellPluginId ?? null);
     this.layout.applyBlueprint(profile.layout);
     if (profile.activeThemeId) {
       this.styles.setActiveTheme(profile.activeThemeId);
     }
-    this.styles.setUserOverrides(profile.styleOverrides);
+    this.styles.setUserOverrides(profile.styleOverrides ?? {});
     this.notify();
   }
 
@@ -96,16 +96,49 @@ export class ProfileService implements IProfileService {
 
   importProfileJson(json: string): WorkspaceProfile {
     const parsed = JSON.parse(json) as unknown;
+    if (!parsed || typeof parsed !== 'object') {
+      throw new Error('Invalid WorkspaceProfile JSON');
+    }
+    const raw = parsed as Partial<WorkspaceProfile>;
     if (
-      !parsed ||
-      typeof parsed !== 'object' ||
-      typeof (parsed as WorkspaceProfile).id !== 'string' ||
-      typeof (parsed as WorkspaceProfile).name !== 'string' ||
-      !(parsed as WorkspaceProfile).layout
+      typeof raw.id !== 'string' ||
+      !raw.id.trim() ||
+      typeof raw.name !== 'string' ||
+      !raw.name.trim() ||
+      !raw.layout ||
+      typeof raw.layout !== 'object' ||
+      !raw.layout.regions ||
+      typeof raw.layout.regions !== 'object'
     ) {
       throw new Error('Invalid WorkspaceProfile JSON');
     }
-    const profile = structuredClone(parsed as WorkspaceProfile);
+
+    const enabledPlugins: Record<string, boolean> = {};
+    if (raw.enabledPlugins && typeof raw.enabledPlugins === 'object') {
+      for (const [k, v] of Object.entries(raw.enabledPlugins)) {
+        if (typeof v === 'boolean') enabledPlugins[k] = v;
+      }
+    }
+
+    const styleOverrides: Record<string, string> = {};
+    if (raw.styleOverrides && typeof raw.styleOverrides === 'object') {
+      for (const [k, v] of Object.entries(raw.styleOverrides)) {
+        if (typeof v === 'string') styleOverrides[k] = v;
+      }
+    }
+
+    const profile: WorkspaceProfile = {
+      id: raw.id.trim(),
+      name: raw.name.trim(),
+      description: typeof raw.description === 'string' ? raw.description : undefined,
+      version: 1,
+      pinnedShellPluginId:
+        typeof raw.pinnedShellPluginId === 'string' ? raw.pinnedShellPluginId : null,
+      layout: structuredClone(raw.layout),
+      activeThemeId: typeof raw.activeThemeId === 'string' ? raw.activeThemeId : null,
+      styleOverrides,
+      enabledPlugins,
+    };
     this.saveProfile(profile);
     return profile;
   }
