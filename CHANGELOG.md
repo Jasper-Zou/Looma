@@ -4,6 +4,34 @@ All notable changes to **Looma** are documented in this file. This project adher
 
 ---
 
+## [1.1.0] - 2026-12-30
+
+Official GitHub Plugin Marketplace, strict source-line split-screen scroll & preview-editor foundation, Windows taskbar icon & file-association fixes, and full two-round security/adversarial audit closure (89 unit tests + 5 official plugin tests + 19 real Electron E2E tests).
+
+### Official GitHub Plugin Marketplace (`official.marketplace`)
+
+- **All-is-Plugin Marketplace Architecture**: Built as a default-enabled official plugin contributing the Marketplace tab (`plugin-manager.tab`), `Ctrl+Shift+M` command, and Mirror/Source settings; disabling `official.marketplace` immediately returns Looma to 100% pure offline local mode.
+- **Zero-Dependency Secure ZIP Installer & Atomic Swap**: Pure Node ZIP parser with IEEE CRC-32, SHA-256 verification inside the mirror fallback loop (auto-falling back to GitHub origin if a mirror returns bad/hijacked payloads), Zip-Slip / POSIX symlink / 20 MB ZIP-bomb protection, macOS Finder `__MACOSX/` & `._*` metadata skipping, SemVer 2.0.0 prerelease comparison, atomic backup swap, automatic rollback on activation failure, and `looma-plugin://local/<id>/~g<N>/...` generational cache busting for zero-restart multi-file ESM hot updates.
+- **Defense-in-Depth Security Hardening**:
+  - Manual per-hop HTTPS redirect validation (max 5 hops) blocking HTTPS→HTTP downgrades and SSRF to loopback, unspecified (`0.0.0.0` / `[::]`), RFC 1918/CGNAT/link-local IPv4, and IPv6 ULA/link-local/`::ffff:*` addresses while allowing all public hostnames (including `fc*`/`fd*` domains).
+  - Strict `expectedVersion` and `expectedCapabilities` enforcement on install/update, unified permission consent with `+ New` permission highlights across single install, batch **Update All**, and 2-step **Local `.zip` Import** (in-memory inspect → user consent → TOCTOU SHA-256 & capability re-check).
+  - Strict plugin ID allowlist blocking `.staging`, dot-prefixed/suffixed IDs, `..`, and Windows reserved device names (`CON`, `NUL`, `COM1`, etc.); cross-`sourceDir` same-ID conflict resolution; offline uninstall directly from the **Installed** tab.
+- **Decoupled Companion Ecosystem Repositories**:
+  - `Jasper-Zou/looma-registry`: Static `registry.json` index with zero-dependency CI PR validator enforcing official-namespace whitelisting, cumulative 20 MB ZIP bomb protection, `manifest.main`/`styles`/`apiVersion` checks, and manual per-hop HTTPS/anti-SSRF validation.
+  - `Jasper-Zou/looma-official-plugins`: Hosts Looma's first high-frequency official plugin **`official.split-scroll-sync` v1.0.1**, installable in one click from the in-app Marketplace.
+
+### Split-Screen Strict Source-Line Alignment & Future Preview Editor Base
+
+- **Full Block-Level Source Line Map**: Annotated every rendered Markdown block (`h1`–`h6`, `p`, `li` including multi-level nested lists & code blocks inside lists, `tr` table header/rows, `pre`, `blockquote`, `hr`, block HTML, YAML Frontmatter, and 1-based GFM footnotes) with exact `[data-looma-line, data-looma-line-end]` attributes and cached leaf node lookup.
+- **Public `ISplitScrollBridge` & `IPreviewPaneProvider` SDK Contracts**: Exposed strict line-metric queries, bidirectional scroll/click/navigate hooks with per-`docId` isolation, `activeEditingPane` tracking (preserving editor focus across `Live ↔ Split` switches), smart 3-state Outline routing (always jumps active editing pane, or both panes when idle), and a capability-guarded `PreviewPaneProviderToken` slot ready for future WYSIWYG preview-side live editing with UTF-16 surrogate-safe `computeMinimalDiff`.
+- **Full Plugin Bilingual Support**: Extended Command Palette, Keybindings Manager, and Settings Center (including select dropdown options) to resolve plugin-registered `ctx.i18n` locale overlays seamlessly in `zh-CN` and `en-US`.
+
+### Windows Desktop Polish
+
+- **Taskbar Icon Spec Fix**: Encoded `16px–128px` ICO frames as de-premultiplied 32-bit BGRA DIB + 1bpp AND masks (keeping 256px PNG) per Microsoft ICO spec, and added explicit `nativeImage` window icon + isolated `AppUserModelID` (`com.looma.editor` / `.portable` / `.dev`) and dedicated `Looma.Markdown` ProgID to eliminate blank taskbar icons and duplicate "Open With" entries.
+
+---
+
 ## [1.0.1] - 2026-12-30
 
 Comprehensive security, performance, reliability, and V1.1 Plugin Marketplace readiness release following full architecture audit and verification (73 unit tests + 17 real Electron E2E tests).
