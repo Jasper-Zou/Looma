@@ -89,6 +89,7 @@ export class LoomaKernel {
   readonly profiles: ProfileService;
   readonly plugins: PluginManager;
   private readonly docContextSub: { dispose(): void };
+  private readonly shellFaultResetSub: { dispose(): void };
 
   constructor(options: KernelOptions = {}) {
     this.services = new ServiceRegistry();
@@ -183,6 +184,15 @@ export class LoomaKernel {
     };
     syncDocumentContext();
     this.docContextSub = this.documents.onDidChange(syncDocumentContext);
+    // B-08: Automatically clear shell circuit-breaker fault when a fixed shell plugin activates / hot-reloads
+    this.shellFaultResetSub = this.events.onAfter<{ pluginId?: string }>(
+      'plugin:activated',
+      (payload) => {
+        if (payload?.pluginId) {
+          this.shellHost.clearShellFault(payload.pluginId);
+        }
+      },
+    );
   }
 
   private createPluginContext(
@@ -219,6 +229,7 @@ export class LoomaKernel {
 
   dispose(): void {
     this.docContextSub.dispose();
+    this.shellFaultResetSub.dispose();
     this.slots.dispose();
     this.shellHost.dispose();
   }

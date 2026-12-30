@@ -36,6 +36,8 @@ export interface SketchBoardHandle {
   readonly element: HTMLElement;
   loadSketch(sketch: SketchDocument): void;
   getSketch(): SketchDocument;
+  /** True once user has drawn, cleared, or undone locally (B-11: prevents late async load clobbering edits). */
+  hasLocalEdits(): boolean;
   dispose(): void;
 }
 
@@ -300,7 +302,13 @@ export function createSketchBoardDOM(opts: SketchBoardOptions): SketchBoardHandl
     }, 350);
   };
 
+  let hasUserEdited = false;
+  let activePenPoints: Array<[number, number]> | null = null;
+  let activePenPathEl: SVGPathElement | null = null;
+  let activePenD = '';
+
   const commitElements = (nextElements: SketchElement[]): void => {
+    hasUserEdited = true;
     undoStack.push([...sketch.elements]);
     if (undoStack.length > 60) undoStack.shift();
     redoStack = [];
@@ -477,15 +485,26 @@ export function createSketchBoardDOM(opts: SketchBoardOptions): SketchBoardHandl
     }
 
     const id = `el-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    hasUserEdited = true;
     if (activeTool === 'pen') {
+      activePenPoints = [[x, y]];
+      activePenD = `M ${x} ${y}`;
       draftEl = {
         id,
         type: 'pen',
         color: activeColor,
         strokeWidth: activeWidth,
-        points: [[x, y]],
+        points: activePenPoints,
       };
+      // Render base once and append a dedicated live <path> mutated in O(1) on pointermove
+      renderSvg();
+      const children = svg.children;
+      const last = children.length > 0 ? children[children.length - 1] : null;
+      activePenPathEl = last instanceof SVGPathElement ? last : null;
+      return;
     } else {
+      activePenPoints = null;
+      activePenPathEl = null;
       draftEl = {
         id,
         type: activeTool,
@@ -504,18 +523,30 @@ export function createSketchBoardDOM(opts: SketchBoardOptions): SketchBoardHandl
     if (!draftEl) return;
     e.preventDefault();
     const [x, y] = toSvgCoords(e);
-    if (draftEl.type === 'pen') {
-      draftEl = { ...draftEl, points: [...(draftEl.points ?? []), [x, y]] };
-    } else {
-      draftEl = { ...draftEl, x2: x, y2: y };
+    if (draftEl.type === 'pen' && activePenPoints) {
+      activePenPoints.push([x, y]);
+      activePenD += ` L ${x} ${y}`;
+      if (activePenPathEl) {
+        activePenPathEl.setAttribute('d', activePenD);
+      } else {
+        renderSvg();
+      }
+      return;
     }
+    draftEl = { ...draftEl, x2: x, y2: y };
     renderSvg();
   };
 
   const finishStroke = (): void => {
     if (!draftEl) return;
-    const finalized = draftEl;
+    const finalized: SketchElement =
+      draftEl.type === 'pen' && activePenPoints
+        ? { ...draftEl, points: [...activePenPoints] }
+        : draftEl;
     draftEl = null;
+    activePenPoints = null;
+    activePenPathEl = null;
+    activePenD = '';
     commitElements([...sketch.elements, finalized]);
   };
 
@@ -556,6 +587,7 @@ export function createSketchBoardDOM(opts: SketchBoardOptions): SketchBoardHandl
       renderSvg();
     },
     getSketch: () => sketch,
+    hasLocalEdits: () => hasUserEdited,
     dispose,
   };
 }

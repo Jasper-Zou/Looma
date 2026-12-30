@@ -4,6 +4,7 @@ import {
   StateField,
   type EditorState,
   type Extension,
+  type Text,
 } from '@codemirror/state';
 import {
   Decoration,
@@ -175,21 +176,31 @@ class PluginBlockWidget extends WidgetType {
     });
     wrapper.appendChild(sourceBtn);
 
-    const rendered = this.resolved.provider.render({
-      match: this.resolved.match,
-      docId: this.docId,
-      docPath: this.docPath,
-      commit: (changes) => {
-        this.ctx.docExtensions.dispatchTransaction({
-          docId: this.docId,
-          changes,
-          origin: `plugin:${this.resolved.provider.pluginId}`,
-          addToHistory: true,
-        });
-      },
-      executeCommand: (cmdId, ...args) => this.ctx.commands.execute(cmdId, ...args),
-      toggleSource: () => this.onToggleSource(this.resolved.match.from, this.resolved.match.to),
-    });
+    let rendered: unknown = null;
+    try {
+      rendered = this.resolved.provider.render({
+        match: this.resolved.match,
+        docId: this.docId,
+        docPath: this.docPath,
+        commit: (changes) => {
+          this.ctx.docExtensions.dispatchTransaction({
+            docId: this.docId,
+            changes,
+            origin: `plugin:${this.resolved.provider.pluginId}`,
+            addToHistory: true,
+          });
+        },
+        executeCommand: (cmdId, ...args) => this.ctx.commands.execute(cmdId, ...args),
+        toggleSource: () => this.onToggleSource(this.resolved.match.from, this.resolved.match.to),
+      });
+    } catch (err) {
+      // B-09: Isolate crashing third-party block widgets so CM6 never breaks
+      const errBox = document.createElement('div');
+      errBox.className = 'p-3 text-xs';
+      errBox.style.color = 'var(--looma-danger, #DC2626)';
+      errBox.textContent = `Widget "${this.resolved.provider.id}" error: ${err instanceof Error ? err.message : String(err)}`;
+      rendered = errBox;
+    }
 
     if (rendered instanceof HTMLElement) {
       wrapper.appendChild(rendered);
@@ -232,28 +243,75 @@ class PluginInlineWidget extends WidgetType {
     const span = document.createElement('span');
     span.className = 'inline-flex align-middle';
     span.setAttribute('data-looma-inline-widget', this.resolved.provider.id);
-    const rendered = this.resolved.provider.render({
-      match: this.resolved.match,
-      docId: this.docId,
-      commit: (changes) => {
-        this.ctx.docExtensions.dispatchTransaction({
-          docId: this.docId,
-          changes,
-          origin: `plugin:${this.resolved.provider.pluginId}`,
-          addToHistory: true,
-        });
-      },
-      executeCommand: (cmdId, ...args) => this.ctx.commands.execute(cmdId, ...args),
-    });
+    let rendered: unknown = null;
+    try {
+      rendered = this.resolved.provider.render({
+        match: this.resolved.match,
+        docId: this.docId,
+        commit: (changes) => {
+          this.ctx.docExtensions.dispatchTransaction({
+            docId: this.docId,
+            changes,
+            origin: `plugin:${this.resolved.provider.pluginId}`,
+            addToHistory: true,
+          });
+        },
+        executeCommand: (cmdId, ...args) => this.ctx.commands.execute(cmdId, ...args),
+      });
+    } catch (err) {
+      // B-09: Isolate crashing third-party inline widgets cleanly
+      const errSpan = document.createElement('span');
+      errSpan.className = 'rounded px-1 text-[11px]';
+      errSpan.style.color = 'var(--looma-danger, #DC2626)';
+      errSpan.textContent = `[widget error: ${this.resolved.provider.id}]`;
+      errSpan.title = err instanceof Error ? err.message : String(err);
+      rendered = errSpan;
+    }
     if (rendered instanceof HTMLElement) {
       span.appendChild(rendered);
     }
     return span;
   }
 
+  override destroy(dom: HTMLElement): void {
+    // B-09: Trigger RAII `__loomaDispose` for inline widgets on unmount
+    const child = dom.firstElementChild as (HTMLElement & { __loomaDispose?: () => void }) | null;
+    child?.__loomaDispose?.();
+  }
+
   override ignoreEvent(): boolean {
     return true;
   }
+}
+
+interface CachedDocScan {
+  readonly epoch: number;
+  readonly docPath: string | null;
+  readonly widgets: ReadonlyArray<ResolvedBlockWidget>;
+  readonly fmEndLine: number;
+}
+
+let docScanEpoch = 0;
+// Shared per-CM6-Text cache so `StateField` and `ViewPlugin` NEVER scan `doc.toString()` twice,
+// and cursor moves / viewport scrolls reuse cached matches in O(1)!
+const docScanCache = new WeakMap<Text, CachedDocScan>();
+
+export function bumpLiveScanEpoch(): void {
+  docScanEpoch++;
+}
+
+function getCachedDocScan(doc: Text, ctx: PluginContext, docPath: string | null): CachedDocScan {
+  const hit = docScanCache.get(doc);
+  if (hit && hit.epoch === docScanEpoch && hit.docPath === docPath) {
+    return hit;
+  }
+  const docText = doc.toString();
+  const { widgets } = ctx.docExtensions.resolveBlockWidgets(docText, docPath);
+  const fm = extractFrontmatter(docText);
+  const fmEndLine = fm ? Math.min(fm.lineCount, doc.lines) : 0;
+  const entry: CachedDocScan = { epoch: docScanEpoch, docPath, widgets, fmEndLine };
+  docScanCache.set(doc, entry);
+  return entry;
 }
 
 /**
@@ -271,9 +329,8 @@ export function createBlockWidgetsField(
 ) {
   const buildBlocks = (state: EditorState): DecorationSet => {
     if (!isLiveEnabled()) return Decoration.none;
-    const docText = state.doc.toString();
     const sel = state.selection.main;
-    const { widgets } = ctx.docExtensions.resolveBlockWidgets(docText, getDocPath());
+    const { widgets } = getCachedDocScan(state.doc, ctx, getDocPath());
     if (widgets.length === 0) return Decoration.none;
 
     // Collect code block ranges from Lezer AST so block widgets never hijack fenced code blocks (M6)
@@ -329,6 +386,15 @@ export function createBlockWidgetsField(
       return buildBlocks(state);
     },
     update(decos, tr) {
+      // B-09: Remap expandedBlocks offsets across document edits so typing above an expanded block preserves state
+      if (tr.docChanged && expandedBlocks.size > 0) {
+        const remapped = new Set<number>();
+        for (const pos of expandedBlocks) {
+          remapped.add(tr.changes.mapPos(pos, 1));
+        }
+        expandedBlocks.clear();
+        for (const p of remapped) expandedBlocks.add(p);
+      }
       if (
         tr.docChanged ||
         tr.selection !== null ||
@@ -384,10 +450,9 @@ export function buildLivePreviewPlugin(
         const activeLineNum = doc.lineAt(sel.head).number;
         const items: Array<{ from: number; to: number; deco: Decoration }> = [];
 
-        // Detect YAML Frontmatter region so Live Preview never styles it as Setext H2 (Fixes L3-1)
-        const docStr = doc.toString();
-        const fm = extractFrontmatter(docStr);
-        const fmEndLine = fm ? Math.min(fm.lineCount, doc.lines) : 0;
+        // Reuse cached frontmatter & block widget scan (zero duplicate doc.toString() per keystroke/scroll!)
+        const cachedScan = getCachedDocScan(doc, ctx, getDocPath());
+        const fmEndLine = cachedScan.fmEndLine;
         const fmEndPos = fmEndLine > 0 ? doc.line(fmEndLine).to : -1;
         if (fmEndLine > 0) {
           for (let ln = 1; ln <= fmEndLine; ln++) {
@@ -402,11 +467,7 @@ export function buildLivePreviewPlugin(
 
         // Active block widget ranges (to avoid decorating lines owned by block widgets)
         const blockRanges: Array<{ from: number; to: number }> = [];
-        const { widgets: blockWidgets } = ctx.docExtensions.resolveBlockWidgets(
-          docStr,
-          getDocPath(),
-        );
-        for (const w of blockWidgets) {
+        for (const w of cachedScan.widgets) {
           const strictlyInside = sel.from > w.match.from && sel.to < w.match.to;
           const touching = sel.from >= w.match.from && sel.to <= w.match.to;
           if (strictlyInside || (expandedBlocks.has(w.match.from) && touching)) continue;

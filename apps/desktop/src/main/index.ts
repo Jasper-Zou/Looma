@@ -511,10 +511,16 @@ function registerIpcHandlers(): void {
     }
   });
 
+  const atomicWriteJson = (filePath: string, payload: unknown): void => {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
+    fs.renameSync(tmp, filePath);
+  };
+
   ipcMain.handle('storage:save', (_e, data: Record<string, unknown>) => {
     try {
-      fs.mkdirSync(USER_DATA_DIR, { recursive: true });
-      fs.writeFileSync(STORAGE_FILE, JSON.stringify(data, null, 2), 'utf8');
+      atomicWriteJson(STORAGE_FILE, data);
       return true;
     } catch {
       return false;
@@ -526,8 +532,7 @@ function registerIpcHandlers(): void {
     path.join(DRAFTS_DIR, `draft-${id.replace(/[^a-zA-Z0-9_-]/g, '_')}.json`);
 
   ipcMain.handle('draft:save', (_e, draft: DraftSnapshot) => {
-    fs.mkdirSync(DRAFTS_DIR, { recursive: true });
-    fs.writeFileSync(draftPathOf(draft.id), JSON.stringify(draft), 'utf8');
+    atomicWriteJson(draftPathOf(draft.id), draft);
     return true;
   });
 

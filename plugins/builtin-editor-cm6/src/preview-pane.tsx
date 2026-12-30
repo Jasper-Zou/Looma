@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { marked, type Token } from 'marked';
 import DOMPurify from 'dompurify';
 import {
@@ -302,6 +302,17 @@ export interface PreviewPaneHandle {
   setScrollRatio(ratio: number): void;
 }
 
+const MAX_IMAGE_CACHE_ENTRIES = 150;
+const localImageDataUrlCache = new Map<string, string>();
+
+function rememberCachedImage(key: string, dataUrl: string): void {
+  if (localImageDataUrlCache.size >= MAX_IMAGE_CACHE_ENTRIES) {
+    const oldest = localImageDataUrlCache.keys().next().value;
+    if (oldest !== undefined) localImageDataUrlCache.delete(oldest);
+  }
+  localImageDataUrlCache.set(key, dataUrl);
+}
+
 export function MarkdownPreviewPane({
   ctx,
   docId,
@@ -325,10 +336,32 @@ export function MarkdownPreviewPane({
   const articleRef = useRef<HTMLElement | null>(null);
   const pipelineRev = useLoomaRevision((cb) => ctx.markdownPipeline.onDidChange(cb));
 
+  // Debounce split-mode preview rendering (140ms) during typing while keeping Reading mode & tab switch instant!
+  const [renderedContent, setRenderedContent] = useState<{
+    readonly docId: string;
+    readonly text: string;
+  }>(() => ({ docId, text: content }));
+
+  useEffect(() => {
+    if (viewMode !== 'split' || renderedContent.docId !== docId) {
+      if (renderedContent.docId !== docId || renderedContent.text !== content) {
+        setRenderedContent({ docId, text: content });
+      }
+      return;
+    }
+    if (renderedContent.text === content) return;
+    const t = setTimeout(() => {
+      setRenderedContent({ docId, text: content });
+    }, 140);
+    return () => clearTimeout(t);
+  }, [docId, content, viewMode]);
+
+  const effectiveContent = renderedContent.docId === docId ? renderedContent.text : content;
+
   // Build pure HTML through ALL 4 MarkdownPipeline stages + Frontmatter + Footnotes + Top-level Heading Line IDs
   const safeHtml = useMemo(() => {
     const pipelineCtx = { docId, docPath };
-    const pre = ctx.markdownPipeline.runStage('pre-parse', content, pipelineCtx);
+    const pre = ctx.markdownPipeline.runStage('pre-parse', effectiveContent, pipelineCtx);
 
     // 1. YAML Frontmatter extraction (Fixes M7)
     const fm = extractFrontmatter(pre);
@@ -437,7 +470,7 @@ export function MarkdownPreviewPane({
       ],
     });
     return ctx.markdownPipeline.runStage('post-sanitize', sanitized, pipelineCtx);
-  }, [content, docId, docPath, ctx, pipelineRev]);
+  }, [effectiveContent, docId, docPath, ctx, pipelineRev]);
 
   // Expose scrollToLine & proportional scroll sync handle for Outline + Split mode (Fixes P2-3)
   useEffect(() => {
@@ -489,8 +522,16 @@ export function MarkdownPreviewPane({
         const src = img.getAttribute('data-looma-src') || img.getAttribute('src') || '';
         const resolved = resolveLocalAssetPath(src, docPath, workspaceRoot);
         if (!resolved) return;
+        const cachedUrl = localImageDataUrlCache.get(resolved);
+        if (cachedUrl) {
+          img.src = cachedUrl;
+          return;
+        }
         void desktop.readImageAsDataUrl(resolved).then((dataUrl) => {
-          if (dataUrl) img.src = dataUrl;
+          if (dataUrl) {
+            rememberCachedImage(resolved, dataUrl);
+            img.src = dataUrl;
+          }
         });
       });
     }

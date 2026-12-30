@@ -14,6 +14,8 @@ export interface VfsTreeNode {
   readonly type: 'file' | 'dir';
   readonly name: string;
   readonly path: string;
+  /** Last modified timestamp in ms for files, enabling zero-read incremental workspace indexing. */
+  readonly mtime?: number;
   readonly children?: ReadonlyArray<VfsTreeNode>;
 }
 

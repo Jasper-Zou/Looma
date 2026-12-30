@@ -125,142 +125,184 @@ export const plugin: IPlugin = {
       );
     }
 
-    // Debounced auto-save & crash recovery draft persistence
-    let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
-    let draftTimer: ReturnType<typeof setTimeout> | null = null;
+    // Debounced auto-save & crash recovery draft persistence (B-07: per-docId timers + session diffing)
+    const autoSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    const draftTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    let lastSessionSignature = '';
 
-    const persistSession = (): void => {
+    const persistSession = (force = false): void => {
       const workspace = ctx.services.tryGet(WorkspaceServiceToken);
-      const openPaths = ctx.documents
-        .listDocuments()
-        .map((d) => d.filePath)
-        .filter((p): p is string => Boolean(p));
-      const activePath = ctx.documents.getActiveDocument()?.filePath ?? null;
-      ctx.config.set('lastSession', {
+      const payload = {
         workspaceDir: workspace?.getRootDir() ?? null,
-        openPaths,
-        activePath,
-      });
+        openPaths: ctx.documents
+          .listDocuments()
+          .map((d) => d.filePath)
+          .filter((p): p is string => Boolean(p)),
+        activePath: ctx.documents.getActiveDocument()?.filePath ?? null,
+      };
+      const sig = JSON.stringify(payload);
+      if (!force && sig === lastSessionSignature) return;
+      lastSessionSignature = sig;
+      ctx.config.set('lastSession', payload);
     };
 
     ctx.subscriptions.add(
       ctx.documents.onDidChange(() => {
         persistSession();
 
-        const active = ctx.documents.getActiveDocument();
-        if (!active) return;
-
-        // Auto-save backed dirty files when enabled
-        if (ctx.config.get<boolean>('autoSave', false) && active.dirty && active.filePath) {
-          if (autoSaveTimer) clearTimeout(autoSaveTimer);
-          autoSaveTimer = setTimeout(() => {
-            void ctx.commands.execute('file.save', active.id);
-          }, 1200);
+        const openIds = new Set(ctx.documents.listDocuments().map((d) => d.id));
+        for (const [id, timer] of autoSaveTimers.entries()) {
+          if (!openIds.has(id)) {
+            clearTimeout(timer);
+            autoSaveTimers.delete(id);
+          }
+        }
+        for (const [id, timer] of draftTimers.entries()) {
+          if (!openIds.has(id)) {
+            clearTimeout(timer);
+            draftTimers.delete(id);
+          }
         }
 
-        // Crash recovery draft snapshot for dirty docs
+        const active = ctx.documents.getActiveDocument();
+        if (!active) return;
+        const docId = active.id;
+
+        // Auto-save backed dirty files when enabled (isolated per docId so switching tabs never cancels Doc A)
+        if (ctx.config.get<boolean>('autoSave', false) && active.dirty && active.filePath) {
+          const prev = autoSaveTimers.get(docId);
+          if (prev) clearTimeout(prev);
+          autoSaveTimers.set(
+            docId,
+            setTimeout(() => {
+              autoSaveTimers.delete(docId);
+              const cur = ctx.documents.getDocument(docId);
+              if (cur && cur.dirty && cur.filePath) {
+                void ctx.commands.execute('file.save', docId);
+              }
+            }, 1200),
+          );
+        }
+
+        // Crash recovery draft snapshot per docId
         if (desktop) {
-          if (draftTimer) clearTimeout(draftTimer);
-          draftTimer = setTimeout(() => {
-            if (active.dirty) {
-              void desktop.saveDraft({
-                id: active.id,
-                filePath: active.filePath,
-                name: active.name,
-                content: active.content,
-                eol: active.eol,
-                updatedAt: Date.now(),
-              });
-            } else {
-              void desktop.removeDraft(active.id);
-            }
-          }, 1500);
+          const prev = draftTimers.get(docId);
+          if (prev) clearTimeout(prev);
+          draftTimers.set(
+            docId,
+            setTimeout(() => {
+              draftTimers.delete(docId);
+              const cur = ctx.documents.getDocument(docId);
+              if (!cur) return;
+              if (cur.dirty) {
+                void desktop.saveDraft({
+                  id: cur.id,
+                  filePath: cur.filePath,
+                  name: cur.name,
+                  content: cur.content,
+                  eol: cur.eol,
+                  updatedAt: Date.now(),
+                });
+              } else {
+                void desktop.removeDraft(cur.id);
+              }
+            }, 1500),
+          );
         }
       }),
     );
 
     ctx.subscriptions.add({
       dispose() {
-        if (autoSaveTimer) clearTimeout(autoSaveTimer);
-        if (draftTimer) clearTimeout(draftTimer);
+        for (const timer of autoSaveTimers.values()) clearTimeout(timer);
+        for (const timer of draftTimers.values()) clearTimeout(timer);
+        autoSaveTimers.clear();
+        draftTimers.clear();
       },
     });
 
     // Flush session cleanly via app:before-close event before host confirms window close
     ctx.subscriptions.add(
       ctx.events.onBefore('app:before-close', () => {
-        persistSession();
+        persistSession(true);
       }),
     );
 
-    // Restore previous session & crash drafts asynchronously on startup
-    if (ctx.config.get<boolean>('restoreSession', true)) {
-      void (async () => {
+    // Restore previous session (when enabled) AND always recover unsaved crash drafts (Fixes B-07)
+    void (async () => {
+      if (ctx.config.get<boolean>('restoreSession', true)) {
         const last = ctx.config.get<{
           workspaceDir?: string | null;
           openPaths?: string[];
           activePath?: string | null;
         }>('lastSession');
+        const hadDocsBeforeRestore = ctx.documents.listDocuments().length > 0;
+        const activeBeforeRestore = ctx.documents.getActiveDocument()?.id ?? null;
+
         if (last?.workspaceDir) {
           const workspace = ctx.services.tryGet(WorkspaceServiceToken);
-          await workspace?.setRootDir(last.workspaceDir);
+          if (workspace && !workspace.getRootDir()) {
+            await workspace.setRootDir(last.workspaceDir);
+          }
         }
         if (last?.openPaths && last.openPaths.length > 0 && ctx.commands.has('file.openPath')) {
           for (const p of last.openPaths) {
             await ctx.commands.execute('file.openPath', p);
           }
-          if (last.activePath) {
+          // Preserve CLI / user-opened document focus if one arrived before async restore completed
+          if (hadDocsBeforeRestore && activeBeforeRestore) {
+            ctx.documents.setActiveDocument(activeBeforeRestore);
+          } else if (last.activePath) {
             const match = ctx.documents.findByPath(last.activePath);
             if (match) ctx.documents.setActiveDocument(match.id);
           }
         }
+      }
 
-        // Recover unsaved crash drafts if any remain from an abnormal exit (fixes P0-1)
-        if (desktop) {
-          const drafts = await desktop.listDrafts();
-          let recoveredCount = 0;
-          for (const draft of drafts) {
-            const existing = draft.filePath ? ctx.documents.findByPath(draft.filePath) : undefined;
-            if (existing) {
-              // Apply unsaved crash content on top of disk baseline so `dirty` accurately becomes true
-              if (draft.content !== existing.content) {
-                ctx.documents.applyTransaction({
-                  docId: existing.id,
-                  changes: [{ from: 0, to: existing.content.length, insert: draft.content }],
-                  origin: 'session-guard:draft-recovery',
-                  addToHistory: false,
-                });
-                recoveredCount++;
-              }
-              await desktop.removeDraft(draft.id);
-              continue;
-            }
-            const opened = ctx.documents.openDocument({
-              filePath: draft.filePath,
-              name: draft.filePath ? draft.name : `[恢复草稿] ${draft.name}`,
-              content: '',
-              eol: draft.eol,
-              activate: recoveredCount === 0,
-            });
-            if (draft.content.length > 0) {
+      // Always recover unsaved crash drafts even when `restoreSession` is disabled (Fixes B-07)
+      if (desktop) {
+        const drafts = await desktop.listDrafts();
+        let recoveredCount = 0;
+        for (const draft of drafts) {
+          const existing = draft.filePath ? ctx.documents.findByPath(draft.filePath) : undefined;
+          if (existing) {
+            if (draft.content !== existing.content) {
               ctx.documents.applyTransaction({
-                docId: opened.id,
-                changes: [{ from: 0, to: 0, insert: draft.content }],
+                docId: existing.id,
+                changes: [{ from: 0, to: existing.content.length, insert: draft.content }],
                 origin: 'session-guard:draft-recovery',
                 addToHistory: false,
               });
+              recoveredCount++;
             }
             await desktop.removeDraft(draft.id);
-            recoveredCount++;
+            continue;
           }
-          if (recoveredCount > 0) {
-            ctx.notifications.notify(
-              'info',
-              `已从上次异常退出自动恢复 ${recoveredCount} 份未保存草稿`,
-            );
+          const opened = ctx.documents.openDocument({
+            filePath: draft.filePath,
+            name: draft.filePath ? draft.name : `[恢复草稿] ${draft.name}`,
+            content: '',
+            eol: draft.eol,
+            activate: recoveredCount === 0 && ctx.documents.listDocuments().length === 0,
+          });
+          if (draft.content.length > 0) {
+            ctx.documents.applyTransaction({
+              docId: opened.id,
+              changes: [{ from: 0, to: 0, insert: draft.content }],
+              origin: 'session-guard:draft-recovery',
+              addToHistory: false,
+            });
           }
+          await desktop.removeDraft(draft.id);
+          recoveredCount++;
         }
-      })();
-    }
+        if (recoveredCount > 0) {
+          ctx.notifications.notify(
+            'info',
+            `已从上次异常退出自动恢复 ${recoveredCount} 份未保存草稿`,
+          );
+        }
+      }
+    })();
   },
 };

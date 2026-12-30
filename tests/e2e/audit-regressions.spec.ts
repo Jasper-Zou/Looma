@@ -1044,5 +1044,192 @@ test.describe('Audit Regression E2E Suite — Real Electron P0/P1/P2 Verificatio
       expect(shellStats.renders).toBe(1);
       expect(shellStats.disposes).toBe(0);
     });
+
+    test('Phase 2 Perf & Reliability: SlotOutlet fault isolation, B-09 widget try/catch & inline dispose, B-06 disk reload excluded from Ctrl+Z', async () => {
+      // 1. SlotOutlet per-item crash isolation: throwing slot plugin MUST NOT trip ShellErrorBoundary!
+      await page.evaluate(() => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              slots: {
+                register: (c: {
+                  id: string;
+                  slot: string;
+                  pluginId: string;
+                  render: () => unknown;
+                }) => { dispose: () => void };
+              };
+            };
+          }
+        ).__loomaKernel;
+        const sub = k.slots.register({
+          id: 'test.boom.slot',
+          slot: 'statusbar.left',
+          pluginId: 'test.bad.slot',
+          render() {
+            throw new Error('Crashing statusbar slot!');
+          },
+        });
+        (window as unknown as { __boomSlotSub?: { dispose: () => void } }).__boomSlotSub = sub;
+      });
+      await page.waitForTimeout(80);
+      await expect(page.locator('[data-looma-shell="default"]')).toBeVisible();
+      await page.evaluate(() => {
+        (window as unknown as { __boomSlotSub?: { dispose: () => void } }).__boomSlotSub?.dispose();
+      });
+
+      // 2. B-09: Crashing block/inline widgets render error fallback without breaking CM6,
+      //    AND healthy inline widgets run `__loomaDispose` on unmount!
+      await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              docExtensions: {
+                registerBlockWidget: (p: unknown) => { dispose: () => void };
+                registerInlineWidget: (p: unknown) => { dispose: () => void };
+              };
+              documents: {
+                openDocument: (i: {
+                  filePath: null;
+                  name: string;
+                  content: string;
+                  activate: true;
+                }) => void;
+              };
+              commands: { execute: (id: string) => Promise<unknown> };
+            };
+          }
+        ).__loomaKernel;
+        (window as unknown as { __inlineDisposeCount?: number }).__inlineDisposeCount = 0;
+        const subB = k.docExtensions.registerBlockWidget({
+          id: 'test.boom.block',
+          pluginId: 'test.b09',
+          priority: 90,
+          match(text: string) {
+            const idx = text.indexOf(':::boom\n:::');
+            return idx >= 0 ? [{ from: idx, to: idx + 11, rawText: ':::boom\n:::', data: {} }] : [];
+          },
+          render() {
+            throw new Error('Block widget crash!');
+          },
+        });
+        const subI = k.docExtensions.registerInlineWidget({
+          id: 'test.disposable.inline',
+          pluginId: 'test.b09',
+          priority: 90,
+          matchLine(line: string, lineFrom: number) {
+            const idx = line.indexOf('[disptest]');
+            return idx >= 0
+              ? [{ from: lineFrom + idx, to: lineFrom + idx + 10, rawText: '[disptest]', data: {} }]
+              : [];
+          },
+          render() {
+            const el = document.createElement('span');
+            el.setAttribute('data-b09-inline', 'true');
+            el.textContent = 'DISP_INLINE';
+            (el as HTMLElement & { __loomaDispose?: () => void }).__loomaDispose = () => {
+              const w = window as unknown as { __inlineDisposeCount?: number };
+              w.__inlineDisposeCount = (w.__inlineDisposeCount ?? 0) + 1;
+            };
+            return el;
+          },
+        });
+        (window as unknown as { __b09Subs?: Array<{ dispose: () => void }> }).__b09Subs = [
+          subB,
+          subI,
+        ];
+        k.documents.openDocument({
+          filePath: null,
+          name: 'b09.md',
+          content: 'Top line\n\n:::boom\n:::\n\nInline [disptest] here\n',
+          activate: true,
+        });
+        await k.commands.execute('view.mode.live');
+      });
+      await expect(page.locator('[data-looma-block-widget="test.boom.block"]')).toContainText(
+        'Block widget crash!',
+      );
+      await expect(page.locator('[data-b09-inline="true"]')).toHaveText('DISP_INLINE');
+
+      // Switch to Reading mode so CM6 destroys inline widget -> must call `__loomaDispose`!
+      await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: { commands: { execute: (id: string) => Promise<unknown> } };
+          }
+        ).__loomaKernel;
+        await k.commands.execute('view.mode.reading');
+      });
+      const disposeCount = await page.evaluate(() => {
+        for (const s of (window as unknown as { __b09Subs?: Array<{ dispose: () => void }> })
+          .__b09Subs ?? []) {
+          s.dispose();
+        }
+        return (window as unknown as { __inlineDisposeCount?: number }).__inlineDisposeCount ?? 0;
+      });
+      expect(disposeCount).toBeGreaterThanOrEqual(1);
+
+      // 3. B-06: External disk reload (`markReloaded` / non-history update) is NOT undone by Ctrl+Z
+      const docB06Id = await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              documents: {
+                openDocument: (i: {
+                  filePath: null;
+                  name: string;
+                  content: string;
+                  activate: true;
+                }) => { id: string };
+              };
+              commands: { execute: (id: string) => Promise<unknown> };
+            };
+          }
+        ).__loomaKernel;
+        const d = k.documents.openDocument({
+          filePath: null,
+          name: 'b06.md',
+          content: 'InitialText',
+          activate: true,
+        });
+        await k.commands.execute('view.mode.live');
+        return d.id;
+      });
+      await page.locator('.cm-content').click();
+      await page.keyboard.press('Control+End');
+      await page.keyboard.type(' DirtyEdit');
+      await expect(page.locator('.cm-content')).toContainText('InitialText DirtyEdit');
+
+      // Simulate disk reload replacing document content from disk
+      await page.evaluate((id) => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              documents: {
+                reloadContent: (docId: string, content: string, eol: 'LF', mtime: number) => void;
+              };
+            };
+          }
+        ).__loomaKernel;
+        k.documents.reloadContent(id, 'FreshDiskContent', 'LF', Date.now());
+      }, docB06Id);
+      await expect(page.locator('.cm-content')).toContainText('FreshDiskContent');
+
+      // Pressing Ctrl+Z must NOT undo FreshDiskContent back to DirtyEdit!
+      await page.locator('.cm-content').click();
+      await page.keyboard.press('Control+z');
+      await page.waitForTimeout(100);
+      const afterUndo = await page.evaluate((id) => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              documents: { getDocument: (docId: string) => { content: string } | undefined };
+            };
+          }
+        ).__loomaKernel;
+        return k.documents.getDocument(id)?.content ?? '';
+      }, docB06Id);
+      expect(afterUndo).toBe('FreshDiskContent');
+    });
   });
 });

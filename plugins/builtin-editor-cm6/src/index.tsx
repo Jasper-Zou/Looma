@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { Compartment, EditorState } from '@codemirror/state';
+import { Compartment, EditorState, Transaction } from '@codemirror/state';
 import { EditorView, keymap, lineNumbers } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { bracketMatching, syntaxHighlighting } from '@codemirror/language';
@@ -24,6 +24,7 @@ import { useLoomaRevision } from '@looma/ui-kit';
 import { EditorStateCache } from './editor-state-cache.ts';
 import {
   buildLivePreviewPlugin,
+  bumpLiveScanEpoch,
   createBlockWidgetsField,
   createPluginGutterExtension,
   isPosInsideCode,
@@ -96,6 +97,7 @@ export function buildInlineCodeWrap(selected: string): {
   return { insert, selStart: start, selEnd: start + inner.length };
 }
 
+const historyComp = new Compartment();
 const wrapComp = new Compartment();
 const lineNumComp = new Compartment();
 const liveComp = new Compartment();
@@ -296,7 +298,7 @@ function CodeMirrorWorkspaceView({
     ];
 
     const runtimeExtensions = [
-      history(),
+      historyComp.of(history()),
       bracketMatching(),
       markdown({ base: markdownLanguage, codeLanguages: languages }),
       syntaxHighlighting(loomaHighlightStyle, { fallback: true }),
@@ -352,8 +354,12 @@ function CodeMirrorWorkspaceView({
         try {
           view.dispatch({
             changes: { from: 0, to: cachedText.length, insert: currentDoc.content },
-            effects,
+            effects: !currentDoc.dirty ? [...effects, historyComp.reconfigure([])] : effects,
+            annotations: Transaction.addToHistory.of(false),
           });
+          if (!currentDoc.dirty) {
+            view.dispatch({ effects: historyComp.reconfigure(history()) });
+          }
         } finally {
           syncingFromModelRef.current = false;
         }
@@ -387,10 +393,12 @@ function CodeMirrorWorkspaceView({
         selection: tx.selection
           ? { anchor: tx.selection.anchor, head: tx.selection.head ?? tx.selection.anchor }
           : undefined,
+        annotations: tx.addToHistory === false ? Transaction.addToHistory.of(false) : undefined,
       });
     });
 
     const refreshWidgets = (): void => {
+      bumpLiveScanEpoch();
       view.dispatch({
         effects: [
           blockComp.reconfigure(makeBlockField()),
@@ -654,9 +662,16 @@ function CodeMirrorWorkspaceView({
     if (currentText !== doc.content) {
       syncingFromModelRef.current = true;
       try {
+        // B-06: Disk reloads / external model sync must NOT pollute CM6 undo history;
+        // reset history compartment on clean disk reload so Ctrl+Z cannot revert to stale dirty text.
         view.dispatch({
           changes: { from: 0, to: currentText.length, insert: doc.content },
+          effects: !doc.dirty ? historyComp.reconfigure([]) : undefined,
+          annotations: Transaction.addToHistory.of(false),
         });
+        if (!doc.dirty) {
+          view.dispatch({ effects: historyComp.reconfigure(history()) });
+        }
       } finally {
         syncingFromModelRef.current = false;
       }

@@ -1,7 +1,7 @@
 import { createRoot } from 'react-dom/client';
 import {
   DesktopBridgeToken,
-  VfsServiceToken,
+  WorkbenchShellToken,
   type IPlugin,
   type LayoutBlueprint,
   type PluginManifest,
@@ -77,6 +77,8 @@ async function bootstrap(): Promise<void> {
   let latestLayout: LayoutBlueprint = mergeInitialLayout(persistedRaw.layout);
   let latestDocMeta: Record<string, Record<string, unknown>> = (persistedRaw.docMeta as
     Record<string, Record<string, unknown>> | undefined) ?? {};
+  let latestPinnedShell: string | null =
+    typeof persistedRaw.pinnedShellPluginId === 'string' ? persistedRaw.pinnedShellPluginId : null;
 
   const flushPersistedState = async (): Promise<void> => {
     if (!api) return;
@@ -91,6 +93,7 @@ async function bootstrap(): Promise<void> {
         config: latestConfig,
         layout: latestLayout,
         docMeta: latestDocMeta,
+        pinnedShellPluginId: latestPinnedShell,
       });
     }
   };
@@ -127,7 +130,7 @@ async function bootstrap(): Promise<void> {
     },
   });
 
-  // Restore & persist F7 Sidecar DocumentMetaStore and Layout Blueprint across restarts
+  // Restore & persist F7 Sidecar DocumentMetaStore, Layout Blueprint, and F3 Pinned Shell (Fixes B-04)
   kernel.docMeta.loadSnapshot(latestDocMeta);
   kernel.docMeta.onDidChange(() => {
     latestDocMeta = kernel.docMeta.exportSnapshot();
@@ -137,6 +140,13 @@ async function bootstrap(): Promise<void> {
     latestLayout = bp;
     schedulePersist();
   });
+  kernel.services.onDidChange(WorkbenchShellToken, () => {
+    const curPinned = kernel.services.getPinned(WorkbenchShellToken) ?? null;
+    if (curPinned !== latestPinnedShell) {
+      latestPinnedShell = curPinned;
+      schedulePersist();
+    }
+  });
 
   let bridge: ReturnType<typeof createDesktopHostBridge> | null = null;
   if (api) {
@@ -145,12 +155,6 @@ async function bootstrap(): Promise<void> {
       pluginId: 'desktop-host',
       priority: 0,
     });
-    if (vfs) {
-      kernel.services.register(VfsServiceToken, vfs, {
-        pluginId: 'desktop-host',
-        priority: 0,
-      });
-    }
 
     // Coordinated window close handshake: ACK immediately -> confirm unsaved docs -> flush -> close
     let closingInProgress = false;
@@ -201,6 +205,11 @@ async function bootstrap(): Promise<void> {
     .get<Record<string, boolean>>('enabledMap');
 
   await kernel.plugins.activateAll(savedEnabled);
+
+  // Restore F3 explicit shell pin after built-in plugins register their shells (Fixes B-04)
+  if (latestPinnedShell) {
+    kernel.services.pin(WorkbenchShellToken, latestPinnedShell);
+  }
 
   // Expose kernel handle ONLY in dev or explicit LOOMA_E2E=1 test runs (never in normal production)
   const allowDebugGlobal = !api || (await api.app.isDebugMode());

@@ -47,6 +47,52 @@ export function DomOrReact({ value }: { readonly value: unknown }): React.ReactE
   return <>{value as React.ReactNode}</>;
 }
 
+interface SlotItemBoundaryProps {
+  readonly itemId: string;
+  readonly pluginId: string;
+  readonly renderItem: () => unknown;
+}
+
+interface SlotItemBoundaryState {
+  readonly failed: boolean;
+}
+
+/**
+ * Per-slot-item crash isolator: ensures a throwing third-party statusbar/titlebar/sidebar
+ * plugin NEVER bubbles up and trips the entire WorkbenchShell ErrorBoundary.
+ */
+class SlotItemBoundary extends React.Component<SlotItemBoundaryProps, SlotItemBoundaryState> {
+  override state: SlotItemBoundaryState = { failed: false };
+
+  static getDerivedStateFromError(): SlotItemBoundaryState {
+    return { failed: true };
+  }
+
+  override componentDidCatch(error: Error): void {
+    if (typeof console !== 'undefined') {
+      console.error(
+        `[Looma SlotOutlet] Isolated render fault in slot item "${this.props.itemId}" (plugin "${this.props.pluginId}"):`,
+        error,
+      );
+    }
+  }
+
+  override render(): React.ReactNode {
+    if (this.state.failed) return null;
+    try {
+      return <DomOrReact value={this.props.renderItem()} />;
+    } catch (error) {
+      if (typeof console !== 'undefined') {
+        console.error(
+          `[Looma SlotOutlet] Isolated sync fault in slot item "${this.props.itemId}" (plugin "${this.props.pluginId}"):`,
+          error,
+        );
+      }
+      return null;
+    }
+  }
+}
+
 /**
  * Renders all active plugin contributions registered for a given Plane B SlotId.
  */
@@ -75,7 +121,12 @@ export function SlotOutlet({
   return (
     <div className={className} data-looma-slot={slot}>
       {items.map((item) => (
-        <DomOrReact key={item.id} value={item.render(ctx)} />
+        <SlotItemBoundary
+          key={item.id}
+          itemId={item.id}
+          pluginId={item.pluginId}
+          renderItem={() => item.render(ctx)}
+        />
       ))}
     </div>
   );

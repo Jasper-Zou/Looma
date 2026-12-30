@@ -138,72 +138,89 @@ export class PluginManager implements IPluginManager {
   }
 
   async activate(pluginId: string): Promise<boolean> {
+    return this.activateInternal(pluginId, new Set());
+  }
+
+  private async activateInternal(pluginId: string, visiting: Set<string>): Promise<boolean> {
     const entry = this.entries.get(pluginId);
     if (!entry) {
       throw new Error(`Plugin not registered: "${pluginId}"`);
     }
     if (entry.status === 'active') return true;
     if (entry.status === 'incompatible') return false;
+    // Detect circular dependency even when activate() is called directly outside activateAll() (Fixes B-05)
+    if (visiting.has(pluginId)) {
+      entry.status = 'faulted';
+      entry.error = `Circular plugin dependency detected involving "${pluginId}"`;
+      entry.faultCount++;
+      this.notify();
+      return false;
+    }
     if (this.safeMode && !this.isAllowedInSafeMode(entry.manifest)) {
       entry.status = 'disabled';
       this.notify();
       return false;
     }
 
-    // Ensure declared dependencies are active first
-    for (const depId of entry.manifest.dependencies ?? []) {
-      const dep = this.entries.get(depId);
-      if (!dep) {
-        entry.status = 'faulted';
-        entry.error = `Missing required dependency: "${depId}"`;
-        entry.faultCount++;
-        this.notify();
-        return false;
-      }
-      if (dep.status !== 'active') {
-        const ok = await this.activate(depId);
-        if (!ok) {
+    visiting.add(pluginId);
+    try {
+      // Ensure declared dependencies are active first
+      for (const depId of entry.manifest.dependencies ?? []) {
+        const dep = this.entries.get(depId);
+        if (!dep) {
           entry.status = 'faulted';
-          entry.error = `Dependency "${depId}" failed to activate`;
+          entry.error = `Missing required dependency: "${depId}"`;
           entry.faultCount++;
           this.notify();
           return false;
         }
+        if (dep.status !== 'active') {
+          const ok = await this.activateInternal(depId, visiting);
+          if (!ok) {
+            entry.status = 'faulted';
+            entry.error = `Dependency "${depId}" failed to activate`;
+            entry.faultCount++;
+            this.notify();
+            return false;
+          }
+        }
       }
-    }
 
-    const subscriptions = new DisposableStore();
-    entry.status = 'activating';
-    entry.error = undefined;
-    entry.subscriptions = subscriptions;
-    this.notify();
-
-    const start = performance.now();
-    try {
-      const ctx = this.deps.createContext(entry.manifest, subscriptions);
-      await entry.plugin.activate(ctx);
-      entry.activationTimeMs = Math.round((performance.now() - start) * 100) / 100;
-      entry.status = 'active';
+      const subscriptions = new DisposableStore();
+      entry.status = 'activating';
+      entry.error = undefined;
+      entry.subscriptions = subscriptions;
       this.notify();
-      await this.deps.onEvent?.('plugin:activated', {
-        pluginId,
-        activationTimeMs: entry.activationTimeMs,
-      });
-      return true;
-    } catch (err) {
-      entry.activationTimeMs = Math.round((performance.now() - start) * 100) / 100;
-      entry.status = 'faulted';
-      entry.error = err instanceof Error ? err.message : String(err);
-      entry.faultCount++;
+
+      const start = performance.now();
       try {
-        subscriptions.dispose();
-      } catch {
-        // Ignore cleanup errors during rollback
+        const ctx = this.deps.createContext(entry.manifest, subscriptions);
+        await entry.plugin.activate(ctx);
+        entry.activationTimeMs = Math.round((performance.now() - start) * 100) / 100;
+        entry.status = 'active';
+        this.notify();
+        await this.deps.onEvent?.('plugin:activated', {
+          pluginId,
+          activationTimeMs: entry.activationTimeMs,
+        });
+        return true;
+      } catch (err) {
+        entry.activationTimeMs = Math.round((performance.now() - start) * 100) / 100;
+        entry.status = 'faulted';
+        entry.error = err instanceof Error ? err.message : String(err);
+        entry.faultCount++;
+        try {
+          subscriptions.dispose();
+        } catch {
+          // Ignore cleanup errors during rollback
+        }
+        entry.subscriptions = undefined;
+        this.notify();
+        await this.deps.onEvent?.('plugin:faulted', { pluginId, error: entry.error });
+        return false;
       }
-      entry.subscriptions = undefined;
-      this.notify();
-      await this.deps.onEvent?.('plugin:faulted', { pluginId, error: entry.error });
-      return false;
+    } finally {
+      visiting.delete(pluginId);
     }
   }
 

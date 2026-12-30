@@ -172,29 +172,39 @@ function PluginManagerModal({ ctx }: { readonly ctx: PluginContext }): React.Rea
         </div>
       )}
 
-      {/* Shell Crash Circuit-Breaker Diagnostics */}
-      {faults.length > 0 && (
-        <div
-          className="flex items-center justify-between rounded-lg px-3 py-2 text-xs"
-          style={{
-            background: 'rgba(220, 38, 38, 0.12)',
-            border: '1px solid rgba(220, 38, 38, 0.35)',
-            color: 'var(--looma-danger)',
-          }}
-        >
-          <span>
-            最近熔断：{faults[faults.length - 1]!.pluginId} —{' '}
-            {faults[faults.length - 1]!.errorMessage}
-          </span>
-          <button
-            type="button"
-            onClick={() => ctx.shellHost.clearShellFault(faults[faults.length - 1]!.pluginId)}
-            className="rounded px-2 py-0.5 font-medium underline"
-          >
-            清除熔断状态
-          </button>
-        </div>
-      )}
+      {/* Shell Crash Circuit-Breaker Diagnostics (B-08: show & clear every faulted shell) */}
+      {faults.length > 0 &&
+        (() => {
+          const latestByPlugin = new Map<string, (typeof faults)[number]>();
+          for (const f of faults) latestByPlugin.set(f.pluginId, f);
+          const uniqueFaults = Array.from(latestByPlugin.values());
+          return (
+            <div className="flex flex-col gap-1.5">
+              {uniqueFaults.map((fault) => (
+                <div
+                  key={fault.pluginId}
+                  className="flex items-center justify-between rounded-lg px-3 py-2 text-xs"
+                  style={{
+                    background: 'rgba(220, 38, 38, 0.12)',
+                    border: '1px solid rgba(220, 38, 38, 0.35)',
+                    color: 'var(--looma-danger)',
+                  }}
+                >
+                  <span>
+                    外壳熔断：{fault.pluginId} — {fault.errorMessage}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => ctx.shellHost.clearShellFault(fault.pluginId)}
+                    className="rounded px-2 py-0.5 font-medium underline"
+                  >
+                    清除熔断状态
+                  </button>
+                </div>
+              ))}
+            </div>
+          );
+        })()}
 
       {/* Plugin Cards */}
       <div className="flex max-h-[54vh] flex-col gap-2 overflow-y-auto pr-1">

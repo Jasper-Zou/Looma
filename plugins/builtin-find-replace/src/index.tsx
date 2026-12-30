@@ -21,6 +21,11 @@ interface FindMatch {
   readonly to: number;
 }
 
+const EMPTY_FIND_RESULT: { readonly matches: FindMatch[]; readonly error: string | null } = {
+  matches: [],
+  error: null,
+};
+
 export function buildSearchRegex(
   query: string,
   opts: { caseSensitive: boolean; wholeWord: boolean; regex: boolean },
@@ -123,12 +128,13 @@ function FindReplaceBar({
   const [wholeWord, setWholeWord] = useState(false);
   const [regex, setRegex] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
+  const hadHighlightsRef = useRef(false);
 
   const { matches, error } = useMemo(
     () =>
-      doc && state.open
+      doc && state.open && query
         ? computeMatches(doc.content, query, { caseSensitive, wholeWord, regex })
-        : { matches: [], error: null },
+        : EMPTY_FIND_RESULT,
     [doc?.content, query, caseSensitive, wholeWord, regex, state.open],
   );
 
@@ -137,9 +143,14 @@ function FindReplaceBar({
   useEffect(() => {
     if (!ctx.commands.has('editor.setSearchHighlights')) return;
     if (!state.open || !query || matches.length === 0) {
-      void ctx.commands.execute('editor.setSearchHighlights', [], undefined);
+      // Never dispatch redundant clear transactions on every keystroke while Find bar is closed!
+      if (hadHighlightsRef.current) {
+        hadHighlightsRef.current = false;
+        void ctx.commands.execute('editor.setSearchHighlights', [], undefined);
+      }
       return;
     }
+    hadHighlightsRef.current = true;
     const ranges = matches.map((m, idx) => ({
       from: m.from,
       to: m.to,

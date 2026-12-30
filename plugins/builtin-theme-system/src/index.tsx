@@ -68,7 +68,11 @@ export const plugin: IPlugin = {
     }
 
     const savedTheme = ctx.config.get<string>('activeThemeId', DEFAULT_THEME_ID);
+    // B-04: If savedTheme belongs to an external plugin loaded asynchronously later, keep it
+    // pending instead of clobbering `config.activeThemeId` with the default built-in theme!
+    let pendingExternalThemeId: string | null = null;
     if (savedTheme && !ctx.styles.setActiveTheme(savedTheme)) {
+      pendingExternalThemeId = savedTheme;
       ctx.styles.setActiveTheme(DEFAULT_THEME_ID);
     }
 
@@ -95,9 +99,22 @@ export const plugin: IPlugin = {
 
     ctx.subscriptions.add(
       ctx.styles.onDidChange(() => {
+        if (pendingExternalThemeId) {
+          const found = ctx.styles.getThemePresets().some((p) => p.id === pendingExternalThemeId);
+          if (found) {
+            const target = pendingExternalThemeId;
+            pendingExternalThemeId = null;
+            ctx.styles.setActiveTheme(target);
+            return;
+          }
+        }
         const curTheme = ctx.styles.getActiveThemeId();
         if (curTheme && curTheme !== ctx.config.get<string>('activeThemeId')) {
-          ctx.config.set('activeThemeId', curTheme);
+          // Do not overwrite pending external theme choice while fallback default is temporarily active
+          if (!(pendingExternalThemeId && curTheme === DEFAULT_THEME_ID)) {
+            pendingExternalThemeId = null;
+            ctx.config.set('activeThemeId', curTheme);
+          }
         }
         ctx.config.set('userOverrides', ctx.styles.getUserOverrides());
       }),

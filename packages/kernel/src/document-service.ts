@@ -185,6 +185,10 @@ export class DocumentService implements IDocumentService {
         afterCursor: nextHead,
         origin: tx.origin,
       });
+      // Bound in-memory undo history to prevent unbounded growth in headless/non-CM6 views
+      if (state.undoStack.length > 100) {
+        state.undoStack.shift();
+      }
       state.redoStack.length = 0;
     }
 

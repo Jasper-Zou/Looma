@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -112,19 +112,22 @@ class WorkspaceServiceImpl implements IWorkspaceService {
   private async syncWorkspaceIndex(nodes: ReadonlyArray<VfsTreeNode>): Promise<void> {
     const vfs = this.ctx.services.tryGet(VfsServiceToken);
     if (!vfs) return;
-    const files: Array<{ path: string; name: string }> = [];
+    const files: Array<{ path: string; name: string; mtime?: number }> = [];
     const walk = (list: ReadonlyArray<VfsTreeNode>): void => {
       for (const n of list) {
-        if (n.type === 'file') files.push({ path: n.path, name: n.name });
+        if (n.type === 'file') files.push({ path: n.path, name: n.name, mtime: n.mtime });
         else if (n.children) walk(n.children);
       }
     };
     walk(nodes);
     for (const file of files.slice(0, 200)) {
       try {
-        const loaded = await vfs.readFile(file.path);
         const existing = this.ctx.workspaceIndex.getEntry(file.path);
-        // Re-index whenever file is new or modified on disk (mtime changed) (Fixes L4-4)
+        // Zero-read skip whenever scanDirectory's mtime already matches the indexed entry
+        if (existing && typeof file.mtime === 'number' && existing.mtime === file.mtime) {
+          continue;
+        }
+        const loaded = await vfs.readFile(file.path);
         if (existing && existing.mtime === loaded.mtime) continue;
         this.ctx.workspaceIndex.indexDocument(file.path, file.name, loaded.content, loaded.mtime);
       } catch {
@@ -263,9 +266,32 @@ function SidebarExplorerView({
     [rawTree, showSearch, fullTextMode, searchQuery],
   );
 
+  const [debouncedOutlineSource, setDebouncedOutlineSource] = useState<{
+    docId: string | null;
+    content: string;
+  }>(() => ({
+    docId: activeDoc?.id ?? null,
+    content: activeDoc?.content ?? '',
+  }));
+
+  useEffect(() => {
+    const nextId = activeDoc?.id ?? null;
+    const nextContent = activeDoc?.content ?? '';
+    // Switching documents updates outline immediately; typing in the same document debounces 140ms
+    if (debouncedOutlineSource.docId !== nextId) {
+      setDebouncedOutlineSource({ docId: nextId, content: nextContent });
+      return;
+    }
+    if (debouncedOutlineSource.content === nextContent) return;
+    const t = setTimeout(() => {
+      setDebouncedOutlineSource({ docId: nextId, content: nextContent });
+    }, 140);
+    return () => clearTimeout(t);
+  }, [activeDoc?.id, activeDoc?.content]);
+
   const headings = useMemo(
-    () => (activeDoc ? extractHeadings(activeDoc.content) : []),
-    [activeDoc?.id, activeDoc?.content],
+    () => (debouncedOutlineSource.docId ? extractHeadings(debouncedOutlineSource.content) : []),
+    [debouncedOutlineSource.docId, debouncedOutlineSource.content],
   );
 
   const visibleHeadings = useMemo(

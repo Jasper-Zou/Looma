@@ -363,11 +363,12 @@ export const plugin: IPlugin = {
             },
           });
 
-          // Async load existing `.draw.svg` from disk if available
+          // Async load existing `.draw.svg` from disk if available (B-11: never clobber user strokes!)
           if (vfs && resolvedPath) {
             void vfs
               .readFile(resolvedPath)
               .then((payload) => {
+                if (board.hasLocalEdits()) return;
                 const parsed = parseSketchFromSvg(payload.content);
                 memoryCache.set(resolvedPath, parsed);
                 board.loadSketch(parsed);
@@ -395,12 +396,14 @@ export const plugin: IPlugin = {
           const parsed = parseSketchFromSvg(doc.content);
           const vfs = ctx.services.tryGet(VfsServiceToken);
 
+          let lastSyncedContent = doc.content;
           const board = createSketchBoardDOM({
             title: doc.name,
             initialSketch: parsed,
             fullHeight: true,
             locale: ctx.i18n.getLocale(),
             onSave: async (nextSketch, svgText) => {
+              lastSyncedContent = svgText;
               if (doc.filePath) memoryCache.set(doc.filePath, nextSketch);
               const cur = ctx.documents.getDocument(doc.id);
               if (cur && cur.content !== svgText) {
@@ -418,8 +421,17 @@ export const plugin: IPlugin = {
             },
           });
 
+          // B-11: Refresh standalone .draw.svg canvas when document is reloaded from disk (F5)
+          const docSub = ctx.documents.onDidChange(() => {
+            const cur = ctx.documents.getDocument(doc.id);
+            if (!cur || cur.content === lastSyncedContent) return;
+            lastSyncedContent = cur.content;
+            board.loadSketch(parseSketchFromSvg(cur.content));
+          });
+
           host.appendChild(board.element);
           return toDisposable(() => {
+            docSub.dispose();
             board.dispose();
             board.element.remove();
           });

@@ -108,20 +108,26 @@ export class EventBus implements IEventBus {
       },
     };
 
+    const afterErrors: Array<{ pluginId?: string; error: unknown }> = [];
     const befores = [...(this.beforeHandlers.get(eventName) ?? [])];
     for (const entry of befores) {
-      await entry.handler(ctx);
+      try {
+        await entry.handler(ctx);
+      } catch (error) {
+        // Isolate throwing `onBefore` listeners so one faulty plugin never blocks `app:before-close` etc. (Fixes B-10)
+        afterErrors.push({ pluginId: entry.pluginId, error });
+        continue;
+      }
       if (canceled) {
         return {
           canceled: true,
           cancelReason,
           payload: currentPayload as T,
-          afterErrors: [],
+          afterErrors,
         };
       }
     }
 
-    const afterErrors: Array<{ pluginId?: string; error: unknown }> = [];
     const afters = [...(this.afterHandlers.get(eventName) ?? [])];
     for (const entry of afters) {
       try {
