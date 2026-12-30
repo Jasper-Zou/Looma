@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { marked, type Token, type Tokens } from 'marked';
 import {
+  extractFootnotes,
+  extractFrontmatter,
   PreviewPaneProviderToken,
   SplitScrollBridgeToken,
   type IPlugin,
@@ -8,6 +10,7 @@ import {
   type PluginManifest,
 } from '@looma/plugin-sdk';
 import { createKernel } from '@looma/kernel';
+import { computeMinimalDiff } from '../../plugins/builtin-editor-cm6/src/index.tsx';
 import { annotateTokensWithSourceLines } from '../../plugins/builtin-editor-cm6/src/preview-pane.tsx';
 
 type AnnotatedToken = Token & {
@@ -193,5 +196,83 @@ describe('V1.1-M2 Full Block Source-Line Mapping & Preview/Scroll Bridge Securit
     });
     await kernel.plugins.activate('ext.wysiwyg.preview');
     expect(wysiwygRegistered).toBe(true);
+  });
+
+  it('M2-B1: stamps exact 1-based lines on multi-level nested lists, code blocks inside lists, and footnotes', () => {
+    const nestedMd = [
+      '# List Nesting Test', // 1
+      '- Parent item line 2', // 2
+      '  - Nested child A line 3', // 3
+      '  - Nested child B line 4', // 4
+      '    - Deep grandchild line 5', // 5
+      '- Parent with code line 6', // 6
+      '  ```ts', // 7
+      '  const x = 1;', // 8
+      '  ```', // 9
+    ].join('\n');
+
+    const tokens = marked.lexer(nestedMd);
+    annotateTokensWithSourceLines(tokens, nestedMd, 1);
+
+    const topList = tokens.find((t) => t.type === 'list') as Tokens.List & AnnotatedToken;
+    expect(topList.items.length).toBe(2);
+
+    const item0 = topList.items[0] as Tokens.ListItem & AnnotatedToken;
+    expect(item0.loomaLine).toBe(2);
+    expect(item0.loomaLineEnd).toBe(5);
+
+    const subList = item0.tokens.find((t) => t.type === 'list') as Tokens.List & AnnotatedToken;
+    expect(subList).toBeTruthy();
+    const childA = subList.items[0] as Tokens.ListItem & AnnotatedToken;
+    const childB = subList.items[1] as Tokens.ListItem & AnnotatedToken;
+    expect(childA.loomaLine).toBe(3);
+    expect(childA.loomaLineEnd).toBe(3);
+    expect(childB.loomaLine).toBe(4);
+    expect(childB.loomaLineEnd).toBe(5);
+
+    const deepList = childB.tokens.find((t) => t.type === 'list') as Tokens.List & AnnotatedToken;
+    const grandChild = deepList.items[0] as Tokens.ListItem & AnnotatedToken;
+    expect(grandChild.loomaLine).toBe(5);
+    expect(grandChild.loomaLineEnd).toBe(5);
+
+    const item1 = topList.items[1] as Tokens.ListItem & AnnotatedToken;
+    const innerCode = item1.tokens.find((t) => t.type === 'code') as AnnotatedToken;
+    expect(innerCode.loomaLine).toBe(7);
+    expect(innerCode.loomaLineEnd).toBe(9);
+
+    // Footnote 1-based line numbers with and without frontmatter (using preview-pane's fmLineOffset + 1 convention)
+    const noFmDoc = '[^a]: First line footnote\n\nBody[^a] and[^b]\n\n[^b]: Fifth line footnote\n';
+    const noFmRes = extractFootnotes(noFmDoc, 1);
+    expect(noFmRes.defs.get('a')?.line).toBe(1);
+    expect(noFmRes.defs.get('b')?.line).toBe(5);
+
+    const withFmDoc = [
+      '---', // 1
+      'title: Demo', // 2
+      'author: Looma', // 3
+      'tags: test', // 4
+      '---', // 5
+      'Body[^f1]', // 6
+      '', // 7
+      '[^f1]: Eighth line footnote', // 8
+    ].join('\n');
+    const fm = extractFrontmatter(withFmDoc)!;
+    const withFmRes = extractFootnotes(fm.rest, fm.lineCount + 1);
+    expect(withFmRes.defs.get('f1')?.line).toBe(8);
+  });
+
+  it('M2-E2: computeMinimalDiff preserves UTF-16 surrogate pairs when diffing Emoji and astral Unicode', () => {
+    const d1 = computeMinimalDiff('Hello 😀 world', 'Hello 😁 world');
+    expect(d1).toEqual({ from: 6, to: 8, insert: '😁' });
+    expect('Hello 😀 world'.slice(0, d1!.from) + d1!.insert + 'Hello 😀 world'.slice(d1!.to)).toBe(
+      'Hello 😁 world',
+    );
+
+    // Shared low-surrogate suffix case
+    const a = 'X\uD83D\uDE00Y';
+    const b = 'X\uD83E\uDE00Y';
+    const d2 = computeMinimalDiff(a, b);
+    expect(d2).toEqual({ from: 1, to: 3, insert: '\uD83E\uDE00' });
+    expect(a.slice(0, d2!.from) + d2!.insert + a.slice(d2!.to)).toBe(b);
   });
 });

@@ -7,6 +7,7 @@ import {
   type MarketplaceInstallResult,
   type MarketplacePluginEntry,
   type MarketplaceRegistryIndex,
+  type PluginCapability,
   type PluginManifest,
 } from '@looma/plugin-sdk';
 import { isApiVersionCompatible } from './plugin-manager.ts';
@@ -37,26 +38,67 @@ export function computeSha256Hex(buf: Uint8Array): string {
   return crypto.createHash('sha256').update(buf).digest('hex').toLowerCase();
 }
 
+const VALID_PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,62}[a-z0-9]$/i;
+const WIN_RESERVED_DEVICE_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+
+/**
+ * Strictly validate and normalize a plugin directory name (M1-S3):
+ * rejects `.staging`, dot-prefixed/suffixed IDs, `..`, invalid chars, and Windows reserved device names.
+ */
 export function sanitizePluginDirName(pluginId: string): string {
-  const clean = pluginId.trim().replace(/[^a-zA-Z0-9._-]/g, '_');
-  if (!clean || clean === '.' || clean === '..') {
-    throw new Error(`Invalid plugin id: "${pluginId}"`);
+  const clean = typeof pluginId === 'string' ? pluginId.trim() : '';
+  if (
+    !clean ||
+    !VALID_PLUGIN_ID_RE.test(clean) ||
+    clean.includes('..') ||
+    clean.toLowerCase() === '.staging' ||
+    WIN_RESERVED_DEVICE_RE.test(clean)
+  ) {
+    throw new Error(`Invalid or unsafe plugin id: "${pluginId}"`);
   }
   return clean;
 }
 
 /**
- * Compare two SemVer strings (`a` vs `b`). Returns 1 if a > b, -1 if a < b, 0 if equal.
+ * Compare two SemVer 2.0.0 strings including prerelease identifiers (M1-E2):
+ * e.g. `1.0.0 > 1.0.0-alpha.1`, `1.0.0-beta.2 > 1.0.0-beta.1`, `1.0.0-alpha.10 > 1.0.0-alpha.2`.
+ * Returns 1 if a > b, -1 if a < b, 0 if equal.
  */
 export function compareSemVer(a: string, b: string): number {
-  const parse = (v: string): [number, number, number] => {
-    const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(v.trim());
-    return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [0, 0, 0];
+  const parse = (
+    v: string,
+  ): {
+    readonly nums: [number, number, number];
+    readonly pre: ReadonlyArray<string>;
+  } => {
+    const clean = v.trim().replace(/^v/i, '').split('+')[0] ?? '';
+    const m = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/.exec(clean);
+    if (!m) return { nums: [0, 0, 0], pre: [] };
+    return {
+      nums: [Number(m[1]), Number(m[2]), Number(m[3])],
+      pre: m[4] ? m[4].split('.') : [],
+    };
   };
   const pa = parse(a);
   const pb = parse(b);
   for (let i = 0; i < 3; i++) {
-    if (pa[i]! !== pb[i]!) return pa[i]! > pb[i]! ? 1 : -1;
+    if (pa.nums[i]! !== pb.nums[i]!) return pa.nums[i]! > pb.nums[i]! ? 1 : -1;
+  }
+  if (pa.pre.length === 0 && pb.pre.length === 0) return 0;
+  if (pa.pre.length === 0) return 1;
+  if (pb.pre.length === 0) return -1;
+  const maxLen = Math.max(pa.pre.length, pb.pre.length);
+  for (let i = 0; i < maxLen; i++) {
+    const segA = pa.pre[i];
+    const segB = pb.pre[i];
+    if (segA === undefined) return -1;
+    if (segB === undefined) return 1;
+    if (segA === segB) continue;
+    const numA = /^\d+$/.test(segA);
+    const numB = /^\d+$/.test(segB);
+    if (numA && numB) return Number(segA) > Number(segB) ? 1 : -1;
+    if (numA !== numB) return numA ? -1 : 1;
+    return segA > segB ? 1 : -1;
   }
   return 0;
 }
@@ -65,17 +107,25 @@ export function isValidRegistryIndex(raw: unknown): raw is MarketplaceRegistryIn
   if (!raw || typeof raw !== 'object') return false;
   const obj = raw as Partial<MarketplaceRegistryIndex>;
   if (obj.schemaVersion !== 1 || !Array.isArray(obj.plugins)) return false;
+  const stamp = obj.updatedAt ?? obj.generatedAt;
+  if (typeof stamp !== 'string' || Number.isNaN(Date.parse(stamp))) return false;
   return obj.plugins.every((item) => {
     if (!item || typeof item !== 'object') return false;
     const p = item as Partial<MarketplacePluginEntry>;
+    if (typeof p.id !== 'string') return false;
+    try {
+      sanitizePluginDirName(p.id);
+    } catch {
+      return false;
+    }
     return (
-      typeof p.id === 'string' &&
-      p.id.length > 0 &&
       typeof p.name === 'string' &&
+      p.name.trim().length > 0 &&
       typeof p.latestVersion === 'string' &&
       typeof p.downloadUrl === 'string' &&
       typeof p.sha256 === 'string' &&
-      /^[0-9a-fA-F]{64}$/.test(p.sha256)
+      /^[0-9a-fA-F]{64}$/.test(p.sha256) &&
+      Array.isArray(p.capabilities)
     );
   });
 }
@@ -176,18 +226,20 @@ function validateRelativeZipEntryPath(entryPath: string): string {
   return parts.join('/');
 }
 
-/**
- * Pure zero-dependency ZIP parser & extractor with strict Zip-Slip, symlink, CRC-32,
- * entry-count, and uncompressed-byte bomb protection.
- */
-export function extractZipBufferSafely(
+function isIgnoredArchiveNoise(relPath: string): boolean {
+  const parts = relPath.split('/');
+  if (parts[0] === '__MACOSX') return true;
+  const base = parts[parts.length - 1] ?? '';
+  return base === '.DS_Store' || base === 'Thumbs.db' || base.startsWith('._');
+}
+
+function parseZipEntriesSafely(
   zipBuf: Buffer,
-  destDir: string,
   limits?: {
     readonly maxExtractedBytes?: number;
     readonly maxEntries?: number;
   },
-): ReadonlyArray<string> {
+): ReadonlyArray<{ readonly relPath: string; readonly data: Buffer }> {
   if (zipBuf.length < 22) {
     throw new Error('Invalid ZIP archive: file too small');
   }
@@ -198,11 +250,14 @@ export function extractZipBufferSafely(
   const maxExtracted = limits?.maxExtractedBytes ?? MARKETPLACE_MAX_EXTRACTED_BYTES;
   const maxEntries = limits?.maxEntries ?? MARKETPLACE_MAX_ZIP_ENTRIES;
 
-  // Locate End-of-Central-Directory record (0x06054b50)
+  // Locate End-of-Central-Directory record (0x06054b50) with strict comment-length verification (M1-E1)
   const minPos = Math.max(0, zipBuf.length - 65557);
   let eocdPos = -1;
   for (let i = zipBuf.length - 22; i >= minPos; i--) {
-    if (zipBuf.readUInt32LE(i) === 0x06054b50) {
+    if (
+      zipBuf.readUInt32LE(i) === 0x06054b50 &&
+      zipBuf.readUInt16LE(i + 20) === zipBuf.length - (i + 22)
+    ) {
       eocdPos = i;
       break;
     }
@@ -254,7 +309,7 @@ export function extractZipBufferSafely(
 
     const isDir = rawName.endsWith('/') || rawName.endsWith('\\');
     const cleanRel = validateRelativeZipEntryPath(rawName);
-    if (!cleanRel) continue;
+    if (!cleanRel || isIgnoredArchiveNoise(cleanRel)) continue;
     if (isDir) {
       parsedEntries.push({ rawName: cleanRel, isDir: true, data: Buffer.alloc(0) });
       continue;
@@ -279,17 +334,18 @@ export function extractZipBufferSafely(
     }
 
     const compressed = zipBuf.subarray(dataStart, dataEnd);
+    const remaining = maxExtracted - totalUncompressed;
     let output: Buffer;
     if (method === 0) {
       output = Buffer.from(compressed);
     } else if (method === 8) {
-      const remaining = maxExtracted - totalUncompressed;
-      output = zlib.inflateRawSync(compressed, { maxOutputLength: remaining });
+      // M1-E1: Node zlib rejects maxOutputLength === 0; allow >= 1 then enforce output.length <= remaining
+      output = zlib.inflateRawSync(compressed, { maxOutputLength: Math.max(1, remaining) });
     } else {
       throw new Error(`Unsupported ZIP compression method ${method} for "${cleanRel}"`);
     }
 
-    if (output.length > maxExtracted - totalUncompressed) {
+    if (output.length > remaining) {
       throw new Error(`ZIP archive exceeds maximum uncompressed limit (${maxExtracted} bytes)`);
     }
     const actualCrc = computeCrc32(output);
@@ -301,7 +357,7 @@ export function extractZipBufferSafely(
     parsedEntries.push({ rawName: cleanRel, isDir: false, data: output });
   }
 
-  // Auto-unwrap single top-level directory if all files share one prefix containing `manifest.json`
+  // Auto-unwrap single top-level directory (M1-B2: __MACOSX noise already filtered)
   const fileEntries = parsedEntries.filter((e) => !e.isDir);
   let stripPrefix = '';
   if (fileEntries.length > 0 && !fileEntries.some((e) => e.rawName === 'manifest.json')) {
@@ -315,25 +371,96 @@ export function extractZipBufferSafely(
     }
   }
 
-  fs.mkdirSync(destDir, { recursive: true });
-  const realDest = fs.realpathSync(destDir);
-  const writtenFiles: string[] = [];
-
+  const normalized: Array<{ readonly relPath: string; readonly data: Buffer }> = [];
   for (const entry of fileEntries) {
     const rel = stripPrefix ? entry.rawName.slice(stripPrefix.length) : entry.rawName;
     if (!rel) continue;
     const safeRel = validateRelativeZipEntryPath(rel);
-    const outPath = path.resolve(realDest, safeRel);
+    if (isIgnoredArchiveNoise(safeRel)) continue;
+    normalized.push({ relPath: safeRel, data: entry.data });
+  }
+  return normalized;
+}
+
+/**
+ * Pure zero-dependency ZIP parser & extractor with strict Zip-Slip, symlink, CRC-32,
+ * entry-count, uncompressed-byte bomb protection, and macOS `__MACOSX` filtering.
+ */
+export function extractZipBufferSafely(
+  zipBuf: Buffer,
+  destDir: string,
+  limits?: {
+    readonly maxExtractedBytes?: number;
+    readonly maxEntries?: number;
+  },
+): ReadonlyArray<string> {
+  const entries = parseZipEntriesSafely(zipBuf, limits);
+  fs.mkdirSync(destDir, { recursive: true });
+  const realDest = fs.realpathSync(destDir);
+  const writtenFiles: string[] = [];
+
+  for (const entry of entries) {
+    const outPath = path.resolve(realDest, entry.relPath);
     const checkRel = path.relative(realDest, outPath);
     if (!checkRel || checkRel.startsWith('..') || path.isAbsolute(checkRel)) {
-      throw new Error(`Blocked ZIP output escape: "${safeRel}"`);
+      throw new Error(`Blocked ZIP output escape: "${entry.relPath}"`);
     }
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
     fs.writeFileSync(outPath, entry.data);
-    writtenFiles.push(safeRel);
+    writtenFiles.push(entry.relPath);
   }
 
   return writtenFiles;
+}
+
+/**
+ * Inspect a plugin `.zip` entirely in memory (zero disk writes) so the UI can present authentic
+ * manifest metadata & capabilities for user consent BEFORE extraction (M1-S2).
+ */
+export function inspectPluginZipBuffer(
+  zipBuffer: Buffer,
+  sdkVersion: string = LOOMA_SDK_API_VERSION,
+): { readonly manifest: PluginManifest; readonly sha256: string; readonly sizeBytes: number } {
+  const entries = parseZipEntriesSafely(zipBuffer);
+  const fileMap = new Map(entries.map((e) => [e.relPath, e.data]));
+  const manifestBuf = fileMap.get('manifest.json');
+  if (!manifestBuf) {
+    throw new Error('插件包根目录缺少 manifest.json');
+  }
+  const rawManifest = JSON.parse(manifestBuf.toString('utf8')) as Partial<PluginManifest>;
+  if (!rawManifest.id || !rawManifest.name || !rawManifest.version || !rawManifest.main) {
+    throw new Error('插件 manifest.json 缺少必填字段 (id / name / version / main)');
+  }
+  sanitizePluginDirName(rawManifest.id);
+
+  const normMain = validateRelativeZipEntryPath(rawManifest.main);
+  if (!fileMap.has(normMain)) {
+    throw new Error(`插件入口文件无效或不存在：${rawManifest.main}`);
+  }
+  if (rawManifest.styles) {
+    const normStyle = validateRelativeZipEntryPath(rawManifest.styles);
+    if (!fileMap.has(normStyle)) {
+      throw new Error(`插件样式文件无效或不存在：${rawManifest.styles}`);
+    }
+  }
+  const apiVersion = rawManifest.engines?.looma ?? rawManifest.apiVersion ?? '^1.0.0';
+  if (!isApiVersionCompatible(apiVersion, sdkVersion)) {
+    throw new Error(
+      `插件版本不兼容当前 Looma SDK (${sdkVersion})，需要 apiVersion "${apiVersion}"`,
+    );
+  }
+
+  const normalizedManifest: PluginManifest = {
+    ...(rawManifest as PluginManifest),
+    apiVersion,
+    kind: 'external',
+    capabilities: Array.isArray(rawManifest.capabilities) ? rawManifest.capabilities : [],
+  };
+  return {
+    manifest: normalizedManifest,
+    sha256: computeSha256Hex(zipBuffer),
+    sizeBytes: zipBuffer.length,
+  };
 }
 
 function isRealPathInsideDir(parentDir: string, childPath: string): boolean {
@@ -352,15 +479,24 @@ export interface InstallPluginZipOptions {
   readonly pluginsDir: string;
   readonly expectedPluginId?: string;
   readonly expectedSha256?: string;
+  readonly expectedVersion?: string;
+  readonly expectedCapabilities?: ReadonlyArray<PluginCapability>;
   readonly sdkVersion?: string;
 }
 
 /**
- * Verify SHA-256, extract safely into staging, validate manifest & SemVer ABI compatibility,
+ * Verify SHA-256, extract safely into staging, validate manifest, version, capabilities, & SemVer ABI,
  * and atomically swap into `<pluginsDir>/<pluginId>/` (keeping a backup for rollback on update).
  */
 export function installPluginZipBuffer(options: InstallPluginZipOptions): MarketplaceInstallResult {
-  const { zipBuffer, pluginsDir, expectedPluginId, expectedSha256 } = options;
+  const {
+    zipBuffer,
+    pluginsDir,
+    expectedPluginId,
+    expectedSha256,
+    expectedVersion,
+    expectedCapabilities,
+  } = options;
   const sdkVersion = options.sdkVersion ?? LOOMA_SDK_API_VERSION;
 
   if (expectedSha256) {
@@ -391,10 +527,27 @@ export function installPluginZipBuffer(options: InstallPluginZipOptions): Market
     if (!rawManifest.id || !rawManifest.name || !rawManifest.version || !rawManifest.main) {
       throw new Error('插件 manifest.json 缺少必填字段 (id / name / version / main)');
     }
+    const safeDirName = sanitizePluginDirName(rawManifest.id);
     if (expectedPluginId && rawManifest.id !== expectedPluginId) {
       throw new Error(
         `插件 ID 不匹配：索引声称 "${expectedPluginId}"，压缩包内为 "${rawManifest.id}"`,
       );
+    }
+    if (expectedVersion && rawManifest.version !== expectedVersion) {
+      throw new Error(
+        `插件版本不匹配：预期 "${expectedVersion}"，压缩包内为 "${rawManifest.version}"`,
+      );
+    }
+    const declaredCaps = Array.isArray(rawManifest.capabilities) ? rawManifest.capabilities : [];
+    if (expectedCapabilities) {
+      const allowedCaps = new Set<string>(expectedCapabilities);
+      for (const cap of declaredCaps) {
+        if (!allowedCaps.has(cap)) {
+          throw new Error(
+            `插件权限超出确认范围：压缩包内 manifest.json 声明了未经确认的权限 "${cap}"`,
+          );
+        }
+      }
     }
 
     const entryPath = path.resolve(stageDir, rawManifest.main);
@@ -419,9 +572,9 @@ export function installPluginZipBuffer(options: InstallPluginZipOptions): Market
       ...(rawManifest as PluginManifest),
       apiVersion,
       kind: 'external',
+      capabilities: declaredCaps,
     };
 
-    const safeDirName = sanitizePluginDirName(normalizedManifest.id);
     const finalDir = path.join(pluginsDir, safeDirName);
     let backupDir: string | undefined;
     let hadPrevious = false;

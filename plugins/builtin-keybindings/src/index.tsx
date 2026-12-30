@@ -49,8 +49,11 @@ function KeybindingsModal({ ctx }: { readonly ctx: PluginContext }): React.React
         const cmd = ctx.commands.get(entry.commandId);
         return {
           ...entry,
-          title: cmd?.descriptor.title ?? entry.commandId,
-          category: cmd?.descriptor.category ?? '其它',
+          title: tr(`cmd.${entry.commandId}`, cmd?.descriptor.title ?? entry.commandId),
+          category: tr(
+            `cmdCat.${cmd?.descriptor.category ?? '其它'}`,
+            cmd?.descriptor.category ?? '其它',
+          ),
         };
       })
       .filter(

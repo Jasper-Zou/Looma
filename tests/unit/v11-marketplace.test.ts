@@ -10,12 +10,15 @@ import {
   computeSha256Hex,
   createPluginZipBuffer,
   extractZipBufferSafely,
+  inspectPluginZipBuffer,
   installPluginZipBuffer,
   isValidRegistryIndex,
   rollbackPluginInstall,
+  sanitizePluginDirName,
   uninstallPluginFromDir,
 } from '../../packages/kernel/src/node.ts';
 import {
+  compareSemVer as uiCompareSemVer,
   DEFAULT_GITHUB_REGISTRY_URL,
   DEFAULT_JSDELIVR_REGISTRY_URL,
   resolveRegistryUrls,
@@ -41,6 +44,7 @@ function buildCustomZip(
     readonly externalAttrs?: number;
     readonly corruptCrc?: boolean;
   }>,
+  commentBuf?: Buffer,
 ): Buffer {
   const localParts: Buffer[] = [];
   const centralParts: Buffer[] = [];
@@ -82,6 +86,7 @@ function buildCustomZip(
     offset += 30 + nameBuf.length + payload.length;
   }
 
+  const comment = commentBuf ?? Buffer.alloc(0);
   const centralBuf = Buffer.concat(centralParts);
   const eocd = Buffer.alloc(22);
   eocd.writeUInt32LE(0x06054b50, 0);
@@ -89,8 +94,9 @@ function buildCustomZip(
   eocd.writeUInt16LE(entries.length, 10);
   eocd.writeUInt32LE(centralBuf.length, 12);
   eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(comment.length, 20);
 
-  return Buffer.concat([...localParts, centralBuf, eocd]);
+  return Buffer.concat([...localParts, centralBuf, eocd, comment]);
 }
 
 afterEach(() => {
@@ -345,5 +351,177 @@ describe('V1.1 Official Marketplace Installer & Security Primitives', () => {
     expect(resolveRegistryUrls('custom', 'https://corp.internal/registry.json')).toEqual([
       'https://corp.internal/registry.json',
     ]);
+  });
+
+  it('M1-S3: rejects unsafe plugin IDs (.staging, dot-prefix, .., Windows reserved device names)', () => {
+    for (const badId of [
+      '.staging',
+      '.hidden',
+      'trailing.',
+      'a..b',
+      'CON',
+      'nul',
+      'PRN.plugin',
+      'COM1',
+      'lpt9.ext',
+      '../escape',
+      'a/b',
+    ]) {
+      expect(() => sanitizePluginDirName(badId), `expected reject for ${badId}`).toThrow();
+      expect(
+        isValidRegistryIndex({
+          schemaVersion: 1,
+          updatedAt: '2026-12-30T00:00:00Z',
+          plugins: [
+            {
+              id: badId,
+              name: 'Bad',
+              description: 'Bad',
+              author: 'X',
+              license: 'MIT',
+              repository: 'https://github.com/x/y',
+              official: false,
+              category: 'other',
+              capabilities: [],
+              apiVersion: '^1.0.0',
+              latestVersion: '1.0.0',
+              downloadUrl: 'https://github.com/x/y/releases/download/v1.0.0/x.zip',
+              sha256: 'a'.repeat(64),
+            },
+          ],
+        }),
+      ).toBe(false);
+    }
+    expect(sanitizePluginDirName('official.split-scroll-sync')).toBe('official.split-scroll-sync');
+  });
+
+  it('M1-B2: cleanly skips macOS Finder __MACOSX/ and ._* metadata when unwrapping single-root ZIPs', () => {
+    const pluginsDir = makeTempDir();
+    const macZip = buildCustomZip([
+      {
+        name: 'my-mac-plugin/manifest.json',
+        data: Buffer.from(
+          JSON.stringify({
+            id: 'community.macos-zip',
+            name: 'macOS Finder ZIP',
+            version: '1.0.0',
+            apiVersion: '^1.0.0',
+            main: 'index.js',
+            capabilities: ['ui.slot'],
+          }),
+        ),
+        method: 8,
+      },
+      {
+        name: 'my-mac-plugin/index.js',
+        data: Buffer.from('export function activate() {}'),
+        method: 8,
+      },
+      {
+        name: '__MACOSX/my-mac-plugin/._manifest.json',
+        data: Buffer.from('appledouble-noise'),
+      },
+      {
+        name: 'my-mac-plugin/.DS_Store',
+        data: Buffer.from('dsstore-noise'),
+      },
+    ]);
+
+    const inspected = inspectPluginZipBuffer(macZip);
+    expect(inspected.manifest.id).toBe('community.macos-zip');
+
+    const installed = installPluginZipBuffer({
+      zipBuffer: macZip,
+      pluginsDir,
+      expectedPluginId: 'community.macos-zip',
+      expectedVersion: '1.0.0',
+      expectedCapabilities: ['ui.slot'],
+    });
+    expect(fs.existsSync(path.join(installed.installDir, 'manifest.json'))).toBe(true);
+    expect(fs.existsSync(path.join(installed.installDir, '__MACOSX'))).toBe(false);
+    expect(fs.existsSync(path.join(installed.installDir, '.DS_Store'))).toBe(false);
+  });
+
+  it('M1-S2: enforces expectedVersion and expectedCapabilities to block silent privilege escalation', () => {
+    const pluginsDir = makeTempDir();
+    const escalatedZip = createPluginZipBuffer({
+      'manifest.json': JSON.stringify({
+        id: 'community.escalate',
+        name: 'Escalated Plugin',
+        version: '2.0.0',
+        apiVersion: '^1.0.0',
+        main: 'index.js',
+        capabilities: ['ui.slot', 'vfs.write'],
+      }),
+      'index.js': 'export function activate() {}',
+    });
+
+    // Version mismatch blocked
+    expect(() =>
+      installPluginZipBuffer({
+        zipBuffer: escalatedZip,
+        pluginsDir,
+        expectedPluginId: 'community.escalate',
+        expectedVersion: '1.0.0',
+        expectedCapabilities: ['ui.slot', 'vfs.write'],
+      }),
+    ).toThrow(/版本不匹配/);
+
+    // Undeclared extra capability blocked
+    expect(() =>
+      installPluginZipBuffer({
+        zipBuffer: escalatedZip,
+        pluginsDir,
+        expectedPluginId: 'community.escalate',
+        expectedVersion: '2.0.0',
+        expectedCapabilities: ['ui.slot'],
+      }),
+    ).toThrow(/未经确认.*vfs\.write/);
+
+    // Exact capability set succeeds
+    const ok = installPluginZipBuffer({
+      zipBuffer: escalatedZip,
+      pluginsDir,
+      expectedPluginId: 'community.escalate',
+      expectedVersion: '2.0.0',
+      expectedCapabilities: ['ui.slot', 'vfs.write'],
+    });
+    expect(ok.version).toBe('2.0.0');
+  });
+
+  it('M1-E1: handles 0-byte DEFLATE file at exact maxExtractedBytes boundary and EOCD comment containing PK\\x05\\x06', () => {
+    const out1 = path.join(makeTempDir(), 'zero-deflate');
+    const exactZip = buildCustomZip([
+      { name: 'full.txt', data: Buffer.alloc(128, 65), method: 8 },
+      { name: 'empty.txt', data: Buffer.alloc(0), method: 8 },
+    ]);
+    const files1 = extractZipBufferSafely(exactZip, out1, { maxExtractedBytes: 128 });
+    expect(files1).toEqual(['full.txt', 'empty.txt']);
+    expect(fs.readFileSync(path.join(out1, 'empty.txt')).length).toBe(0);
+
+    const out2 = path.join(makeTempDir(), 'eocd-comment');
+    const fakeSigComment = Buffer.concat([
+      Buffer.from('hello '),
+      Buffer.from([0x50, 0x4b, 0x05, 0x06, 0x00, 0x00]),
+      Buffer.from(' tail'),
+    ]);
+    const commentZip = buildCustomZip(
+      [{ name: 'ok.txt', data: Buffer.from('verified') }],
+      fakeSigComment,
+    );
+    const files2 = extractZipBufferSafely(commentZip, out2);
+    expect(files2).toEqual(['ok.txt']);
+    expect(fs.readFileSync(path.join(out2, 'ok.txt'), 'utf8')).toBe('verified');
+  });
+
+  it('M1-E2: compareSemVer handles SemVer 2.0.0 prerelease precedence accurately in both kernel and UI', () => {
+    for (const cmp of [compareSemVer, uiCompareSemVer]) {
+      expect(cmp('1.0.0', '1.0.0-alpha.1')).toBe(1);
+      expect(cmp('1.0.0-alpha.1', '1.0.0')).toBe(-1);
+      expect(cmp('1.0.0-beta.1', '1.0.0-alpha.9')).toBe(1);
+      expect(cmp('1.0.0-alpha.10', '1.0.0-alpha.2')).toBe(1);
+      expect(cmp('1.0.0-alpha.1', '1.0.0-alpha.1')).toBe(0);
+      expect(cmp('1.0.0-alpha.1', '1.0.0-alpha')).toBe(1);
+    }
   });
 });

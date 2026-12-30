@@ -22,14 +22,16 @@ export interface MarketplacePluginEntry {
   /** Lowercase 64-char hex SHA-256 digest of the release `.zip` archive. */
   readonly sha256: string;
   readonly sizeBytes?: number;
-  readonly updatedAt: string;
+  readonly updatedAt?: string;
   readonly capabilities: ReadonlyArray<PluginCapability>;
   readonly changelog?: string;
 }
 
 export interface MarketplaceRegistryIndex {
   readonly schemaVersion: 1;
-  readonly generatedAt: string;
+  readonly updatedAt: string;
+  /** Legacy alias kept optional for backwards compatibility. */
+  readonly generatedAt?: string;
   readonly plugins: ReadonlyArray<MarketplacePluginEntry>;
 }
 
@@ -44,8 +46,17 @@ export interface MarketplaceInstallRequest {
   readonly downloadUrl: string;
   readonly expectedSha256: string;
   readonly expectedVersion?: string;
+  /** Exact capability set consented by the user; any extra capability inside manifest.json is rejected. */
+  readonly expectedCapabilities?: ReadonlyArray<PluginCapability>;
   /** Optional user-configured HTTPS acceleration prefix (e.g. `https://mirror.example.com/`). */
   readonly mirrorPrefix?: string;
+}
+
+export interface LocalZipInspectResult {
+  readonly zipPath: string;
+  readonly sha256: string;
+  readonly sizeBytes: number;
+  readonly manifest: PluginManifest;
 }
 
 export interface MarketplaceInstallResult {

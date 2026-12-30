@@ -50,13 +50,20 @@ function CommandPaletteModal({
     return ctx.commands
       .list()
       .filter((c) => ctx.commands.canExecute(c.descriptor.id))
+      .map((c) => ({
+        ...c,
+        displayTitle: tr(`cmd.${c.descriptor.id}`, c.descriptor.title),
+        displayCategory: c.descriptor.category
+          ? tr(`cmdCat.${c.descriptor.category}`, c.descriptor.category)
+          : undefined,
+      }))
       .filter((c) =>
         fuzzyMatch(
-          `${c.descriptor.category ?? ''} ${c.descriptor.title} ${c.descriptor.id}`,
+          `${c.displayCategory ?? ''} ${c.descriptor.category ?? ''} ${c.displayTitle} ${c.descriptor.title} ${c.descriptor.id}`,
           query,
         ),
       )
-      .sort((a, b) => a.descriptor.title.localeCompare(b.descriptor.title, 'zh-CN'));
+      .sort((a, b) => a.displayTitle.localeCompare(b.displayTitle, 'zh-CN'));
   }, [ctx, query]);
 
   const safeIdx = Math.min(selected, Math.max(0, items.length - 1));
@@ -128,7 +135,7 @@ function CommandPaletteModal({
                 }}
               >
                 <div className="flex min-w-0 items-center gap-2">
-                  {item.descriptor.category && (
+                  {item.displayCategory && (
                     <span
                       className="rounded px-1.5 py-0.5 text-[10px]"
                       style={{
@@ -136,10 +143,10 @@ function CommandPaletteModal({
                         color: 'var(--looma-fg-muted)',
                       }}
                     >
-                      {item.descriptor.category}
+                      {item.displayCategory}
                     </span>
                   )}
-                  <span className="truncate font-medium">{item.descriptor.title}</span>
+                  <span className="truncate font-medium">{item.displayTitle}</span>
                   <span className="hidden truncate font-mono text-[10px] opacity-50 sm:inline">
                     {item.descriptor.id}
                   </span>

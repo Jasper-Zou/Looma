@@ -1856,6 +1856,18 @@ export function activate(ctx) {
         res.end(zips[m[1]!]);
         return;
       }
+      // M1-B3: Rogue mirror returning HTTP 200 HTML -> SHA-256 must fail & auto-fallback to direct origin
+      if ((req.url ?? '').startsWith('/bad-mirror/')) {
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end('<html><body>429 Mirror Hijack Page</body></html>');
+        return;
+      }
+      // M1-S1: Malicious 302 redirect to forbidden protocol
+      if (req.url === '/redirect-evil') {
+        res.writeHead(302, { Location: 'file:///etc/passwd' });
+        res.end();
+        return;
+      }
       res.writeHead(404);
       res.end('Not Found');
     });
@@ -1896,6 +1908,50 @@ export function activate(ctx) {
       }),
     );
 
+    // M1-B1: Dev directory v1.0.0 vs Marketplace ZIP v2.0.0 with identical plugin ID
+    const devConflictDir = path.join(tmp, 'dev-conflict-plugin');
+    fs.mkdirSync(devConflictDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(devConflictDir, 'manifest.json'),
+      JSON.stringify({
+        id: 'conflict.demo',
+        name: 'Conflict Demo',
+        version: '1.0.0',
+        apiVersion: '^1.0.0',
+        main: 'index.js',
+        capabilities: ['ui.slot'],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(devConflictDir, 'index.js'),
+      `export function activate(ctx) {
+  ctx.subscriptions.add(ctx.slots.register({
+    id: 'conflict.demo.badge', slot: 'statusbar.right', pluginId: ctx.manifest.id, order: 7,
+    render: () => { const el = document.createElement('span'); el.setAttribute('data-conflict-demo', 'v1'); el.textContent = 'DEV_DIR_v1'; return el; },
+  }));
+}\n`,
+    );
+    const conflictZipV2Path = path.join(tmp, 'conflict-v2.zip');
+    fs.writeFileSync(
+      conflictZipV2Path,
+      makeStoreZip({
+        'manifest.json': JSON.stringify({
+          id: 'conflict.demo',
+          name: 'Conflict Demo',
+          version: '2.0.0',
+          apiVersion: '^1.0.0',
+          main: 'index.js',
+          capabilities: ['ui.slot'],
+        }),
+        'index.js': `export function activate(ctx) {
+  ctx.subscriptions.add(ctx.slots.register({
+    id: 'conflict.demo.badge', slot: 'statusbar.right', pluginId: ctx.manifest.id, order: 7,
+    render: () => { const el = document.createElement('span'); el.setAttribute('data-conflict-demo', 'v2'); el.textContent = 'MARKETPLACE_v2'; return el; },
+  }));
+}\n`,
+      }),
+    );
+
     let app: ElectronApplication | undefined;
     try {
       app = await electron.launch({
@@ -1910,28 +1966,35 @@ export function activate(ctx) {
         { timeout: 15_000 },
       );
 
-      // Configure custom local mock registry & open Marketplace tab directly
-      await page.evaluate(async (regUrl) => {
-        const k = (
-          window as unknown as {
-            __loomaKernel: {
-              configStore: {
-                forPlugin: (id: string) => { set: (key: string, val: unknown) => void };
+      // Configure custom local mock registry + ROGUE mirror prefix (M1-B3 fallback test!) & open Marketplace tab
+      await page.evaluate(
+        async ({ regUrl, badMirror }) => {
+          const k = (
+            window as unknown as {
+              __loomaKernel: {
+                configStore: {
+                  forPlugin: (id: string) => { set: (key: string, val: unknown) => void };
+                };
+                commands: { execute: (id: string, ...a: unknown[]) => Promise<unknown> };
               };
-              commands: { execute: (id: string, ...a: unknown[]) => Promise<unknown> };
-            };
-          }
-        ).__loomaKernel;
-        const cfg = k.configStore.forPlugin('official.marketplace');
-        cfg.set('sourceMode', 'custom');
-        cfg.set('customRegistryUrl', regUrl);
-        await k.commands.execute('marketplace.open');
-      }, `http://127.0.0.1:${port}/registry.json`);
+            }
+          ).__loomaKernel;
+          const cfg = k.configStore.forPlugin('official.marketplace');
+          cfg.set('sourceMode', 'custom');
+          cfg.set('customRegistryUrl', regUrl);
+          cfg.set('mirrorPrefix', badMirror);
+          await k.commands.execute('marketplace.open');
+        },
+        {
+          regUrl: `http://127.0.0.1:${port}/registry.json`,
+          badMirror: `http://127.0.0.1:${port}/bad-mirror/`,
+        },
+      );
 
       await expect(page.locator('[data-looma-marketplace="true"]')).toBeVisible();
       await expect(page.locator('[data-looma-market-card="demo.market.multi"]')).toBeVisible();
 
-      // 1. Install v1.0.0 -> Permission Consent -> Confirm -> Live activation with ZERO restart
+      // 1. Install v1.0.0 -> Rogue mirror HTML fails SHA-256 -> auto-falls back to direct origin (M1-B3!)
       await page.locator('[data-looma-market-install="demo.market.multi"]').click();
       await expect(page.locator('[data-looma-market-consent="demo.market.multi"]')).toBeVisible();
       await page.locator('[data-looma-market-confirm-install="true"]').click();
@@ -1939,11 +2002,12 @@ export function activate(ctx) {
         'MARKET_DEMO_v1.0.0',
       );
 
-      // 2. Hot-update v1.0.0 -> v1.1.0 (verifies sibling helper.js cache-busting!)
+      // 2. Hot-update v1.0.0 -> v1.1.0 via Batch "Update All" -> MUST show batch permission consent (M1-S2!)
       activeVer = '1.1.0';
       await page.locator('[data-looma-marketplace="true"] button', { hasText: '刷新' }).click();
-      await expect(page.locator('[data-looma-market-update="demo.market.multi"]')).toBeVisible();
-      await page.locator('[data-looma-market-update="demo.market.multi"]').click();
+      await expect(page.locator('[data-looma-market-update-all="true"]')).toBeVisible();
+      await page.locator('[data-looma-market-update-all="true"]').click();
+      await expect(page.locator('[data-looma-market-consent="batch-update"]')).toBeVisible();
       await page.locator('[data-looma-market-confirm-install="true"]').click();
       await expect(page.locator('[data-looma-market-demo="true"]')).toHaveText(
         'MARKET_DEMO_v1.1.0',
@@ -1986,7 +2050,7 @@ export function activate(ctx) {
       await expect(page.locator('[data-looma-market-demo="true"]')).toHaveCount(0);
       expect(fs.existsSync(path.join(userData, 'plugins', 'demo.market.multi'))).toBe(false);
 
-      // 5. Offline local .zip import -> Activates live with zero network
+      // 5. Offline local .zip import -> MUST pause for 2-step permission consent BEFORE installing (M1-S2!)
       await page.evaluate(async (zipPath) => {
         const k = (
           window as unknown as {
@@ -1997,11 +2061,73 @@ export function activate(ctx) {
         ).__loomaKernel;
         await k.commands.execute('marketplace.installLocalZip', zipPath);
       }, offlineZipPath);
+      await expect(page.locator('[data-looma-market-consent="demo.offline.zip"]')).toBeVisible();
+      await expect(page.locator('[data-looma-offline-zip="true"]')).toHaveCount(0);
+      await page.locator('[data-looma-market-confirm-install="true"]').click();
       await expect(page.locator('[data-looma-offline-zip="true"]')).toHaveText(
         'OFFLINE_ZIP_ACTIVE',
       );
 
-      // 6. Disabling official.marketplace immediately hides the Marketplace tab (100% pure offline)
+      // 6. M1-B1: Cross-sourceDir same-ID conflict (dev dir v1.0.0 -> marketplace zip v2.0.0 overrides cleanly!)
+      await page.evaluate(async (devDir) => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              commands: { execute: (id: string, ...a: unknown[]) => Promise<unknown> };
+            };
+          }
+        ).__loomaKernel;
+        await k.commands.execute('plugins.loadExternalDir', devDir);
+      }, devConflictDir);
+      await expect(page.locator('[data-conflict-demo="v1"]')).toHaveText('DEV_DIR_v1');
+
+      await page.evaluate(async (zipPath) => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              commands: { execute: (id: string, ...a: unknown[]) => Promise<unknown> };
+            };
+          }
+        ).__loomaKernel;
+        await k.commands.execute('marketplace.installLocalZip', zipPath);
+      }, conflictZipV2Path);
+      await expect(page.locator('[data-looma-market-consent="conflict.demo"]')).toBeVisible();
+      await page.locator('[data-looma-market-confirm-install="true"]').click();
+      await expect(page.locator('[data-conflict-demo="v2"]')).toHaveText('MARKETPLACE_v2');
+
+      // 7. M1-S1: Malicious 302 redirect to file:// is HARD-BLOCKED on redirect hop (never followed!)
+      const redirectBlocked = await page.evaluate(async (evilUrl) => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              services: {
+                get: (t: { id: string }) => {
+                  installMarketplacePlugin: (req: {
+                    pluginId: string;
+                    downloadUrl: string;
+                    expectedSha256: string;
+                  }) => Promise<unknown>;
+                };
+              };
+            };
+          }
+        ).__loomaKernel;
+        const desktop = k.services.get({ id: 'looma.desktop.host' });
+        try {
+          await desktop.installMarketplacePlugin({
+            pluginId: 'demo.redirect.test',
+            downloadUrl: evilUrl,
+            expectedSha256: 'a'.repeat(64),
+          });
+          return 'ALLOWED';
+        } catch (err) {
+          return err instanceof Error ? err.message : String(err);
+        }
+      }, `http://127.0.0.1:${port}/redirect-evil`);
+      expect(redirectBlocked).toMatch(/HTTPS|Blocked|不允许|仅允许/i);
+
+      // 8. Disabling official.marketplace immediately hides the Marketplace tab (100% pure offline),
+      //    AND M1-E2: Installed tab STILL allows uninstalling marketplace plugins offline!
       await page.evaluate(async () => {
         const k = (
           window as unknown as {
@@ -2012,6 +2138,10 @@ export function activate(ctx) {
       });
       await expect(page.locator('[data-looma-pm-tab="official.marketplace.tab"]')).toHaveCount(0);
       await expect(page.locator('[data-looma-marketplace="true"]')).toHaveCount(0);
+      await expect(page.locator('[data-looma-pm-uninstall="demo.offline.zip"]')).toBeVisible();
+      await page.locator('[data-looma-pm-uninstall="demo.offline.zip"]').click();
+      await expect(page.locator('[data-looma-offline-zip="true"]')).toHaveCount(0);
+      expect(fs.existsSync(path.join(userData, 'plugins', 'demo.offline.zip'))).toBe(false);
     } finally {
       if (app) await app.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -2073,38 +2203,57 @@ export function activate(ctx) {
       return Buffer.concat([...localParts, centralBuf, eocd]);
     };
 
-    // Self-contained split-scroll-sync plugin mirroring official.split-scroll-sync's exact math & UX
-    const anchorMathSrc = `
+    // M2-B4: Load REAL `official.split-scroll-sync` v1.0.1 plugin files when sibling repo exists
+    // (with full v1.0.1 fallback copy for standalone GitHub Actions CI checkouts).
+    const siblingPluginDir = path.resolve(
+      ROOT_DIR,
+      '..',
+      'looma-official-plugins',
+      'plugins',
+      'official-split-scroll-sync',
+    );
+    const hasSiblingPlugin =
+      fs.existsSync(path.join(siblingPluginDir, 'manifest.json')) &&
+      fs.existsSync(path.join(siblingPluginDir, 'index.js')) &&
+      fs.existsSync(path.join(siblingPluginDir, 'anchor-math.js'));
+
+    const fallbackAnchorMathSrc = `
 export function clamp(v, min, max) { return Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : min; }
 export function buildMonotonicAnchors({ getEditorLineMetrics, previewBlocks, totalLines, editorMaxScroll, previewMaxScroll }) {
   const safeEdMax = Math.max(0, editorMaxScroll || 0);
   const safePrMax = Math.max(0, previewMaxScroll || 0);
-  const raw = [{ editorY: 0, previewY: 0 }];
+  if (safeEdMax <= 0.5 && safePrMax <= 0.5) return [{ editorY: 0, previewY: 0 }];
+  if (safeEdMax <= 0.5 || safePrMax <= 0.5) return [{ editorY: 0, previewY: 0 }, { editorY: safeEdMax, previewY: safePrMax }];
+  const raw = [];
+  const EPS = 0.5;
   for (const b of previewBlocks || []) {
     const s = clamp(Math.round(b.startLine), 1, Math.max(1, totalLines || 1));
     const e = clamp(Math.round(b.endLine || s), s, Math.max(1, totalLines || 1));
     const sm = getEditorLineMetrics(s);
     if (!sm) continue;
-    raw.push({ editorY: Math.max(0, sm.top), previewY: Math.max(0, b.top) });
+    const et = Math.max(0, sm.top), pt = Math.max(0, b.top);
+    if (et > EPS && et < safeEdMax - EPS && pt > EPS && pt < safePrMax - EPS) raw.push({ editorY: et, previewY: pt, isTop: true });
     if ((b.height || 0) >= 4) {
       const em = e === s ? sm : getEditorLineMetrics(e);
-      if (em) raw.push({ editorY: Math.max(sm.top, em.top + Math.max(1, em.height)), previewY: Math.max(0, b.top) + b.height });
+      if (em) {
+        const eb = Math.max(et, em.top + Math.max(1, em.height)), pb = pt + b.height;
+        if (eb > EPS && eb < safeEdMax - EPS && pb > EPS && pb < safePrMax - EPS) raw.push({ editorY: eb, previewY: pb, isTop: false });
+      }
     }
   }
-  raw.sort((a, b) => a.editorY - b.editorY || a.previewY - b.previewY);
-  const mono = [];
-  let maxEd = 0, maxPr = 0;
+  raw.sort((a, b) => a.editorY - b.editorY || Number(b.isTop) - Number(a.isTop) || a.previewY - b.previewY);
+  const working = [{ editorY: 0, previewY: 0, isTop: true }];
   for (const pt of raw) {
-    const ed = Math.max(maxEd, Math.min(safeEdMax, pt.editorY));
-    const pr = Math.max(maxPr, Math.min(safePrMax, pt.previewY));
-    if (mono.length && Math.abs(ed - mono[mono.length - 1].editorY) < 0.25 && Math.abs(pr - mono[mono.length - 1].previewY) < 0.25) continue;
-    mono.push({ editorY: ed, previewY: pr });
-    maxEd = ed; maxPr = pr;
+    const prev = working[working.length - 1];
+    if (pt.editorY <= prev.editorY + EPS) {
+      if (pt.isTop && !prev.isTop && working.length >= 2 && pt.previewY > working[working.length - 2].previewY + EPS) working[working.length - 1] = pt;
+      continue;
+    }
+    if (pt.previewY <= prev.previewY + EPS) continue;
+    working.push(pt);
   }
-  const tail = mono[mono.length - 1];
-  if (Math.abs(safeEdMax - tail.editorY) >= 0.5 || Math.abs(safePrMax - tail.previewY) >= 0.5) {
-    mono.push({ editorY: Math.max(tail.editorY, safeEdMax), previewY: Math.max(tail.previewY, safePrMax) });
-  }
+  const mono = working.map(({ editorY, previewY }) => ({ editorY, previewY }));
+  mono.push({ editorY: safeEdMax, previewY: safePrMax });
   return mono;
 }
 function interp(val, anchors, fromK, toK) {
@@ -2127,79 +2276,102 @@ export const resolveOutlineJumpAction = ({ activeEditingPane, syncScrollEnabled 
 };
 `;
 
-    const indexSrc = `
+    const fallbackIndexSrc = `
 import { buildMonotonicAnchors, mapEditorToPreviewY, mapPreviewToEditorY, resolveClickedSourceLine, resolveOutlineJumpAction } from './anchor-math.js';
+const TOKEN = Object.freeze({ id: 'looma.editor.split-scroll' });
 export function activate(ctx) {
-  const bridge = ctx.services.tryGet({ id: 'looma.editor.split-scroll' });
-  if (!bridge) throw new Error('SplitScrollBridge missing');
-  ctx.subscriptions.add(bridge.setBuiltinSyncSuppressed(true));
+  ctx.subscriptions.add(ctx.i18n.registerLocale({ locale: 'en-US', displayName: 'English', messages: {
+    'cmd.splitScroll.toggleSync': 'Split Scroll: Toggle Sync Scroll On/Off',
+    'settings.section.section.splitScrollSync': 'Split Scroll Sync & Locate',
+  }}, ctx.manifest.id));
   const getSync = () => ctx.config.get('syncScrollEnabled', true) !== false;
   const getLocate = () => ctx.config.get('clickLocateWhenUnsynced', true) !== false;
-  let lockOwner = null, lockUntil = 0;
+  let lockOwner = null, lockUntil = 0, activeBridge = null, bridgeSubs = [], raf = 0, pDir = null, pTop = 0;
   const lock = (o, ms = 140) => { lockOwner = o; lockUntil = performance.now() + ms; };
   const blocked = (src) => lockOwner && performance.now() <= lockUntil && (lockOwner === 'both' || lockOwner !== src);
-  const getAnchors = () => {
-    const snap = bridge.getSnapshot();
+  const getAnchors = (b) => {
+    const snap = b?.getSnapshot();
     if (!snap || snap.viewMode !== 'split') return null;
-    return { snap, anchors: buildMonotonicAnchors({ getEditorLineMetrics: (l) => bridge.getEditorLineMetrics(l), previewBlocks: bridge.getPreviewBlockAnchors(), totalLines: snap.totalLines, editorMaxScroll: snap.editorMaxScroll, previewMaxScroll: snap.previewMaxScroll }) };
+    return { snap, anchors: buildMonotonicAnchors({ getEditorLineMetrics: (l) => b.getEditorLineMetrics(l), previewBlocks: b.getPreviewBlockAnchors(), totalLines: snap.totalLines, editorMaxScroll: snap.editorMaxScroll, previewMaxScroll: snap.previewMaxScroll }) };
   };
-  ctx.subscriptions.add(bridge.onEditorScroll(({ scrollTop }) => {
-    if (!getSync() || blocked('editor')) return;
-    const d = getAnchors(); if (!d) return;
-    const y = mapEditorToPreviewY(scrollTop, d.anchors);
-    if (Math.abs(y - d.snap.previewScrollTop) < 1) return;
-    lock('editor'); bridge.scrollPreviewToY(y, false);
-  }));
-  ctx.subscriptions.add(bridge.onPreviewScroll(({ scrollTop }) => {
-    if (!getSync() || blocked('preview')) return;
-    const d = getAnchors(); if (!d) return;
-    const y = mapPreviewToEditorY(scrollTop, d.anchors);
-    if (Math.abs(y - d.snap.editorScrollTop) < 1) return;
-    lock('preview'); bridge.scrollEditorToY(y, false);
-  }));
-  ctx.subscriptions.add(bridge.onEditorClick(({ line, fraction }) => {
-    const s = bridge.getSnapshot();
-    if (!s || s.viewMode !== 'split' || getSync() || !getLocate()) return;
-    lock('both', 300);
-    bridge.scrollPreviewToLine(line, { align: 'center', smooth: false, highlight: true, fraction });
-  }));
-  ctx.subscriptions.add(bridge.onPreviewClick(({ line, endLine, fraction }) => {
-    const s = bridge.getSnapshot();
-    if (!s || s.viewMode !== 'split' || getSync() || !getLocate()) return;
-    lock('both', 300);
-    bridge.scrollEditorToLine(resolveClickedSourceLine(line, endLine, fraction), { align: 'center', smooth: false, highlight: true, moveCursor: true, focus: true });
-  }));
-  ctx.subscriptions.add(bridge.onNavigateToLine((ev) => {
-    const s = bridge.getSnapshot();
-    if (!s || s.viewMode !== 'split' || ev.source !== 'outline') return;
-    ev.handled = true;
-    const plan = resolveOutlineJumpAction({ activeEditingPane: ev.activeEditingPane, syncScrollEnabled: getSync() });
-    lock('both', 300);
-    if (plan.jumpEditor) bridge.scrollEditorToLine(ev.line, { align: 'center', smooth: false, highlight: true, moveCursor: true, focus: ev.activeEditingPane === 'editor' });
-    if (plan.jumpPreview) bridge.scrollPreviewToLine(ev.line, { align: 'center', smooth: false, highlight: true });
-  }));
+  const schedule = (dir, top) => {
+    pDir = dir; pTop = top;
+    if (raf) return;
+    raf = window.requestAnimationFrame(() => {
+      raf = 0; const d = pDir, t = pTop; pDir = null;
+      if (!d || !getSync() || !activeBridge || blocked(d)) return;
+      const data = getAnchors(activeBridge); if (!data) return;
+      if (d === 'editor') {
+        const y = mapEditorToPreviewY(t, data.anchors);
+        if (Math.abs(y - data.snap.previewScrollTop) >= 1) { lock('editor'); activeBridge.scrollPreviewToY(y, false); }
+      } else {
+        const y = mapPreviewToEditorY(t, data.anchors);
+        if (Math.abs(y - data.snap.editorScrollTop) >= 1) { lock('preview'); activeBridge.scrollEditorToY(y, false); }
+      }
+    });
+  };
+  const unbind = () => { if (raf) { cancelAnimationFrame(raf); raf = 0; } while (bridgeSubs.length) bridgeSubs.pop().dispose(); activeBridge = null; };
+  const bind = (b) => {
+    if (b === activeBridge) return;
+    unbind();
+    if (!b) return;
+    activeBridge = b;
+    bridgeSubs.push(b.setBuiltinSyncSuppressed(true));
+    bridgeSubs.push(b.onEditorScroll(({ scrollTop }) => { if (getSync() && !blocked('editor')) schedule('editor', scrollTop); }));
+    bridgeSubs.push(b.onPreviewScroll(({ scrollTop }) => { if (getSync() && !blocked('preview')) schedule('preview', scrollTop); }));
+    bridgeSubs.push(b.onEditorClick(({ line, fraction }) => {
+      const s = b.getSnapshot(); if (!s || s.viewMode !== 'split' || getSync() || !getLocate()) return;
+      lock('both', 300); b.scrollPreviewToLine(line, { align: 'center', smooth: false, highlight: true, fraction });
+    }));
+    bridgeSubs.push(b.onPreviewClick(({ line, endLine, fraction }) => {
+      const s = b.getSnapshot(); if (!s || s.viewMode !== 'split' || getSync() || !getLocate()) return;
+      lock('both', 300); b.scrollEditorToLine(resolveClickedSourceLine(line, endLine, fraction), { align: 'center', smooth: false, highlight: true, moveCursor: true, focus: true });
+    }));
+    bridgeSubs.push(b.onNavigateToLine((ev) => {
+      const s = b.getSnapshot(); if (!s || s.viewMode !== 'split' || ev.source !== 'outline') return;
+      ev.handled = true;
+      const plan = resolveOutlineJumpAction({ activeEditingPane: ev.activeEditingPane, syncScrollEnabled: getSync() });
+      lock('both', 300);
+      if (plan.jumpEditor) b.scrollEditorToLine(ev.line, { align: 'center', smooth: false, highlight: true, moveCursor: true, focus: ev.activeEditingPane === 'editor' });
+      if (plan.jumpPreview) b.scrollPreviewToLine(ev.line, { align: 'center', smooth: false, highlight: true });
+    }));
+  };
+  bind(ctx.services.tryGet(TOKEN) ?? null);
+  ctx.subscriptions.add(ctx.services.onDidChange(TOKEN, (n) => bind(n ?? null)));
+  ctx.subscriptions.add({ dispose: unbind });
+  ctx.subscriptions.add(ctx.commands.register({ id: 'splitScroll.toggleSync', title: '分屏滚动：切换同步滚动开/关', category: '视图', when: 'hasActiveDoc' }, () => ctx.config.set('syncScrollEnabled', !getSync()), ctx.manifest.id));
+  ctx.subscriptions.add(ctx.settings.registerSection({ id: 'section.splitScrollSync', pluginId: ctx.manifest.id, title: '分屏同步滚动与定位', order: 24, fields: [] }));
   ctx.subscriptions.add(ctx.slots.register({
-    id: 'test.split.statusbar', slot: 'statusbar.right', pluginId: ctx.manifest.id, order: 15,
+    id: 'official.split-scroll-sync.statusbar', slot: 'statusbar.right', pluginId: ctx.manifest.id, order: 15,
     render: () => ({
-      key: 'test.split.statusbar',
+      key: 'official.split-scroll-sync.statusbar',
       __loomaMount(host) {
+        const group = document.createElement('div');
+        group.setAttribute('data-looma-split-sync-bar', 'true');
         const syncBtn = document.createElement('button');
         syncBtn.setAttribute('data-looma-split-sync-toggle', 'true');
         syncBtn.addEventListener('click', () => ctx.config.set('syncScrollEnabled', !getSync()));
         const locBtn = document.createElement('button');
         locBtn.setAttribute('data-looma-split-click-locate-toggle', 'true');
         locBtn.addEventListener('click', () => ctx.config.set('clickLocateWhenUnsynced', !getLocate()));
-        host.appendChild(syncBtn); host.appendChild(locBtn);
+        group.appendChild(syncBtn); group.appendChild(locBtn); host.appendChild(group);
+        let sig = '';
         const upd = () => {
           const split = ctx.documents.getActiveDocument()?.viewMode === 'split';
-          syncBtn.style.display = split ? 'inline-flex' : 'none';
-          syncBtn.textContent = getSync() ? '同步滚动: 开' : '同步滚动: 关';
-          locBtn.style.display = split && !getSync() ? 'inline-flex' : 'none';
-          locBtn.textContent = getLocate() ? '点击定位: 开' : '点击定位: 关';
+          const en = String(ctx.i18n.getLocale() || '').startsWith('en');
+          const sOn = getSync(), lOn = getLocate();
+          const nextSig = split ? '1|' + en + '|' + sOn + '|' + lOn : '0';
+          if (nextSig === sig) return;
+          sig = nextSig;
+          group.style.display = split ? 'inline-flex' : 'none';
+          if (!split) return;
+          syncBtn.textContent = sOn ? (en ? 'Sync Scroll: ON' : '同步滚动: 开') : (en ? 'Sync Scroll: OFF' : '同步滚动: 关');
+          locBtn.style.display = sOn ? 'none' : 'inline-flex';
+          locBtn.textContent = lOn ? (en ? 'Click Locate: ON' : '点击定位: 开') : (en ? 'Click Locate: OFF' : '点击定位: 关');
         };
         upd();
-        const s1 = ctx.documents.onDidChange(upd), s2 = ctx.config.onDidChange(upd);
-        return () => { s1.dispose(); s2.dispose(); };
+        const subs = [ctx.documents.onDidChange(upd), ctx.config.onDidChange(upd), ctx.i18n.onDidChange(upd)];
+        return () => subs.forEach((s) => s.dispose());
       },
     }),
   }));
@@ -2211,18 +2383,33 @@ export function activate(ctx) {
     const pluginZipPath = path.join(tmp, 'split-scroll-sync.zip');
     fs.writeFileSync(
       pluginZipPath,
-      makeStoreZip({
-        'manifest.json': JSON.stringify({
-          id: 'official.split-scroll-sync',
-          name: '分屏精准同步滚动与定位',
-          version: '1.0.0',
-          apiVersion: '^1.0.0',
-          main: 'index.js',
-          capabilities: ['ui.slot', 'style.tokens'],
-        }),
-        'anchor-math.js': anchorMathSrc,
-        'index.js': indexSrc,
-      }),
+      makeStoreZip(
+        hasSiblingPlugin
+          ? {
+              'manifest.json': fs.readFileSync(
+                path.join(siblingPluginDir, 'manifest.json'),
+                'utf8',
+              ),
+              'anchor-math.js': fs.readFileSync(
+                path.join(siblingPluginDir, 'anchor-math.js'),
+                'utf8',
+              ),
+              'index.js': fs.readFileSync(path.join(siblingPluginDir, 'index.js'), 'utf8'),
+              'styles.css': fs.readFileSync(path.join(siblingPluginDir, 'styles.css'), 'utf8'),
+            }
+          : {
+              'manifest.json': JSON.stringify({
+                id: 'official.split-scroll-sync',
+                name: '分屏精准同步滚动与定位',
+                version: '1.0.1',
+                apiVersion: '^1.0.0',
+                main: 'index.js',
+                capabilities: ['ui.slot', 'style.tokens'],
+              }),
+              'anchor-math.js': fallbackAnchorMathSrc,
+              'index.js': fallbackIndexSrc,
+            },
+      ),
     );
 
     // Tall 480px SVG image (1 line in editor vs 480px tall in preview -> destroys naive percentage sync!)
@@ -2292,45 +2479,83 @@ export function activate(ctx) {
         { timeout: 15_000 },
       );
 
-      // Install split-scroll-sync plugin via Marketplace offline ZIP import & open long doc in Split View
-      const secLines = await page.evaluate(
-        async ({ zipPath, md }) => {
-          const k = (
-            window as unknown as {
-              __loomaKernel: {
-                commands: { execute: (id: string, ...a: unknown[]) => Promise<unknown> };
-                documents: {
-                  openDocument: (i: {
-                    filePath: null;
-                    name: string;
-                    content: string;
-                    activate: true;
-                  }) => { id: string };
-                  updateViewState: (id: string, p: { viewMode: 'split' }) => void;
-                };
+      // Install real split-scroll-sync plugin via 2-step local ZIP consent & open long doc in Split View
+      await page.evaluate(async (zipPath) => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              commands: { execute: (id: string, ...a: unknown[]) => Promise<unknown> };
+            };
+          }
+        ).__loomaKernel;
+        await k.commands.execute('marketplace.installLocalZip', zipPath);
+      }, pluginZipPath);
+      await expect(
+        page.locator('[data-looma-market-consent="official.split-scroll-sync"]'),
+      ).toBeVisible();
+      await page.locator('[data-looma-market-confirm-install="true"]').click();
+      await page.waitForFunction(() => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              plugins: { getPluginInfo: (id: string) => { status: string } | undefined };
+            };
+          }
+        ).__loomaKernel;
+        return k.plugins.getPluginInfo('official.split-scroll-sync')?.status === 'active';
+      });
+      // Close Plugin Manager modal cleanly via ModalHost
+      await page.evaluate(() => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              services: { tryGet: (t: { id: string }) => { close: () => void } | undefined };
+            };
+          }
+        ).__loomaKernel;
+        k.services.tryGet({ id: 'looma.ui.modal-host' })?.close();
+      });
+
+      const secLines = await page.evaluate((md) => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              configStore: {
+                forPlugin: (id: string) => { set: (key: string, val: unknown) => void };
               };
-            }
-          ).__loomaKernel;
-          await k.commands.execute('marketplace.installLocalZip', zipPath);
-          const doc = k.documents.openDocument({
-            filePath: null,
-            name: 'split-sync-test.md',
-            content: md,
-            activate: true,
-          });
-          k.documents.updateViewState(doc.id, { viewMode: 'split' });
-          const arr = md.split('\n');
-          const findLine = (needle: string): number => arr.findIndex((l) => l.includes(needle)) + 1;
-          return {
-            sec1: findLine('# Section 1 Intro'),
-            sec4: findLine('## Section 4 Strict Alignment Checkpoint'),
-            sec5: findLine('## Section 5 Code & Links'),
-            sec6: findLine('## Section 6 Reverse Sync Checkpoint'),
-            sec7: findLine('## Section 7 Final Target'),
-          };
-        },
-        { zipPath: pluginZipPath, md: longMd },
-      );
+              documents: {
+                openDocument: (i: {
+                  filePath: null;
+                  name: string;
+                  content: string;
+                  activate: true;
+                }) => { id: string };
+                updateViewState: (id: string, p: { viewMode: 'split' }) => void;
+              };
+              layout: { updateRegion: (id: string, p: { visible: boolean }) => void };
+            };
+          }
+        ).__loomaKernel;
+        // Disable smooth animation during deterministic scroll position assertions
+        k.configStore.forPlugin('official.split-scroll-sync').set('smoothLocate', false);
+        k.layout.updateRegion('sidebar', { visible: true });
+        const doc = k.documents.openDocument({
+          filePath: null,
+          name: 'split-sync-test.md',
+          content: md,
+          activate: true,
+        });
+        k.documents.updateViewState(doc.id, { viewMode: 'split' });
+        const arr = md.split('\n');
+        const findLine = (needle: string): number => arr.findIndex((l) => l.includes(needle)) + 1;
+        return {
+          sec1: findLine('# Section 1 Intro'),
+          sec4: findLine('## Section 4 Strict Alignment Checkpoint'),
+          sec5: findLine('## Section 5 Code & Links'),
+          sec6: findLine('## Section 6 Reverse Sync Checkpoint'),
+          sec7: findLine('## Section 7 Final Target'),
+        };
+      }, longMd);
 
       await expect(page.locator('[data-looma-split-sync-toggle="true"]')).toHaveText(
         '同步滚动: 开',
@@ -2497,67 +2722,252 @@ export function activate(ctx) {
       );
       expect(rightStayedBottom).toBeGreaterThan(500);
 
-      // E. Smart Outline Routing (all 3 active editing states with Sync OFF!)
-      // Ensure sidebar is visible so Outline buttons exist
-      const outlineResults = await page.evaluate(
-        async ({ line5, line6, line7 }) => {
-          const k = (
-            window as unknown as {
-              __loomaKernel: {
-                commands: { execute: (id: string, ...a: unknown[]) => Promise<unknown> };
-                services: {
-                  get: (t: { id: string }) => {
-                    reportEditingPane: (p: 'editor' | 'preview' | null) => void;
-                    getSnapshot: () => {
-                      editorScrollTop: number;
-                      previewScrollTop: number;
-                    } | null;
-                  };
+      // E. M2-B4 Smart Outline Routing via REAL Sidebar Outline DOM Button Clicks (all 3 states with Sync OFF!)
+      await expect(page.locator('[data-looma-sidebar-outline="true"]')).toBeVisible();
+
+      // E1: activeEditingPane = 'editor' -> real Outline click MUST jump ONLY left editor!
+      await page.evaluate(() => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              services: {
+                get: (t: { id: string }) => {
+                  reportEditingPane: (p: 'editor' | 'preview' | null) => void;
                 };
               };
-            }
-          ).__loomaKernel;
-          const bridge = k.services.get({ id: 'looma.editor.split-scroll' });
-          const cmScroller = document.querySelector<HTMLElement>('.cm-scroller')!;
-          const prScroller = document.querySelector<HTMLElement>(
-            '[data-looma-preview-pane="true"]',
-          )!;
+            };
+          }
+        ).__loomaKernel;
+        document.querySelector<HTMLElement>('.cm-scroller')!.scrollTop = 0;
+        document.querySelector<HTMLElement>('[data-looma-preview-pane="true"]')!.scrollTop = 0;
+        k.services.get({ id: 'looma.editor.split-scroll' }).reportEditingPane('editor');
+      });
+      await page
+        .locator(
+          `[data-looma-sidebar-outline="true"] button[data-looma-outline-line="${secLines.sec7}"]`,
+        )
+        .click();
+      await page.waitForTimeout(160);
+      const e1 = await page.evaluate(() => ({
+        ed: document.querySelector<HTMLElement>('.cm-scroller')!.scrollTop,
+        pr: document.querySelector<HTMLElement>('[data-looma-preview-pane="true"]')!.scrollTop,
+      }));
+      expect(e1.ed).toBeGreaterThan(400);
+      expect(e1.pr).toBeLessThan(20);
 
-          // E1: activeEditingPane = 'editor' -> ONLY left jumps!
-          cmScroller.scrollTop = 0;
-          prScroller.scrollTop = 0;
-          bridge.reportEditingPane('editor');
-          await k.commands.execute('editor.goToLine', line7, { source: 'outline' });
-          await new Promise((r) => setTimeout(r, 120));
-          const e1 = { ed: cmScroller.scrollTop, pr: prScroller.scrollTop };
+      // E2: activeEditingPane = 'preview' -> real Outline click MUST jump ONLY right preview!
+      await page.evaluate(() => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              services: {
+                get: (t: { id: string }) => {
+                  reportEditingPane: (p: 'editor' | 'preview' | null) => void;
+                };
+              };
+            };
+          }
+        ).__loomaKernel;
+        document.querySelector<HTMLElement>('.cm-scroller')!.scrollTop = 0;
+        document.querySelector<HTMLElement>('[data-looma-preview-pane="true"]')!.scrollTop = 0;
+        k.services.get({ id: 'looma.editor.split-scroll' }).reportEditingPane('preview');
+      });
+      await page
+        .locator(
+          `[data-looma-sidebar-outline="true"] button[data-looma-outline-line="${secLines.sec6}"]`,
+        )
+        .click();
+      await page.waitForTimeout(160);
+      const e2 = await page.evaluate(() => ({
+        ed: document.querySelector<HTMLElement>('.cm-scroller')!.scrollTop,
+        pr: document.querySelector<HTMLElement>('[data-looma-preview-pane="true"]')!.scrollTop,
+      }));
+      expect(e2.ed).toBeLessThan(20);
+      expect(e2.pr).toBeGreaterThan(400);
 
-          // E2: activeEditingPane = 'preview' -> ONLY right jumps!
-          cmScroller.scrollTop = 0;
-          prScroller.scrollTop = 0;
-          bridge.reportEditingPane('preview');
-          await k.commands.execute('editor.goToLine', line6, { source: 'outline' });
-          await new Promise((r) => setTimeout(r, 120));
-          const e2 = { ed: cmScroller.scrollTop, pr: prScroller.scrollTop };
+      // E3: activeEditingPane = null -> real Outline click MUST jump BOTH sides!
+      await page.evaluate(() => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              services: {
+                get: (t: { id: string }) => {
+                  reportEditingPane: (p: 'editor' | 'preview' | null) => void;
+                };
+              };
+            };
+          }
+        ).__loomaKernel;
+        document.querySelector<HTMLElement>('.cm-scroller')!.scrollTop = 0;
+        document.querySelector<HTMLElement>('[data-looma-preview-pane="true"]')!.scrollTop = 0;
+        k.services.get({ id: 'looma.editor.split-scroll' }).reportEditingPane(null);
+      });
+      await page
+        .locator(
+          `[data-looma-sidebar-outline="true"] button[data-looma-outline-line="${secLines.sec5}"]`,
+        )
+        .click();
+      await page.waitForTimeout(160);
+      const e3 = await page.evaluate(() => ({
+        ed: document.querySelector<HTMLElement>('.cm-scroller')!.scrollTop,
+        pr: document.querySelector<HTMLElement>('[data-looma-preview-pane="true"]')!.scrollTop,
+      }));
+      expect(e3.ed).toBeGreaterThan(200);
+      expect(e3.pr).toBeGreaterThan(400);
 
-          // E3: activeEditingPane = null -> BOTH sides jump!
-          cmScroller.scrollTop = 0;
-          prScroller.scrollTop = 0;
-          bridge.reportEditingPane(null);
-          await k.commands.execute('editor.goToLine', line5, { source: 'outline' });
-          await new Promise((r) => setTimeout(r, 120));
-          const e3 = { ed: cmScroller.scrollTop, pr: prScroller.scrollTop };
+      // G. M2-B3 Part 1: Live -> Split mode switch preserves activeEditingPane = 'editor' when CM6 has focus!
+      await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: { commands: { execute: (id: string) => Promise<unknown> } };
+          }
+        ).__loomaKernel;
+        await k.commands.execute('view.mode.live');
+      });
+      await page.locator('.cm-content').click();
+      await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: { commands: { execute: (id: string) => Promise<unknown> } };
+          }
+        ).__loomaKernel;
+        await k.commands.execute('view.mode.split');
+      });
+      await page.waitForTimeout(100);
+      const preservedPane = await page.evaluate(() => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              services: {
+                get: (t: { id: string }) => { getActiveEditingPane: () => string | null };
+              };
+            };
+          }
+        ).__loomaKernel;
+        return k.services.get({ id: 'looma.editor.split-scroll' }).getActiveEditingPane();
+      });
+      expect(preservedPane).toBe('editor');
 
-          return { e1, e2, e3 };
-        },
-        { line5: secLines.sec5, line6: secLines.sec6, line7: secLines.sec7 },
+      // H. M2-E1: Zero statusbar DOM mutations while typing 5 characters in Split View!
+      await page.evaluate(() => {
+        const bar = document.querySelector('[data-looma-split-sync-bar="true"]')!;
+        const w = window as unknown as {
+          __splitBarMutations?: number;
+          __splitBarObs?: MutationObserver;
+        };
+        w.__splitBarMutations = 0;
+        const obs = new MutationObserver((records) => {
+          w.__splitBarMutations = (w.__splitBarMutations ?? 0) + records.length;
+        });
+        obs.observe(bar, { childList: true, subtree: true, characterData: true, attributes: true });
+        w.__splitBarObs = obs;
+      });
+      await page.locator('.cm-content').click();
+      await page.keyboard.type('hello');
+      await page.waitForTimeout(120);
+      const typingMutations = await page.evaluate(() => {
+        const w = window as unknown as {
+          __splitBarMutations?: number;
+          __splitBarObs?: MutationObserver;
+        };
+        w.__splitBarObs?.disconnect();
+        return w.__splitBarMutations ?? -1;
+      });
+      expect(typingMutations).toBe(0);
+
+      // I. M2-B3 Part 2: Reloading `builtin.editor-cm6` automatically rebinds `official.split-scroll-sync`!
+      await page.locator('[data-looma-split-sync-toggle="true"]').click(); // Turn Sync back ON
+      await expect(page.locator('[data-looma-split-sync-toggle="true"]')).toHaveText(
+        '同步滚动: 开',
       );
+      await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              plugins: {
+                deactivate: (id: string) => Promise<void>;
+                activate: (id: string) => Promise<boolean>;
+              };
+            };
+          }
+        ).__loomaKernel;
+        await k.plugins.deactivate('builtin.editor-cm6');
+        await k.plugins.activate('builtin.editor-cm6');
+      });
+      await page.waitForSelector('[data-looma-preview-pane="true"] article', { timeout: 10_000 });
+      await page.waitForTimeout(200);
+      const postReloadDelta = await page.evaluate(async (line4) => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              services: {
+                get: (t: { id: string }) => {
+                  getEditorLineMetrics: (l: number) => { top: number } | null;
+                  scrollEditorToY: (y: number, smooth?: boolean) => void;
+                };
+              };
+            };
+          }
+        ).__loomaKernel;
+        const bridge = k.services.get({ id: 'looma.editor.split-scroll' });
+        const m = bridge.getEditorLineMetrics(line4)!;
+        bridge.scrollEditorToY(m.top, false);
+        await new Promise((r) => setTimeout(r, 240));
+        const scroller = document.querySelector<HTMLElement>('[data-looma-preview-pane="true"]')!;
+        const h2 = scroller.querySelector<HTMLElement>(`[data-looma-line="${line4}"]`)!;
+        return Math.abs(h2.getBoundingClientRect().top - scroller.getBoundingClientRect().top);
+      }, secLines.sec4);
+      expect(postReloadDelta).toBeLessThanOrEqual(28);
 
-      expect(outlineResults.e1.ed).toBeGreaterThan(400);
-      expect(outlineResults.e1.pr).toBeLessThan(20);
-      expect(outlineResults.e2.ed).toBeLessThan(20);
-      expect(outlineResults.e2.pr).toBeGreaterThan(400);
-      expect(outlineResults.e3.ed).toBeGreaterThan(200);
-      expect(outlineResults.e3.pr).toBeGreaterThan(400);
+      // J. M2-E1: English mode translates statusbar, Command Palette & Settings Center section!
+      await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              commands: { execute: (id: string, ...a: unknown[]) => Promise<unknown> };
+            };
+          }
+        ).__loomaKernel;
+        await k.commands.execute('i18n.setLocale', 'en-US');
+      });
+      await expect(page.locator('[data-looma-split-sync-toggle="true"]')).toHaveText(
+        'Sync Scroll: ON',
+      );
+      await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: { commands: { execute: (id: string) => Promise<unknown> } };
+          }
+        ).__loomaKernel;
+        await k.commands.execute('palette.openCommands');
+      });
+      await page.locator('[data-looma-palette="commands"] input').fill('Split Scroll');
+      await expect(page.locator('[data-looma-palette="commands"]')).toContainText(
+        'Split Scroll: Toggle Sync Scroll On/Off',
+      );
+      await page.keyboard.press('Escape');
+      await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: { commands: { execute: (id: string) => Promise<unknown> } };
+          }
+        ).__loomaKernel;
+        await k.commands.execute('settings.open');
+      });
+      await expect(page.locator('[data-looma-settings="true"]')).toContainText(
+        'Split Scroll Sync & Locate',
+      );
+      await page.keyboard.press('Escape');
+      await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              commands: { execute: (id: string, ...a: unknown[]) => Promise<unknown> };
+            };
+          }
+        ).__loomaKernel;
+        await k.commands.execute('i18n.setLocale', 'zh-CN');
+      });
 
       // F. Future Preview-Side Live Editing Foundation (`IPreviewPaneProvider`)
       const previewProviderOk = await page.evaluate(async () => {
@@ -2613,6 +3023,23 @@ export function activate(ctx) {
         return { mounted, activePane, restored };
       });
       expect(previewProviderOk).toEqual({ mounted: true, activePane: 'preview', restored: true });
+
+      // Close dirty test document before Electron shutdown so unsaved-changes dialog won't block app.close()
+      await page.evaluate(() => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              documents: {
+                listDocuments: () => Array<{ id: string }>;
+                closeDocument: (id: string) => void;
+              };
+            };
+          }
+        ).__loomaKernel;
+        for (const d of k.documents.listDocuments()) {
+          k.documents.closeDocument(d.id);
+        }
+      });
     } finally {
       if (app) await app.close();
       fs.rmSync(tmp, { recursive: true, force: true });

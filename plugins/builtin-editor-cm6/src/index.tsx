@@ -77,8 +77,9 @@ const locateFlashField = StateField.define<DecorationSet>({
 /**
  * Compute minimal prefix/suffix text diff so external cross-pane live edits
  * preserve CM6 cursor & undo stack cleanly instead of replacing [0..length].
+ * Strictly preserves UTF-16 surrogate pairs so Emoji / astral Unicode are never split (M2-E2).
  */
-function computeMinimalDiff(
+export function computeMinimalDiff(
   oldText: string,
   newText: string,
 ): { readonly from: number; readonly to: number; readonly insert: string } | null {
@@ -87,6 +88,14 @@ function computeMinimalDiff(
   const minLen = Math.min(oldText.length, newText.length);
   while (start < minLen && oldText.charCodeAt(start) === newText.charCodeAt(start)) {
     start++;
+  }
+  // Never split a UTF-16 surrogate pair at `start`
+  if (start > 0) {
+    const oldPrev = oldText.charCodeAt(start - 1);
+    const newPrev = newText.charCodeAt(start - 1);
+    if ((oldPrev >= 0xd800 && oldPrev <= 0xdbff) || (newPrev >= 0xd800 && newPrev <= 0xdbff)) {
+      start--;
+    }
   }
   let oldEnd = oldText.length;
   let newEnd = newText.length;
@@ -97,6 +106,16 @@ function computeMinimalDiff(
   ) {
     oldEnd--;
     newEnd--;
+  }
+  // Never split a UTF-16 surrogate pair at `oldEnd` / `newEnd`
+  if (
+    oldEnd < oldText.length &&
+    newEnd < newText.length &&
+    oldText.charCodeAt(oldEnd) >= 0xdc00 &&
+    oldText.charCodeAt(oldEnd) <= 0xdfff
+  ) {
+    oldEnd++;
+    newEnd++;
   }
   return { from: start, to: oldEnd, insert: newText.slice(start, newEnd) };
 }
@@ -330,6 +349,7 @@ class SplitScrollBridgeImpl implements ISplitScrollBridge {
   }
 
   emitEditorScroll(docId: string, scrollTop: number): void {
+    if (docId !== this.ctx.documents.getActiveDocument()?.id) return;
     for (const fn of [...this.editorScrollListeners]) {
       try {
         fn({ docId, scrollTop });
@@ -340,6 +360,7 @@ class SplitScrollBridgeImpl implements ISplitScrollBridge {
   }
 
   emitPreviewScroll(docId: string, scrollTop: number): void {
+    if (docId !== this.ctx.documents.getActiveDocument()?.id) return;
     for (const fn of [...this.previewScrollListeners]) {
       try {
         fn({ docId, scrollTop });
@@ -350,6 +371,7 @@ class SplitScrollBridgeImpl implements ISplitScrollBridge {
   }
 
   emitEditorClick(docId: string, line: number, fraction: number): void {
+    if (docId !== this.ctx.documents.getActiveDocument()?.id) return;
     for (const fn of [...this.editorClickListeners]) {
       try {
         fn({ docId, line, fraction });
@@ -360,6 +382,7 @@ class SplitScrollBridgeImpl implements ISplitScrollBridge {
   }
 
   emitPreviewClick(docId: string, line: number, endLine: number, fraction: number): void {
+    if (docId !== this.ctx.documents.getActiveDocument()?.id) return;
     for (const fn of [...this.previewClickListeners]) {
       try {
         fn({ docId, line, endLine, fraction });
@@ -1224,7 +1247,17 @@ function CodeMirrorWorkspaceView({
   useEffect(() => {
     scrollBridge.reportEditingPane(null);
     scrollBridge.notifyChange();
-  }, [docId, viewMode, scrollBridge]);
+  }, [docId, scrollBridge]);
+
+  // M2-B3: Preserve active editor focus when toggling Live/Source <-> Split; only clear in Reading mode
+  useEffect(() => {
+    if (viewMode === 'reading') {
+      scrollBridge.reportEditingPane(null);
+    } else if (viewRef.current?.hasFocus) {
+      scrollBridge.reportEditingPane('editor');
+    }
+    scrollBridge.notifyChange();
+  }, [viewMode, scrollBridge]);
 
   // Keep external disk reloads & cross-pane live edits in sync with live CM6 view
   useEffect(() => {

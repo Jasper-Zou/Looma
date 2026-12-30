@@ -3,9 +3,11 @@ import type {
   DraftSnapshot,
   ExternalPluginScanItem,
   LineEnding,
+  LocalZipInspectResult,
   MarketplaceIndexFetchResult,
   MarketplaceInstallRequest,
   MarketplaceInstallResult,
+  PluginCapability,
   PortableModeInfo,
   VfsExternalChangeEvent,
   VfsFilePayload,
@@ -119,6 +121,12 @@ export interface LoomaDesktopPreloadApi {
   marketplace: {
     fetchIndex(urls: ReadonlyArray<string>): Promise<MarketplaceIndexFetchResult>;
     installZip(req: MarketplaceInstallRequest): Promise<MarketplaceInstallResult>;
+    inspectLocalZip(zipPath?: string): Promise<LocalZipInspectResult | null>;
+    confirmLocalZip(
+      zipPath: string,
+      expectedSha256: string,
+      expectedCapabilities: ReadonlyArray<PluginCapability>,
+    ): Promise<MarketplaceInstallResult>;
     installLocalZip(zipPath?: string): Promise<MarketplaceInstallResult | null>;
     rollback(pluginId: string, backupDir: string): Promise<boolean>;
     cleanupBackup(backupDir: string): Promise<void>;
@@ -217,6 +225,14 @@ const api: LoomaDesktopPreloadApi = {
   marketplace: {
     fetchIndex: (urls) => ipcRenderer.invoke('marketplace:fetch-index', urls),
     installZip: (req) => ipcRenderer.invoke('marketplace:install-zip', req),
+    inspectLocalZip: (zipPath) => ipcRenderer.invoke('marketplace:inspect-local-zip', zipPath),
+    confirmLocalZip: (zipPath, expectedSha256, expectedCapabilities) =>
+      ipcRenderer.invoke(
+        'marketplace:confirm-local-zip',
+        zipPath,
+        expectedSha256,
+        expectedCapabilities,
+      ),
     installLocalZip: (zipPath) => ipcRenderer.invoke('marketplace:install-local-zip', zipPath),
     rollback: (pluginId, backupDir) =>
       ipcRenderer.invoke('marketplace:rollback', pluginId, backupDir),

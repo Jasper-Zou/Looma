@@ -332,7 +332,9 @@ function SettingsCenterModal({
         >
           {options.map((opt) => (
             <option key={opt.value} value={opt.value}>
-              {opt.label}
+              {field.key === 'activeThemeId'
+                ? opt.label
+                : tr(`settings.option.${field.key}.${opt.value}`, opt.label)}
             </option>
           ))}
         </select>

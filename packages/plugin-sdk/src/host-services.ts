@@ -1,11 +1,12 @@
 import type { Disposable } from './disposable.ts';
 import type { LineEnding } from './document.ts';
 import type {
+  LocalZipInspectResult,
   MarketplaceIndexFetchResult,
   MarketplaceInstallRequest,
   MarketplaceInstallResult,
 } from './marketplace.ts';
-import type { IPluginManager, PluginManifest } from './plugin.ts';
+import type { IPluginManager, PluginCapability, PluginManifest } from './plugin.ts';
 import { createServiceToken } from './services.ts';
 import type { VfsTreeNode } from './vfs.ts';
 
@@ -68,6 +69,12 @@ export interface IDesktopHostBridge {
   readExternalPluginCode(entryPath: string): Promise<string>;
   fetchMarketplaceIndex?(urls: ReadonlyArray<string>): Promise<MarketplaceIndexFetchResult>;
   installMarketplacePlugin?(req: MarketplaceInstallRequest): Promise<MarketplaceInstallResult>;
+  inspectLocalPluginZip?(zipPath?: string): Promise<LocalZipInspectResult | null>;
+  confirmInstallLocalZip?(
+    zipPath: string,
+    expectedSha256: string,
+    expectedCapabilities: ReadonlyArray<PluginCapability>,
+  ): Promise<MarketplaceInstallResult>;
   installPluginFromLocalZip?(zipPath?: string): Promise<MarketplaceInstallResult | null>;
   rollbackMarketplacePlugin?(pluginId: string, backupDir: string): Promise<boolean>;
   cleanupMarketplaceBackup?(backupDir: string): Promise<void>;

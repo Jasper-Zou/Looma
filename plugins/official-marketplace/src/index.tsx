@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpCircle,
@@ -19,6 +19,7 @@ import {
   LOOMA_SDK_API_VERSION,
   PluginManagerToken,
   type IPlugin,
+  type LocalZipInspectResult,
   type MarketplaceCategory,
   type MarketplacePluginEntry,
   type MarketplaceRegistryIndex,
@@ -88,15 +89,45 @@ const CAPABILITY_LABELS: Record<PluginCapability, { readonly zh: string; readonl
   'net.fetch': { zh: '发起受控 HTTPS 网络请求', en: 'Make controlled HTTPS network requests' },
 };
 
-function compareSemVer(a: string, b: string): number {
-  const parse = (v: string): [number, number, number] => {
-    const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(v.trim());
-    return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [0, 0, 0];
+export function compareSemVer(a: string, b: string): number {
+  const parse = (
+    v: string,
+  ): { readonly core: [number, number, number]; readonly pre: string[] } => {
+    const clean = v.trim().replace(/^v/i, '').split('+')[0] ?? '';
+    const dash = clean.indexOf('-');
+    const corePart = dash >= 0 ? clean.slice(0, dash) : clean;
+    const prePart = dash >= 0 ? clean.slice(dash + 1) : '';
+    const m = /^(\d+)\.(\d+)\.(\d+)/.exec(corePart);
+    const core: [number, number, number] = m
+      ? [Number(m[1]), Number(m[2]), Number(m[3])]
+      : [0, 0, 0];
+    const pre = prePart ? prePart.split('.').filter(Boolean) : [];
+    return { core, pre };
   };
   const pa = parse(a);
   const pb = parse(b);
   for (let i = 0; i < 3; i++) {
-    if (pa[i]! !== pb[i]!) return pa[i]! > pb[i]! ? 1 : -1;
+    if (pa.core[i]! !== pb.core[i]!) return pa.core[i]! > pb.core[i]! ? 1 : -1;
+  }
+  if (pa.pre.length === 0 && pb.pre.length === 0) return 0;
+  if (pa.pre.length === 0) return 1;
+  if (pb.pre.length === 0) return -1;
+  const len = Math.max(pa.pre.length, pb.pre.length);
+  for (let i = 0; i < len; i++) {
+    const ia = pa.pre[i];
+    const ib = pb.pre[i];
+    if (ia === undefined) return -1;
+    if (ib === undefined) return 1;
+    const na = /^\d+$/.test(ia);
+    const nb = /^\d+$/.test(ib);
+    if (na && nb) {
+      const diff = Number(ia) - Number(ib);
+      if (diff !== 0) return diff > 0 ? 1 : -1;
+    } else if (na !== nb) {
+      return na ? -1 : 1;
+    } else if (ia !== ib) {
+      return ia > ib ? 1 : -1;
+    }
   }
   return 0;
 }
@@ -146,7 +177,38 @@ function formatBytes(bytes?: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function MarketplacePanel({ ctx }: { readonly ctx: PluginContext }): React.ReactElement {
+type ConsentState =
+  | {
+      readonly kind: 'single';
+      readonly entry: MarketplacePluginEntry;
+      readonly mode: 'install' | 'update';
+      readonly prevCaps: ReadonlySet<string>;
+    }
+  | {
+      readonly kind: 'batch-update';
+      readonly items: ReadonlyArray<{
+        readonly entry: MarketplacePluginEntry;
+        readonly prevCaps: ReadonlySet<string>;
+      }>;
+    }
+  | {
+      readonly kind: 'local-zip';
+      readonly inspected: LocalZipInspectResult;
+      readonly prevCaps: ReadonlySet<string>;
+    };
+
+interface MarketplaceActionBridge {
+  inspectLocalZip?: (explicitZipPath?: string) => Promise<void>;
+  pendingLocalZipPath?: string | null;
+}
+
+function MarketplacePanel({
+  ctx,
+  actionBridge,
+}: {
+  readonly ctx: PluginContext;
+  readonly actionBridge: MarketplaceActionBridge;
+}): React.ReactElement {
   const pm = ctx.services.tryGet(PluginManagerToken);
   const desktop = ctx.services.tryGet(DesktopBridgeToken);
   const pmRev = useLoomaRevision((cb) => (pm ? pm.onDidChange(cb) : { dispose: () => {} }), pm);
@@ -172,30 +234,44 @@ function MarketplacePanel({ ctx }: { readonly ctx: PluginContext }): React.React
   const [category, setCategory] = useState<MarketplaceCategory>('all');
   const [officialOnly, setOfficialOnly] = useState(false);
   const [showSourceSettings, setShowSourceSettings] = useState(false);
+  const [customUrlDraft, setCustomUrlDraft] = useState(customRegistryUrl);
   const [busyPluginId, setBusyPluginId] = useState<string | null>(null);
-  const [pendingConsent, setPendingConsent] = useState<{
-    readonly entry: MarketplacePluginEntry;
-    readonly mode: 'install' | 'update';
-  } | null>(null);
+  const [pendingConsent, setPendingConsent] = useState<ConsentState | null>(null);
+  const fetchSeqRef = useRef(0);
 
-  const fetchIndex = async (): Promise<void> => {
+  useEffect(() => {
+    setCustomUrlDraft(customRegistryUrl);
+  }, [customRegistryUrl]);
+
+  const fetchIndex = async (
+    overrideMode?: RegistrySourceMode,
+    overrideCustomUrl?: string,
+  ): Promise<void> => {
     if (!desktop?.fetchMarketplaceIndex) {
       setLoadError(
         isEn ? 'Desktop marketplace bridge unavailable' : '当前环境不支持插件市场联网能力',
       );
       return;
     }
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     setLoadError(null);
     try {
-      const urls = resolveRegistryUrls(sourceMode, customRegistryUrl);
+      const urls = resolveRegistryUrls(
+        overrideMode ?? sourceMode,
+        overrideCustomUrl ?? customRegistryUrl,
+      );
       const res = await desktop.fetchMarketplaceIndex(urls);
+      if (seq !== fetchSeqRef.current) return;
       setIndex(res.index);
       setSourceInfo({ url: res.sourceUrl, fromCache: res.fromCache });
     } catch (err) {
+      if (seq !== fetchSeqRef.current) return;
       setLoadError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -204,12 +280,21 @@ function MarketplacePanel({ ctx }: { readonly ctx: PluginContext }): React.React
   }, [sourceMode, customRegistryUrl]);
 
   const installedMap = useMemo(() => {
-    const map = new Map<string, { version: string; status: string; kind: string }>();
+    const map = new Map<
+      string,
+      {
+        version: string;
+        status: string;
+        kind: string;
+        capabilities: ReadonlyArray<PluginCapability>;
+      }
+    >();
     for (const info of pm?.listPlugins() ?? []) {
       map.set(info.manifest.id, {
         version: info.manifest.version,
         status: info.status,
         kind: info.manifest.kind,
+        capabilities: info.manifest.capabilities ?? [],
       });
     }
     return map;
@@ -263,6 +348,7 @@ function MarketplacePanel({ ctx }: { readonly ctx: PluginContext }): React.React
         downloadUrl: entry.downloadUrl,
         expectedSha256: entry.sha256,
         expectedVersion: entry.latestVersion,
+        expectedCapabilities: entry.capabilities,
         mirrorPrefix: mirrorPrefix.trim() || undefined,
       });
 
@@ -333,6 +419,23 @@ function MarketplacePanel({ ctx }: { readonly ctx: PluginContext }): React.React
 
   const handleUninstall = async (entry: MarketplacePluginEntry): Promise<void> => {
     if (!desktop?.uninstallMarketplacePlugin || !pm) return;
+    // M1-B1: Guard against uninstalling a plugin currently loaded from a user dev directory (`externalDirs`)
+    const currentInfo = pm.getPluginInfo(entry.id);
+    if (currentInfo?.sourceDir) {
+      const normSrc = currentInfo.sourceDir.replace(/\\/g, '/').toLowerCase();
+      const defaultPluginsDir = await desktop.getDefaultPluginsDir();
+      const normPluginsRoot = `${defaultPluginsDir.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()}/`;
+      if (normPluginsRoot && !normSrc.startsWith(normPluginsRoot)) {
+        ctx.notifications.notify(
+          'warning',
+          isEn
+            ? `"${entry.id}" is currently loaded from a local dev directory. Remove that directory from the Installed tab.`
+            : `「${entry.name}」当前由本地开发目录加载，请前往「已安装」标签页移除对应开发目录`,
+          { detail: currentInfo.sourceDir },
+        );
+        return;
+      }
+    }
     setBusyPluginId(entry.id);
     try {
       await pm.unregisterPlugin(entry.id);
@@ -352,16 +455,63 @@ function MarketplacePanel({ ctx }: { readonly ctx: PluginContext }): React.React
     }
   };
 
-  const handleImportLocalZip = async (): Promise<void> => {
-    if (!desktop?.installPluginFromLocalZip) return;
+  const handleImportLocalZip = async (explicitZipPath?: string): Promise<void> => {
+    if (!desktop?.inspectLocalPluginZip) return;
     setBusyPluginId('__local_zip__');
     try {
-      const installed = await desktop.installPluginFromLocalZip();
-      if (!installed) return;
+      const inspected = await desktop.inspectLocalPluginZip(explicitZipPath);
+      if (!inspected) return;
+      const existing = pm?.getPluginInfo(inspected.manifest.id);
+      const prevCaps = new Set<string>(existing?.manifest.capabilities ?? []);
+      setPendingConsent({ kind: 'local-zip', inspected, prevCaps });
+    } catch (err) {
+      ctx.notifications.notify(
+        'error',
+        isEn ? 'Failed to inspect local .zip plugin' : '离线检查 .zip 插件失败',
+        { detail: err instanceof Error ? err.message : String(err) },
+      );
+    } finally {
+      setBusyPluginId(null);
+    }
+  };
+
+  const executeConfirmLocalZip = async (inspected: LocalZipInspectResult): Promise<void> => {
+    if (!desktop?.confirmInstallLocalZip || !pm) return;
+    setPendingConsent(null);
+    const pluginId = inspected.manifest.id;
+    setBusyPluginId(pluginId);
+    const hadActive = pm.getPluginInfo(pluginId)?.status === 'active';
+    try {
+      if (hadActive) {
+        await pm.deactivate(pluginId);
+      }
+      const installed = await desktop.confirmInstallLocalZip(
+        inspected.zipPath,
+        inspected.sha256,
+        inspected.manifest.capabilities ?? [],
+      );
       await ctx.commands.execute('plugins.loadExternalDir', installed.installDir, {
         persistDir: false,
         silent: true,
       });
+      const afterInfo = pm.getPluginInfo(pluginId);
+      if (!afterInfo || afterInfo.status !== 'active') {
+        if (installed.hadPrevious && installed.backupDir && desktop.rollbackMarketplacePlugin) {
+          await desktop.rollbackMarketplacePlugin(pluginId, installed.backupDir);
+          await ctx.commands.execute('plugins.loadExternalDir', installed.installDir, {
+            persistDir: false,
+            silent: true,
+          });
+          ctx.notifications.notify(
+            'error',
+            isEn
+              ? `Local import "${pluginId}" failed to activate and was rolled back`
+              : `导入插件「${inspected.manifest.name}」激活失败，已自动回滚`,
+            { detail: afterInfo?.error },
+          );
+          return;
+        }
+      }
       if (installed.backupDir && desktop.cleanupMarketplaceBackup) {
         await desktop.cleanupMarketplaceBackup(installed.backupDir);
       }
@@ -372,6 +522,13 @@ function MarketplacePanel({ ctx }: { readonly ctx: PluginContext }): React.React
           : `已离线导入并启用「${installed.manifest.name}」v${installed.version}`,
       );
     } catch (err) {
+      if (hadActive && pm.getPluginInfo(pluginId)?.status !== 'active') {
+        try {
+          await pm.activate(pluginId);
+        } catch {
+          // Best-effort restore
+        }
+      }
       ctx.notifications.notify(
         'error',
         isEn ? 'Failed to import local .zip plugin' : '离线导入 .zip 插件失败',
@@ -379,6 +536,28 @@ function MarketplacePanel({ ctx }: { readonly ctx: PluginContext }): React.React
       );
     } finally {
       setBusyPluginId(null);
+    }
+  };
+
+  useEffect(() => {
+    actionBridge.inspectLocalZip = handleImportLocalZip;
+    if (actionBridge.pendingLocalZipPath !== undefined) {
+      const pendingPath = actionBridge.pendingLocalZipPath ?? undefined;
+      actionBridge.pendingLocalZipPath = undefined;
+      void handleImportLocalZip(pendingPath);
+    }
+    return () => {
+      if (actionBridge.inspectLocalZip === handleImportLocalZip) {
+        actionBridge.inspectLocalZip = undefined;
+      }
+    };
+  });
+
+  const applyCustomUrl = (): void => {
+    const trimmed = customUrlDraft.trim();
+    ctx.config.set('customRegistryUrl', trimmed);
+    if (trimmed === customRegistryUrl) {
+      void fetchIndex('custom', trimmed);
     }
   };
 
@@ -412,11 +591,16 @@ function MarketplacePanel({ ctx }: { readonly ctx: PluginContext }): React.React
           <button
             type="button"
             disabled={busyPluginId !== null}
-            onClick={async () => {
-              for (const entry of updatableEntries) {
-                await executeInstallOrUpdate(entry, 'update');
-              }
-            }}
+            data-looma-market-update-all="true"
+            onClick={() =>
+              setPendingConsent({
+                kind: 'batch-update',
+                items: updatableEntries.map((entry) => ({
+                  entry,
+                  prevCaps: new Set<string>(installedMap.get(entry.id)?.capabilities ?? []),
+                })),
+              })
+            }
             className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium disabled:opacity-50"
             style={{
               background: 'rgba(22, 163, 74, 0.16)',
@@ -520,9 +704,13 @@ function MarketplacePanel({ ctx }: { readonly ctx: PluginContext }): React.React
                 {tr('market.customUrl', '索引 JSON URL：')}
               </span>
               <input
-                value={customRegistryUrl}
-                onChange={(e) => ctx.config.set('customRegistryUrl', e.target.value)}
+                value={customUrlDraft}
+                onChange={(e) => setCustomUrlDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') applyCustomUrl();
+                }}
                 placeholder="https://example.com/looma-registry/registry.json"
+                data-looma-market-custom-url="true"
                 className="min-w-0 flex-1 rounded px-2.5 py-1 font-mono text-[11px] outline-none"
                 style={{
                   background: 'var(--looma-bg-canvas)',
@@ -530,6 +718,18 @@ function MarketplacePanel({ ctx }: { readonly ctx: PluginContext }): React.React
                   color: 'var(--looma-fg-primary)',
                 }}
               />
+              <button
+                type="button"
+                data-looma-market-apply-url="true"
+                onClick={applyCustomUrl}
+                className="rounded px-2.5 py-1 text-[11px] font-medium"
+                style={{
+                  background: 'var(--looma-accent)',
+                  color: 'var(--looma-accent-fg)',
+                }}
+              >
+                {tr('market.apply', '应用')}
+              </button>
             </div>
           )}
 
@@ -601,7 +801,7 @@ function MarketplacePanel({ ctx }: { readonly ctx: PluginContext }): React.React
         )}
       </div>
 
-      {/* Permission & SHA-256 Consent Dialog Banner */}
+      {/* Permission & SHA-256 Consent Dialog Banner (M1-S2: single, batch-update & local .zip) */}
       {pendingConsent && (
         <div
           className="flex flex-col gap-2.5 rounded-lg p-3.5 text-xs shadow-sm"
@@ -609,89 +809,238 @@ function MarketplacePanel({ ctx }: { readonly ctx: PluginContext }): React.React
             background: 'var(--looma-bg-elevated)',
             border: '1px solid var(--looma-accent)',
           }}
-          data-looma-market-consent={pendingConsent.entry.id}
+          data-looma-market-consent={
+            pendingConsent.kind === 'single'
+              ? pendingConsent.entry.id
+              : pendingConsent.kind === 'local-zip'
+                ? pendingConsent.inspected.manifest.id
+                : 'batch-update'
+          }
         >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 font-semibold">
-              <ShieldCheck size={15} style={{ color: 'var(--looma-accent)' }} />
-              <span>
-                {pendingConsent.mode === 'update'
-                  ? tr('market.consentUpdateTitle', '确认更新插件权限：')
-                  : tr('market.consentInstallTitle', '安装前透明权限确认：')}
-                {isEn
-                  ? (pendingConsent.entry.nameEn ?? pendingConsent.entry.name)
-                  : pendingConsent.entry.name}{' '}
-                (v{pendingConsent.entry.latestVersion})
-              </span>
-            </div>
-            <span className="font-mono text-[10px]" style={{ color: 'var(--looma-fg-muted)' }}>
-              SHA-256: {pendingConsent.entry.sha256.slice(0, 14)}…
-            </span>
-          </div>
-
-          <div className="flex flex-col gap-1">
-            {pendingConsent.entry.capabilities.length === 0 ? (
-              <div className="text-[11px]" style={{ color: 'var(--looma-fg-muted)' }}>
-                {tr('market.noExtraCaps', '该插件不申请任何特权能力（仅基础命令与通知）。')}
+          {pendingConsent.kind === 'batch-update' ? (
+            <>
+              <div className="flex items-center gap-1.5 font-semibold">
+                <ShieldCheck size={15} style={{ color: 'var(--looma-accent)' }} />
+                <span>
+                  {tr('market.consentBatchTitle', '批量更新权限确认')} (
+                  {pendingConsent.items.length})
+                </span>
               </div>
-            ) : (
-              pendingConsent.entry.capabilities.map((cap) => {
-                const highRisk = HIGH_RISK_CAPS.has(cap);
-                const meta = CAPABILITY_LABELS[cap];
-                return (
-                  <div key={cap} className="flex items-center gap-2 text-[11px]">
-                    {highRisk ? (
-                      <ShieldAlert size={13} style={{ color: 'var(--looma-warning, #D97706)' }} />
-                    ) : (
-                      <CheckCircle2 size={13} style={{ color: 'var(--looma-success, #16A34A)' }} />
-                    )}
-                    <code
-                      className="rounded px-1.5 py-0.5 font-mono text-[10px]"
-                      style={{
-                        background: highRisk
-                          ? 'rgba(217, 119, 6, 0.14)'
-                          : 'var(--looma-bg-sidebar)',
-                        color: highRisk
-                          ? 'var(--looma-warning, #D97706)'
-                          : 'var(--looma-fg-secondary)',
-                      }}
+              <div className="flex max-h-40 flex-col gap-2 overflow-y-auto">
+                {pendingConsent.items.map(({ entry, prevCaps }) => (
+                  <div
+                    key={entry.id}
+                    className="rounded p-2"
+                    style={{
+                      background: 'var(--looma-bg-canvas)',
+                      border: '1px solid var(--looma-border-subtle)',
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2 font-medium">
+                      <span>
+                        {isEn ? (entry.nameEn ?? entry.name) : entry.name} (v{entry.latestVersion})
+                      </span>
+                      <span
+                        className="font-mono text-[10px]"
+                        style={{ color: 'var(--looma-fg-muted)' }}
+                      >
+                        SHA-256: {entry.sha256.slice(0, 12)}…
+                      </span>
+                    </div>
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      {entry.capabilities.length === 0 ? (
+                        <span className="text-[10px]" style={{ color: 'var(--looma-fg-muted)' }}>
+                          {tr(
+                            'market.noExtraCaps',
+                            '该插件不申请任何特权能力（仅基础命令与通知）。',
+                          )}
+                        </span>
+                      ) : (
+                        entry.capabilities.map((cap) => {
+                          const isNew = !prevCaps.has(cap);
+                          const highRisk = HIGH_RISK_CAPS.has(cap);
+                          return (
+                            <span
+                              key={cap}
+                              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px]"
+                              style={{
+                                background:
+                                  isNew || highRisk
+                                    ? 'rgba(217, 119, 6, 0.16)'
+                                    : 'var(--looma-bg-sidebar)',
+                                color:
+                                  isNew || highRisk
+                                    ? 'var(--looma-warning, #D97706)'
+                                    : 'var(--looma-fg-secondary)',
+                              }}
+                            >
+                              {cap}
+                              {isNew && ` · +${tr('market.newCapBadge', '新增权限')}`}
+                            </span>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPendingConsent(null)}
+                  className="rounded-md px-3 py-1 text-xs hover:bg-[var(--looma-bg-hover)]"
+                  style={{
+                    border: '1px solid var(--looma-border-strong)',
+                    color: 'var(--looma-fg-secondary)',
+                  }}
+                >
+                  {tr('dialog.cancel', '取消')}
+                </button>
+                <button
+                  type="button"
+                  data-looma-market-confirm-install="true"
+                  onClick={async () => {
+                    const batch = pendingConsent.items;
+                    setPendingConsent(null);
+                    for (const item of batch) {
+                      await executeInstallOrUpdate(item.entry, 'update');
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-md px-3.5 py-1 text-xs font-medium"
+                  style={{ background: 'var(--looma-accent)', color: 'var(--looma-accent-fg)' }}
+                >
+                  <Download size={12} />
+                  {tr('market.confirmBatchUpdate', '确认权限并全部更新')}
+                </button>
+              </div>
+            </>
+          ) : (
+            (() => {
+              const isLocal = pendingConsent.kind === 'local-zip';
+              const titleText = isLocal
+                ? `${tr('market.consentLocalZipTitle', '本地 .zip 插件权限确认：')}${pendingConsent.inspected.manifest.name} (v${pendingConsent.inspected.manifest.version})`
+                : `${pendingConsent.mode === 'update' ? tr('market.consentUpdateTitle', '确认更新插件权限：') : tr('market.consentInstallTitle', '安装前透明权限确认：')}${isEn ? (pendingConsent.entry.nameEn ?? pendingConsent.entry.name) : pendingConsent.entry.name} (v${pendingConsent.entry.latestVersion})`;
+              const sha256 = isLocal
+                ? pendingConsent.inspected.sha256
+                : pendingConsent.entry.sha256;
+              const caps = isLocal
+                ? (pendingConsent.inspected.manifest.capabilities ?? [])
+                : pendingConsent.entry.capabilities;
+              const isUpgrade = isLocal
+                ? installedMap.has(pendingConsent.inspected.manifest.id)
+                : pendingConsent.mode === 'update';
+              const prevCaps = pendingConsent.prevCaps;
+
+              return (
+                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-semibold">
+                      <ShieldCheck size={15} style={{ color: 'var(--looma-accent)' }} />
+                      <span>{titleText}</span>
+                    </div>
+                    <span
+                      className="font-mono text-[10px]"
+                      style={{ color: 'var(--looma-fg-muted)' }}
                     >
-                      {cap}
-                    </code>
-                    <span style={{ color: 'var(--looma-fg-secondary)' }}>
-                      {meta ? (isEn ? meta.en : meta.zh) : cap}
+                      SHA-256: {sha256.slice(0, 14)}…
                     </span>
                   </div>
-                );
-              })
-            )}
-          </div>
 
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => setPendingConsent(null)}
-              className="rounded-md px-3 py-1 text-xs hover:bg-[var(--looma-bg-hover)]"
-              style={{
-                border: '1px solid var(--looma-border-strong)',
-                color: 'var(--looma-fg-secondary)',
-              }}
-            >
-              {tr('dialog.cancel', '取消')}
-            </button>
-            <button
-              type="button"
-              data-looma-market-confirm-install="true"
-              onClick={() => void executeInstallOrUpdate(pendingConsent.entry, pendingConsent.mode)}
-              className="inline-flex items-center gap-1.5 rounded-md px-3.5 py-1 text-xs font-medium"
-              style={{ background: 'var(--looma-accent)', color: 'var(--looma-accent-fg)' }}
-            >
-              <Download size={12} />
-              {pendingConsent.mode === 'update'
-                ? tr('market.confirmUpdate', '校验 SHA-256 并热更新')
-                : tr('market.confirmInstall', '校验 SHA-256 并安装')}
-            </button>
-          </div>
+                  <div className="flex flex-col gap-1">
+                    {caps.length === 0 ? (
+                      <div className="text-[11px]" style={{ color: 'var(--looma-fg-muted)' }}>
+                        {tr('market.noExtraCaps', '该插件不申请任何特权能力（仅基础命令与通知）。')}
+                      </div>
+                    ) : (
+                      caps.map((cap) => {
+                        const highRisk = HIGH_RISK_CAPS.has(cap);
+                        const isNew = isUpgrade && !prevCaps.has(cap);
+                        const meta = CAPABILITY_LABELS[cap];
+                        return (
+                          <div key={cap} className="flex items-center gap-2 text-[11px]">
+                            {highRisk || isNew ? (
+                              <ShieldAlert
+                                size={13}
+                                style={{ color: 'var(--looma-warning, #D97706)' }}
+                              />
+                            ) : (
+                              <CheckCircle2
+                                size={13}
+                                style={{ color: 'var(--looma-success, #16A34A)' }}
+                              />
+                            )}
+                            <code
+                              className="rounded px-1.5 py-0.5 font-mono text-[10px]"
+                              style={{
+                                background:
+                                  highRisk || isNew
+                                    ? 'rgba(217, 119, 6, 0.14)'
+                                    : 'var(--looma-bg-sidebar)',
+                                color:
+                                  highRisk || isNew
+                                    ? 'var(--looma-warning, #D97706)'
+                                    : 'var(--looma-fg-secondary)',
+                              }}
+                            >
+                              {cap}
+                            </code>
+                            {isNew && (
+                              <span
+                                className="rounded px-1 py-0.5 text-[10px] font-medium"
+                                style={{
+                                  background: 'rgba(217, 119, 6, 0.18)',
+                                  color: 'var(--looma-warning, #D97706)',
+                                }}
+                              >
+                                +{tr('market.newCapBadge', '新增权限')}
+                              </span>
+                            )}
+                            <span style={{ color: 'var(--looma-fg-secondary)' }}>
+                              {meta ? (isEn ? meta.en : meta.zh) : cap}
+                            </span>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setPendingConsent(null)}
+                      className="rounded-md px-3 py-1 text-xs hover:bg-[var(--looma-bg-hover)]"
+                      style={{
+                        border: '1px solid var(--looma-border-strong)',
+                        color: 'var(--looma-fg-secondary)',
+                      }}
+                    >
+                      {tr('dialog.cancel', '取消')}
+                    </button>
+                    <button
+                      type="button"
+                      data-looma-market-confirm-install="true"
+                      onClick={() => {
+                        if (isLocal) {
+                          void executeConfirmLocalZip(pendingConsent.inspected);
+                        } else {
+                          void executeInstallOrUpdate(pendingConsent.entry, pendingConsent.mode);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-md px-3.5 py-1 text-xs font-medium"
+                      style={{ background: 'var(--looma-accent)', color: 'var(--looma-accent-fg)' }}
+                    >
+                      <Download size={12} />
+                      {isLocal
+                        ? tr('market.confirmInstall', '校验 SHA-256 并安装')
+                        : pendingConsent.mode === 'update'
+                          ? tr('market.confirmUpdate', '校验 SHA-256 并热更新')
+                          : tr('market.confirmInstall', '校验 SHA-256 并安装')}
+                    </button>
+                  </div>
+                </>
+              );
+            })()
+          )}
         </div>
       )}
 
@@ -880,7 +1229,14 @@ function MarketplacePanel({ ctx }: { readonly ctx: PluginContext }): React.React
                           type="button"
                           disabled={busyPluginId !== null}
                           data-looma-market-update={entry.id}
-                          onClick={() => setPendingConsent({ entry, mode: 'update' })}
+                          onClick={() =>
+                            setPendingConsent({
+                              kind: 'single',
+                              entry,
+                              mode: 'update',
+                              prevCaps: new Set<string>(inst?.capabilities ?? []),
+                            })
+                          }
                           className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium disabled:opacity-50"
                           style={{
                             background: 'var(--looma-success, #16A34A)',
@@ -895,7 +1251,14 @@ function MarketplacePanel({ ctx }: { readonly ctx: PluginContext }): React.React
                           type="button"
                           disabled={busyPluginId !== null}
                           data-looma-market-install={entry.id}
-                          onClick={() => setPendingConsent({ entry, mode: 'install' })}
+                          onClick={() =>
+                            setPendingConsent({
+                              kind: 'single',
+                              entry,
+                              mode: 'install',
+                              prevCaps: new Set<string>(),
+                            })
+                          }
                           className="inline-flex items-center gap-1 rounded-md px-3 py-1 text-[11px] font-medium disabled:opacity-50"
                           style={{
                             background: 'var(--looma-accent)',
@@ -938,6 +1301,8 @@ function MarketplacePanel({ ctx }: { readonly ctx: PluginContext }): React.React
 
 export const plugin: IPlugin = {
   activate(ctx: PluginContext): void {
+    const actionBridge: MarketplaceActionBridge = {};
+
     // All-is-Plugin: dynamically contribute the Marketplace tab into Plugin Manager
     // When this plugin is disabled, Plugin Manager automatically returns to 100% pure offline local mode!
     ctx.subscriptions.add(
@@ -947,7 +1312,7 @@ export const plugin: IPlugin = {
         pluginId: manifest.id,
         label: '插件市场',
         order: 20,
-        render: () => <MarketplacePanel ctx={ctx} />,
+        render: () => <MarketplacePanel ctx={ctx} actionBridge={actionBridge} />,
       }),
     );
 
@@ -981,24 +1346,18 @@ export const plugin: IPlugin = {
           category: '插件',
         },
         async (zipPathArg?: unknown) => {
-          const desktop = ctx.services.tryGet(DesktopBridgeToken);
-          if (!desktop?.installPluginFromLocalZip) return null;
-          const installed = await desktop.installPluginFromLocalZip(
-            typeof zipPathArg === 'string' ? zipPathArg : undefined,
-          );
-          if (!installed) return null;
-          await ctx.commands.execute('plugins.loadExternalDir', installed.installDir, {
-            persistDir: false,
-            silent: true,
-          });
-          if (installed.backupDir && desktop.cleanupMarketplaceBackup) {
-            await desktop.cleanupMarketplaceBackup(installed.backupDir);
+          const explicitPath =
+            typeof zipPathArg === 'string' && zipPathArg ? zipPathArg : undefined;
+          // M1-S2: Always inspect & display transparent capability consent dialog before installing local .zip!
+          if (actionBridge.inspectLocalZip) {
+            await actionBridge.inspectLocalZip(explicitPath);
+            return null;
           }
-          ctx.notifications.notify(
-            'success',
-            `已离线导入并启用「${installed.manifest.name}」v${installed.version}`,
-          );
-          return installed;
+          actionBridge.pendingLocalZipPath = explicitPath ?? null;
+          if (ctx.commands.has('plugins.openManager')) {
+            await ctx.commands.execute('plugins.openManager', 'official.marketplace.tab');
+          }
+          return null;
         },
         manifest.id,
       ),

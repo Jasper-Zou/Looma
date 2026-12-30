@@ -106,6 +106,19 @@ function PluginManagerModal({
   const extraTabs = ctx.slots.getItems('plugin-manager.tab');
   const [activeTab, setActiveTab] = useState<string>(initialTab || 'installed');
   const [filter, setFilter] = useState('');
+  const [defaultPluginsDir, setDefaultPluginsDir] = useState<string>('');
+
+  useEffect(() => {
+    const desktop = ctx.services.tryGet(DesktopBridgeToken);
+    if (!desktop) return;
+    let alive = true;
+    void desktop.getDefaultPluginsDir().then((dir) => {
+      if (alive && dir) setDefaultPluginsDir(normalizePathKey(dir));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [ctx]);
 
   useEffect(() => {
     if (initialTab) setActiveTab(initialTab);
@@ -470,7 +483,7 @@ function PluginManagerModal({
                       )}
                     </div>
 
-                    {/* Controls: Hot-Reload (F8 external) + Hot Enable/Disable */}
+                    {/* Controls: Hot-Reload (F8 external) + Offline Uninstall (M1-E2) + Hot Enable/Disable */}
                     <div className="flex shrink-0 items-center gap-1.5">
                       {isExternal && (
                         <button
@@ -494,6 +507,34 @@ function PluginManagerModal({
                           <RefreshCw size={11} /> {tr('plugins.hotReload', '热重载')}
                         </button>
                       )}
+
+                      {isExternal &&
+                        defaultPluginsDir &&
+                        info.sourceDir &&
+                        normalizePathKey(info.sourceDir).startsWith(`${defaultPluginsDir}/`) && (
+                          <button
+                            type="button"
+                            data-looma-pm-uninstall={info.manifest.id}
+                            onClick={async () => {
+                              const desktop = ctx.services.tryGet(DesktopBridgeToken);
+                              if (!desktop?.uninstallMarketplacePlugin) return;
+                              await pm.unregisterPlugin(info.manifest.id);
+                              await desktop.uninstallMarketplacePlugin(info.manifest.id);
+                              ctx.config.set('enabledMap', pm.getEnabledMap());
+                              ctx.notifications.notify(
+                                'info',
+                                `${tr('plugins.uninstalled', '已卸载插件：')}${info.manifest.name}`,
+                              );
+                            }}
+                            className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] hover:bg-[var(--looma-bg-hover)]"
+                            style={{
+                              color: 'var(--looma-danger, #DC2626)',
+                              border: '1px solid var(--looma-border-subtle)',
+                            }}
+                          >
+                            <Trash2 size={11} /> {tr('plugins.uninstall', '卸载')}
+                          </button>
+                        )}
 
                       <button
                         type="button"
@@ -590,9 +631,17 @@ export const plugin: IPlugin = {
 
         try {
           const existing = pm.getPluginInfo(item.manifest.id);
-          if (existing) {
+          const sameSourceDir =
+            existing?.sourceDir &&
+            normalizePathKey(existing.sourceDir) === normalizePathKey(item.sourceDir);
+          if (existing && sameSourceDir) {
             await pm.reloadExternalPlugin(item.manifest.id);
           } else {
+            // M1-B1: When installing/loading same plugin ID from a different sourceDir (e.g. Marketplace overriding dev dir),
+            // cleanly unregister the old registration so the new sourceDir & loader take effect!
+            if (existing) {
+              await pm.unregisterPlugin(item.manifest.id);
+            }
             const loaded = await loader(item.manifest, item.sourceDir);
             const instance = 'plugin' in loaded ? loaded.plugin : loaded;
             const freshManifest =

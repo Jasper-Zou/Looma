@@ -15,12 +15,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   cleanupPluginBackup,
+  computeSha256Hex,
   detectPortableMode,
+  inspectPluginZipBuffer,
   installPluginZipBuffer,
   isValidRegistryIndex,
   MARKETPLACE_MAX_ZIP_BYTES,
   NodeVfsService,
   rollbackPluginInstall,
+  sanitizePluginDirName,
   uninstallPluginFromDir,
   VfsPathAuthorizer,
 } from '@looma/kernel/node';
@@ -28,10 +31,12 @@ import type {
   DraftSnapshot,
   ExternalPluginScanItem,
   LineEnding,
+  LocalZipInspectResult,
   MarketplaceIndexFetchResult,
   MarketplaceInstallRequest,
   MarketplaceInstallResult,
   MarketplaceRegistryIndex,
+  PluginCapability,
   PluginManifest,
   VfsScanOptions,
 } from '@looma/plugin-sdk';
@@ -913,6 +918,7 @@ function registerIpcHandlers(): void {
         const realCandidate = fs.realpathSync(candidateDir);
         const raw = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as PluginManifest;
         if (!raw.id || !raw.name || !raw.main) return null;
+        sanitizePluginDirName(raw.id);
         const entryPath = path.resolve(realCandidate, raw.main);
         if (!isRealPathInside(realCandidate, entryPath)) return null;
 
@@ -969,12 +975,50 @@ function registerIpcHandlers(): void {
     return fs.readFileSync(fs.realpathSync(absTarget), 'utf8');
   });
 
-  // V1.1 Official Marketplace Secure Host Primitives (HTTPS + SHA-256 + Zip-Slip + Atomic Swap)
+  // V1.1 Official Marketplace Secure Host Primitives (HTTPS + per-hop redirect guard + SHA-256 + Atomic Swap)
   const allowLocalMarketplaceHttp = !app.isPackaged || process.env.LOOMA_E2E === '1';
+  const approvedLocalZipPaths = new Set<string>();
+
+  const isLoopbackHost = (hostname: string): boolean => {
+    const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    return h === '127.0.0.1' || h === 'localhost' || h.endsWith('.localhost') || h === '::1';
+  };
+
+  const isPrivateOrLoopbackHost = (hostname: string): boolean => {
+    const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (
+      isLoopbackHost(h) ||
+      h === '0:0:0:0:0:0:0:1' ||
+      h === '0.0.0.0' ||
+      h.startsWith('fe80:') ||
+      h.startsWith('fc') ||
+      h.startsWith('fd') ||
+      h.startsWith('::ffff:')
+    ) {
+      return true;
+    }
+    const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+    if (!ipv4) return false;
+    const a = Number(ipv4[1]);
+    const b = Number(ipv4[2]);
+    if (a === 127 || a === 10 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  };
 
   const assertAllowedMarketplaceUrl = (rawUrl: string): URL => {
     const parsed = new URL(rawUrl);
-    if (parsed.protocol === 'https:') return parsed;
+    if (parsed.protocol === 'https:') {
+      if (isPrivateOrLoopbackHost(parsed.hostname)) {
+        if (!(allowLocalMarketplaceHttp && isLoopbackHost(parsed.hostname))) {
+          throw new Error(`Blocked private/loopback marketplace host: "${parsed.hostname}"`);
+        }
+      }
+      return parsed;
+    }
     if (
       allowLocalMarketplaceHttp &&
       parsed.protocol === 'http:' &&
@@ -985,23 +1029,50 @@ function registerIpcHandlers(): void {
     throw new Error(`Blocked insecure marketplace URL protocol: "${parsed.protocol}"`);
   };
 
+  const MAX_REDIRECT_HOPS = 5;
+
   const downloadBoundedBuffer = async (
     rawUrl: string,
     maxBytes: number,
     timeoutMs: number,
   ): Promise<Buffer> => {
-    const parsed = assertAllowedMarketplaceUrl(rawUrl);
-    const res = await fetch(parsed.toString(), {
-      method: 'GET',
-      redirect: 'follow',
-      signal: AbortSignal.timeout(timeoutMs),
-      headers: {
-        'User-Agent': `Looma/${app.getVersion()}`,
-        Accept: 'application/octet-stream, application/json, */*',
-      },
-    });
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status} ${res.statusText}`);
+    let currentUrl = assertAllowedMarketplaceUrl(rawUrl);
+    let res: Response | null = null;
+
+    // M1-S1: Manual redirect loop re-validating protocol & host on EVERY hop (blocks HTTPS->HTTP & SSRF)
+    for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+      res = await fetch(currentUrl.toString(), {
+        method: 'GET',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: {
+          'User-Agent': `Looma/${app.getVersion()}`,
+          Accept: 'application/octet-stream, application/json, */*',
+        },
+      });
+      if (
+        res.status === 301 ||
+        res.status === 302 ||
+        res.status === 303 ||
+        res.status === 307 ||
+        res.status === 308
+      ) {
+        const location = res.headers.get('location');
+        if (!location) {
+          throw new Error(`HTTP ${res.status} redirect missing Location header`);
+        }
+        if (hop === MAX_REDIRECT_HOPS) {
+          throw new Error('Too many HTTP redirects (> 5 hops)');
+        }
+        const resolvedNext = new URL(location, currentUrl.toString()).toString();
+        currentUrl = assertAllowedMarketplaceUrl(resolvedNext);
+        continue;
+      }
+      break;
+    }
+
+    if (!res || !res.ok) {
+      throw new Error(`HTTP ${res?.status ?? 0} ${res?.statusText ?? 'Request failed'}`);
     }
     const contentLen = Number(res.headers.get('content-length') ?? '0');
     if (Number.isFinite(contentLen) && contentLen > maxBytes) {
@@ -1083,6 +1154,8 @@ function registerIpcHandlers(): void {
       if (!req || !req.pluginId || !req.downloadUrl || !req.expectedSha256) {
         throw new Error('无效的插件安装请求（缺少 pluginId / downloadUrl / sha256）');
       }
+      sanitizePluginDirName(req.pluginId);
+      const expectedHex = req.expectedSha256.trim().toLowerCase();
 
       const candidates: string[] = [];
       const mirror = req.mirrorPrefix?.trim();
@@ -1093,11 +1166,19 @@ function registerIpcHandlers(): void {
       }
       candidates.push(req.downloadUrl);
 
+      // M1-B3: Verify SHA-256 INSIDE candidate loop so a tampered/HTML mirror auto-falls back to direct GitHub!
       let zipBuf: Buffer | null = null;
       let lastErr: unknown;
       for (const candidateUrl of candidates) {
         try {
-          zipBuf = await downloadBoundedBuffer(candidateUrl, MARKETPLACE_MAX_ZIP_BYTES, 30_000);
+          const buf = await downloadBoundedBuffer(candidateUrl, MARKETPLACE_MAX_ZIP_BYTES, 30_000);
+          const actualSha = computeSha256Hex(buf);
+          if (actualSha !== expectedHex) {
+            throw new Error(
+              `SHA-256 校验失败 (${candidateUrl})：期望 ${expectedHex.slice(0, 12)}…，实际 ${actualSha.slice(0, 12)}…`,
+            );
+          }
+          zipBuf = buf;
           break;
         } catch (err) {
           lastErr = err;
@@ -1113,7 +1194,9 @@ function registerIpcHandlers(): void {
         zipBuffer: zipBuf,
         pluginsDir: PLUGINS_DIR,
         expectedPluginId: req.pluginId,
-        expectedSha256: req.expectedSha256,
+        expectedSha256: expectedHex,
+        expectedVersion: req.expectedVersion,
+        expectedCapabilities: req.expectedCapabilities,
       });
       allowedPluginRoots.add(installed.installDir);
       pluginRootById.set(installed.pluginId, installed.installDir);
@@ -1121,9 +1204,10 @@ function registerIpcHandlers(): void {
     },
   );
 
+  // M1-S2: Step 1 of safe local `.zip` import — inspect manifest & capabilities in memory BEFORE extracting
   ipcMain.handle(
-    'marketplace:install-local-zip',
-    async (_e, explicitZipPath?: string): Promise<MarketplaceInstallResult | null> => {
+    'marketplace:inspect-local-zip',
+    async (_e, explicitZipPath?: string): Promise<LocalZipInspectResult | null> => {
       let targetZip =
         typeof explicitZipPath === 'string' && explicitZipPath && allowLocalMarketplaceHttp
           ? explicitZipPath
@@ -1147,6 +1231,66 @@ function registerIpcHandlers(): void {
         throw new Error('插件包文件无效或超过 20 MB 限制');
       }
       const zipBuf = fs.readFileSync(absZip);
+      const inspected = inspectPluginZipBuffer(zipBuf);
+      approvedLocalZipPaths.add(absZip);
+      return {
+        zipPath: absZip,
+        sha256: inspected.sha256,
+        sizeBytes: inspected.sizeBytes,
+        manifest: inspected.manifest,
+      };
+    },
+  );
+
+  // M1-S2: Step 2 of safe local `.zip` import — install ONLY after user consents to exact SHA-256 + capabilities
+  ipcMain.handle(
+    'marketplace:confirm-local-zip',
+    async (
+      _e,
+      zipPath: string,
+      expectedSha256: string,
+      expectedCapabilities: ReadonlyArray<PluginCapability>,
+    ): Promise<MarketplaceInstallResult> => {
+      const absZip = path.resolve(zipPath);
+      if (!allowLocalMarketplaceHttp && !approvedLocalZipPaths.has(absZip)) {
+        throw new Error('Blocked unapproved local ZIP path outside OS file picker');
+      }
+      approvedLocalZipPaths.delete(absZip);
+      const stat = fs.statSync(absZip);
+      if (!stat.isFile() || stat.size > MARKETPLACE_MAX_ZIP_BYTES) {
+        throw new Error('插件包文件无效或超过 20 MB 限制');
+      }
+      const zipBuf = fs.readFileSync(absZip);
+      fs.mkdirSync(PLUGINS_DIR, { recursive: true });
+      pluginDirAuth.authorizeRoot(PLUGINS_DIR);
+      const installed = installPluginZipBuffer({
+        zipBuffer: zipBuf,
+        pluginsDir: PLUGINS_DIR,
+        expectedSha256,
+        expectedCapabilities,
+      });
+      allowedPluginRoots.add(installed.installDir);
+      pluginRootById.set(installed.pluginId, installed.installDir);
+      return installed;
+    },
+  );
+
+  ipcMain.handle(
+    'marketplace:install-local-zip',
+    async (_e, explicitZipPath?: string): Promise<MarketplaceInstallResult | null> => {
+      // M1-S2: Production MUST use the 2-step `inspect-local-zip` + `confirm-local-zip` consent flow!
+      if (!allowLocalMarketplaceHttp) {
+        throw new Error(
+          'Blocked direct local ZIP install without permission consent; use inspect-local-zip + confirm-local-zip.',
+        );
+      }
+      if (typeof explicitZipPath !== 'string' || !explicitZipPath) return null;
+      const absZip = path.resolve(explicitZipPath);
+      const stat = fs.statSync(absZip);
+      if (!stat.isFile() || stat.size > MARKETPLACE_MAX_ZIP_BYTES) {
+        throw new Error('插件包文件无效或超过 20 MB 限制');
+      }
+      const zipBuf = fs.readFileSync(absZip);
       fs.mkdirSync(PLUGINS_DIR, { recursive: true });
       pluginDirAuth.authorizeRoot(PLUGINS_DIR);
       const installed = installPluginZipBuffer({
@@ -1160,9 +1304,10 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle('marketplace:rollback', (_e, pluginId: string, backupDir: string) => {
-    const ok = rollbackPluginInstall(PLUGINS_DIR, pluginId, backupDir);
+    const safeName = sanitizePluginDirName(pluginId);
+    const ok = rollbackPluginInstall(PLUGINS_DIR, safeName, backupDir);
     if (ok) {
-      const safeDir = path.join(PLUGINS_DIR, pluginId.replace(/[^a-zA-Z0-9._-]/g, '_'));
+      const safeDir = path.join(PLUGINS_DIR, safeName);
       if (fs.existsSync(safeDir)) {
         const real = fs.realpathSync(safeDir);
         allowedPluginRoots.add(real);
@@ -1177,6 +1322,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('marketplace:uninstall', (_e, pluginId: string) => {
+    sanitizePluginDirName(pluginId);
     pluginRootById.delete(pluginId);
     return uninstallPluginFromDir(PLUGINS_DIR, pluginId);
   });

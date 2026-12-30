@@ -104,8 +104,25 @@ export function annotateTokensWithSourceLines(
     const tok = rawTok as AnnotatedToken;
     const raw = typeof tok.raw === 'string' ? tok.raw : '';
     let pos = raw ? sourceText.indexOf(raw, cursor) : cursor;
+    // M2-B1 fallback: if marked normalized leading indentation differently, locate by first non-empty line
+    if (pos < 0 && raw) {
+      const firstNonEmpty = raw
+        .split('\n')
+        .map((l) => l.trim())
+        .find((l) => l.length > 0);
+      if (firstNonEmpty) {
+        const approx = sourceText.indexOf(firstNonEmpty, cursor);
+        if (approx >= 0) {
+          const lineStart = sourceText.lastIndexOf('\n', approx) + 1;
+          pos = Math.max(cursor, lineStart);
+        }
+      }
+    }
     if (pos < 0) pos = cursor;
-    if (raw) cursor = pos + raw.length;
+    if (raw) {
+      const advance = sourceText.startsWith(raw, pos) ? raw.length : 0;
+      cursor = pos + advance;
+    }
 
     const span = computeSpanForRaw(raw, pos, lineStarts, baseLine);
     const startLine = mapLine(span.startLine);
@@ -126,16 +143,41 @@ export function annotateTokensWithSourceLines(
         annotatedItem.loomaLine = mapLine(itemSpan.startLine);
         annotatedItem.loomaLineEnd = mapLine(itemSpan.endLine);
 
-        // Recursively annotate nested sub-lists or block children inside list items
+        // Recursively annotate nested sub-lists or block children inside list items (M2-B1 dedent fix)
         if (Array.isArray(item.tokens) && item.tokens.length > 0) {
           const itemRelBase = itemSpan.startLine;
           const itemLineCount = Math.max(1, itemSpan.endLine - itemSpan.startLine + 1);
           const itemLineMap = Array.from({ length: itemLineCount }, (_, i) =>
             mapLine(itemRelBase + i),
           );
-          const cleanItemText = itemRaw
-            .replace(/^\n+/, '')
-            .replace(/^(?: {0,3}(?:[-+*]|\d+[.)]) +(?:\[[ xX]\] )?)/, '');
+          const trimmedItemRaw = itemRaw.replace(/^\n+/, '');
+          const rawItemLines = trimmedItemRaw.split('\n');
+          const firstLine = rawItemLines[0] ?? '';
+          const markerPrefixMatch = /^( {0,3}(?:[-+*]|\d+[.)]) +)/.exec(firstLine);
+          const firstLineStripMatch = /^( {0,3}(?:[-+*]|\d+[.)]) +(?:\[[ xX]\] )?)/.exec(firstLine);
+          const indentWidth = markerPrefixMatch ? markerPrefixMatch[0].length : 0;
+          const cleanItemText = rawItemLines
+            .map((ln, idx) => {
+              if (idx === 0) {
+                return firstLineStripMatch ? ln.slice(firstLineStripMatch[0].length) : ln;
+              }
+              if (indentWidth <= 0) return ln;
+              let stripped = 0;
+              let cols = 0;
+              while (cols < indentWidth && stripped < ln.length) {
+                if (ln[stripped] === ' ') {
+                  stripped++;
+                  cols++;
+                } else if (ln[stripped] === '\t') {
+                  stripped++;
+                  cols += 4 - (cols % 4);
+                } else {
+                  break;
+                }
+              }
+              return ln.slice(stripped);
+            })
+            .join('\n');
           annotateTokensWithSourceLines(item.tokens, cleanItemText, 1, itemLineMap);
         }
       }
@@ -502,6 +544,7 @@ export function MarkdownPreviewPane({
 }): React.ReactElement {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const articleRef = useRef<HTMLElement | null>(null);
+  const leafLineNodesRef = useRef<HTMLElement[]>([]);
   const flashTimerRef = useRef<number | null>(null);
   const onPreviewScrollRef = useRef(onPreviewScroll);
   onPreviewScrollRef.current = onPreviewScroll;
@@ -559,8 +602,8 @@ export function MarkdownPreviewPane({
     const bodyAfterFm = fm ? fm.rest : pre;
     const fmLineOffset = fm ? fm.lineCount : 0;
 
-    // 2. GFM Footnote extraction preserving exact line numbers (Fixes M7 & MarkPad Invariant #6)
-    const { text: bodyNoFnDefs, defs: fnDefs } = extractFootnotes(bodyAfterFm, fmLineOffset);
+    // 2. GFM Footnote extraction preserving exact 1-based line numbers (M2-B1 & MarkPad Invariant #6)
+    const { text: bodyNoFnDefs, defs: fnDefs } = extractFootnotes(bodyAfterFm, fmLineOffset + 1);
     const afterAst = ctx.markdownPipeline.runStage('ast-transform', bodyNoFnDefs, pipelineCtx);
 
     // 3. Safe footnote reference replacement strictly outside fenced & inline code (Fixes R3)
@@ -734,12 +777,35 @@ export function MarkdownPreviewPane({
     return ctx.markdownPipeline.runStage('post-sanitize', sanitized, pipelineCtx);
   }, [effectiveContent, docId, docPath, ctx, pipelineRev]);
 
+  // M2-E1: Cache leaf `[data-looma-line]` DOM elements once per render so scroll sync avoids O(N^2) queries
+  useEffect(() => {
+    const article = articleRef.current;
+    if (!article) {
+      leafLineNodesRef.current = [];
+      return;
+    }
+    const all = Array.from(article.querySelectorAll<HTMLElement>('[data-looma-line]'));
+    leafLineNodesRef.current = all.filter((el) => !el.querySelector('[data-looma-line]'));
+  }, [safeHtml]);
+
   // Expose full SDK PreviewPaneHandle: block anchor metrics, smooth/aligned scrollToLine, flash highlight
   useEffect(() => {
     if (!previewHandleRef) return;
 
+    const getLeafNodes = (article: HTMLElement): ReadonlyArray<HTMLElement> => {
+      const cached = leafLineNodesRef.current;
+      if (cached.length > 0 && cached[0]?.isConnected && article.contains(cached[0])) {
+        return cached;
+      }
+      const fresh = Array.from(article.querySelectorAll<HTMLElement>('[data-looma-line]')).filter(
+        (el) => !el.querySelector('[data-looma-line]'),
+      );
+      leafLineNodesRef.current = fresh;
+      return fresh;
+    };
+
     const findBestElementForLine = (article: HTMLElement, line: number): HTMLElement | null => {
-      const candidates = Array.from(article.querySelectorAll<HTMLElement>('[data-looma-line]'));
+      const candidates = getLeafNodes(article);
       let bestMatch: { el: HTMLElement; span: number } | null = null;
       let nearestBefore: { el: HTMLElement; dist: number } | null = null;
       let nearestAfter: { el: HTMLElement; dist: number } | null = null;
@@ -748,8 +814,6 @@ export function MarkdownPreviewPane({
         const start = Number(el.dataset.loomaLine);
         const end = Number(el.dataset.loomaLineEnd ?? start);
         if (!Number.isFinite(start)) continue;
-        // Skip wrapper containers that have nested line-tagged children (e.g. <ul>/<ol>/<table>)
-        if (el.querySelector('[data-looma-line]')) continue;
 
         if (line >= start && line <= end) {
           const span = Math.max(0, end - start);
@@ -800,11 +864,9 @@ export function MarkdownPreviewPane({
       if (!scroller || !article) return [];
       const scrollerRect = scroller.getBoundingClientRect();
       const baseScroll = scroller.scrollTop;
-      const nodes = Array.from(article.querySelectorAll<HTMLElement>('[data-looma-line]'));
+      const nodes = getLeafNodes(article);
       const anchors: PreviewBlockAnchor[] = [];
       for (const el of nodes) {
-        // Prefer leaf-level blocks (e.g. <li> inside <ul>, <tr> inside <table>) for maximal fidelity
-        if (el.querySelector('[data-looma-line]')) continue;
         const startLine = Number(el.dataset.loomaLine);
         const endLine = Number(el.dataset.loomaLineEnd ?? startLine);
         if (!Number.isFinite(startLine) || startLine < 1) continue;
