@@ -65,9 +65,20 @@ describe('M0 brand SVG & three-platform icon artifacts', () => {
     const count = ico.readUInt16LE(4);
     expect(count).toBe(7); // 16, 24, 32, 48, 64, 128, 256
 
-    // Validate first embedded PNG frame signature
-    const firstOffset = ico.readUInt32LE(6 + 12);
-    expect(ico.subarray(firstOffset, firstOffset + 8).equals(pngMagic)).toBe(true);
+    // Per Microsoft ICO spec: sub-256px frames must be 32-bit DIB (biSize=40), only 256px uses PNG
+    for (let i = 0; i < count; i++) {
+      const entryPos = 6 + i * 16;
+      const dim = ico.readUInt8(entryPos) || 256;
+      const dataOffset = ico.readUInt32LE(entryPos + 12);
+      if (dim >= 256) {
+        expect(ico.subarray(dataOffset, dataOffset + 8).equals(pngMagic)).toBe(true);
+      } else {
+        expect(ico.readUInt32LE(dataOffset)).toBe(40); // BITMAPINFOHEADER
+        expect(ico.readInt32LE(dataOffset + 4)).toBe(dim);
+        expect(ico.readInt32LE(dataOffset + 8)).toBe(dim * 2); // XOR + AND mask height
+        expect(ico.readUInt16LE(dataOffset + 14)).toBe(32); // 32-bit BGRA
+      }
+    }
   });
 
   it('generates a valid multi-resolution macOS .icns file', () => {

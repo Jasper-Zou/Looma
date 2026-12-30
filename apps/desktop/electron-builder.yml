@@ -22,13 +22,16 @@ protocols:
 
 fileAssociations:
   - ext: md
-    name: Markdown Document
+    name: Looma.Markdown
+    description: Looma Markdown Document
     role: Editor
   - ext: markdown
-    name: Markdown Document
+    name: Looma.Markdown
+    description: Looma Markdown Document
     role: Editor
   - ext: draw.svg
-    name: Looma Vector Sketch
+    name: Looma.VectorSketch
+    description: Looma Vector Sketch
     role: Editor
 
 win:
@@ -52,6 +55,9 @@ nsis:
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true
+  installerIcon: ../../assets/icons/icon.ico
+  uninstallerIcon: ../../assets/icons/icon.ico
+  installerHeaderIcon: ../../assets/icons/icon.ico
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: Looma

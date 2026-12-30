@@ -4,6 +4,7 @@ import {
   clipboard,
   dialog,
   ipcMain,
+  nativeImage,
   nativeTheme,
   protocol,
   screen,
@@ -90,7 +91,28 @@ const ICON_PATH = app.isPackaged
     )
   : path.join(APP_DIR, 'assets', 'icons', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
 
-app.setAppUserModelId('app.looma.editor');
+const FALLBACK_PNG_ICON_PATH = app.isPackaged
+  ? path.join(process.resourcesPath, 'icons', 'icon.png')
+  : path.join(APP_DIR, 'assets', 'icons', 'icon.png');
+
+// Separate Windows AppUserModelID for installed vs portable/unpacked vs dev builds:
+// prevents a stale/deleted NSIS Start Menu or Desktop shortcut bound to `app.looma.editor`
+// from hijacking the taskbar icon of portable, unpacked, or dev runs into a blank white page.
+if (process.platform === 'win32') {
+  const isNsisInstalled =
+    app.isPackaged &&
+    !portableInfo.isPortable &&
+    fs.existsSync(path.join(APP_DIR, 'Uninstall Looma.exe'));
+  app.setAppUserModelId(
+    isNsisInstalled
+      ? 'app.looma.editor'
+      : app.isPackaged
+        ? 'app.looma.editor.portable'
+        : 'app.looma.editor.dev',
+  );
+} else {
+  app.setAppUserModelId('app.looma.editor');
+}
 
 if (process.env.LOOMA_DISABLE_GPU === '1') {
   app.disableHardwareAcceleration();
@@ -351,9 +373,23 @@ function flushPendingRequests(): void {
   }
 }
 
+function resolveWindowIcon(): Electron.NativeImage | string | undefined {
+  if (fs.existsSync(ICON_PATH)) {
+    const img = nativeImage.createFromPath(ICON_PATH);
+    if (!img.isEmpty()) return img;
+    return ICON_PATH;
+  }
+  if (fs.existsSync(FALLBACK_PNG_ICON_PATH)) {
+    const img = nativeImage.createFromPath(FALLBACK_PNG_ICON_PATH);
+    if (!img.isEmpty()) return img;
+  }
+  return undefined;
+}
+
 function createMainWindow(): void {
   const winState = loadWindowState();
   const isMac = process.platform === 'darwin';
+  const windowIcon = resolveWindowIcon();
 
   mainWindow = new BrowserWindow({
     width: winState.width,
@@ -365,7 +401,7 @@ function createMainWindow(): void {
     show: false,
     title: 'Looma',
     backgroundColor: '#FAFAFB',
-    icon: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
+    icon: windowIcon,
     titleBarStyle: isMac ? 'hiddenInset' : 'hidden',
     autoHideMenuBar: true,
     webPreferences: {
@@ -377,6 +413,10 @@ function createMainWindow(): void {
       webviewTag: false,
     },
   });
+
+  if (process.platform === 'win32' && windowIcon && typeof windowIcon !== 'string') {
+    mainWindow.setIcon(windowIcon);
+  }
 
   mainWindow.setMenuBarVisibility(false);
 
