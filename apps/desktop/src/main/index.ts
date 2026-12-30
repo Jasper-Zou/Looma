@@ -12,11 +12,25 @@ import {
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { detectPortableMode, NodeVfsService, VfsPathAuthorizer } from '@looma/kernel/node';
+import {
+  cleanupPluginBackup,
+  detectPortableMode,
+  installPluginZipBuffer,
+  isValidRegistryIndex,
+  MARKETPLACE_MAX_ZIP_BYTES,
+  NodeVfsService,
+  rollbackPluginInstall,
+  uninstallPluginFromDir,
+  VfsPathAuthorizer,
+} from '@looma/kernel/node';
 import type {
   DraftSnapshot,
   ExternalPluginScanItem,
   LineEnding,
+  MarketplaceIndexFetchResult,
+  MarketplaceInstallRequest,
+  MarketplaceInstallResult,
+  MarketplaceRegistryIndex,
   PluginManifest,
   VfsScanOptions,
 } from '@looma/plugin-sdk';
@@ -63,6 +77,7 @@ if (portableInfo.isPortable) {
 
 const USER_DATA_DIR = portableInfo.userDataDir;
 const STORAGE_FILE = path.join(USER_DATA_DIR, 'looma-state.json');
+const MARKETPLACE_CACHE_FILE = path.join(USER_DATA_DIR, 'marketplace-cache.json');
 const DRAFTS_DIR = path.join(USER_DATA_DIR, 'drafts');
 const PLUGINS_DIR = path.join(USER_DATA_DIR, 'plugins');
 const WINDOW_STATE_FILE = path.join(USER_DATA_DIR, 'window-state.json');
@@ -838,6 +853,8 @@ function registerIpcHandlers(): void {
   });
 
   // F8: External Local Plugin Discovery & Marketplace-Ready Package Reader
+  let pluginLoadGen = 0;
+
   ipcMain.handle('plugins:get-default-dir', () => {
     fs.mkdirSync(PLUGINS_DIR, { recursive: true });
     pluginDirAuth.authorizeRoot(PLUGINS_DIR);
@@ -873,7 +890,7 @@ function registerIpcHandlers(): void {
         const relMain = path
           .relative(realCandidate, fs.realpathSync(entryPath))
           .replace(/\\/g, '/');
-        const entryUrl = `looma-plugin://local/${encodeURIComponent(raw.id)}/${relMain
+        const entryUrl = `looma-plugin://local/${encodeURIComponent(raw.id)}/~g${++pluginLoadGen}/${relMain
           .split('/')
           .map(encodeURIComponent)
           .join('/')}`;
@@ -910,6 +927,218 @@ function registerIpcHandlers(): void {
       throw new Error('Blocked reading external plugin file outside scanned plugin directories');
     }
     return fs.readFileSync(fs.realpathSync(absTarget), 'utf8');
+  });
+
+  // V1.1 Official Marketplace Secure Host Primitives (HTTPS + SHA-256 + Zip-Slip + Atomic Swap)
+  const allowLocalMarketplaceHttp = !app.isPackaged || process.env.LOOMA_E2E === '1';
+
+  const assertAllowedMarketplaceUrl = (rawUrl: string): URL => {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === 'https:') return parsed;
+    if (
+      allowLocalMarketplaceHttp &&
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')
+    ) {
+      return parsed;
+    }
+    throw new Error(`Blocked insecure marketplace URL protocol: "${parsed.protocol}"`);
+  };
+
+  const downloadBoundedBuffer = async (
+    rawUrl: string,
+    maxBytes: number,
+    timeoutMs: number,
+  ): Promise<Buffer> => {
+    const parsed = assertAllowedMarketplaceUrl(rawUrl);
+    const res = await fetch(parsed.toString(), {
+      method: 'GET',
+      redirect: 'follow',
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: {
+        'User-Agent': `Looma/${app.getVersion()}`,
+        Accept: 'application/octet-stream, application/json, */*',
+      },
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} ${res.statusText}`);
+    }
+    const contentLen = Number(res.headers.get('content-length') ?? '0');
+    if (Number.isFinite(contentLen) && contentLen > maxBytes) {
+      throw new Error(`下载体积超过安全上限 (${Math.round(maxBytes / (1024 * 1024))} MB)`);
+    }
+    if (!res.body) {
+      const ab = await res.arrayBuffer();
+      if (ab.byteLength > maxBytes) {
+        throw new Error(`下载体积超过安全上限 (${Math.round(maxBytes / (1024 * 1024))} MB)`);
+      }
+      return Buffer.from(ab);
+    }
+    const reader = res.body.getReader();
+    const chunks: Buffer[] = [];
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel();
+          throw new Error(`下载体积超过安全上限 (${Math.round(maxBytes / (1024 * 1024))} MB)`);
+        }
+        chunks.push(Buffer.from(value));
+      }
+    }
+    return Buffer.concat(chunks, total);
+  };
+
+  ipcMain.handle(
+    'marketplace:fetch-index',
+    async (_e, urls: ReadonlyArray<string>): Promise<MarketplaceIndexFetchResult> => {
+      const list = Array.isArray(urls) ? urls.filter((u) => typeof u === 'string' && u.trim()) : [];
+      const errors: string[] = [];
+
+      for (const rawUrl of list) {
+        try {
+          const buf = await downloadBoundedBuffer(rawUrl.trim(), 4 * 1024 * 1024, 10_000);
+          const parsed = JSON.parse(buf.toString('utf8')) as unknown;
+          if (!isValidRegistryIndex(parsed)) {
+            throw new Error('Registry JSON schema validation failed');
+          }
+          atomicWriteJson(MARKETPLACE_CACHE_FILE, {
+            index: parsed,
+            sourceUrl: rawUrl.trim(),
+            cachedAt: Date.now(),
+          });
+          return { index: parsed, sourceUrl: rawUrl.trim(), fromCache: false };
+        } catch (err) {
+          errors.push(`${rawUrl}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+
+      // Offline graceful fallback to last cached index on disk
+      try {
+        const cachedRaw = JSON.parse(fs.readFileSync(MARKETPLACE_CACHE_FILE, 'utf8')) as {
+          index?: MarketplaceRegistryIndex;
+          sourceUrl?: string;
+        };
+        if (cachedRaw.index && isValidRegistryIndex(cachedRaw.index)) {
+          return {
+            index: cachedRaw.index,
+            sourceUrl: cachedRaw.sourceUrl ?? 'cache',
+            fromCache: true,
+          };
+        }
+      } catch {
+        // No cache yet
+      }
+
+      throw new Error(`无法拉取插件市场索引：${errors.join(' | ') || '未配置有效索引源'}`);
+    },
+  );
+
+  ipcMain.handle(
+    'marketplace:install-zip',
+    async (_e, req: MarketplaceInstallRequest): Promise<MarketplaceInstallResult> => {
+      if (!req || !req.pluginId || !req.downloadUrl || !req.expectedSha256) {
+        throw new Error('无效的插件安装请求（缺少 pluginId / downloadUrl / sha256）');
+      }
+
+      const candidates: string[] = [];
+      const mirror = req.mirrorPrefix?.trim();
+      if (mirror) {
+        assertAllowedMarketplaceUrl(mirror);
+        const cleanPrefix = mirror.endsWith('/') ? mirror : `${mirror}/`;
+        candidates.push(`${cleanPrefix}${req.downloadUrl}`);
+      }
+      candidates.push(req.downloadUrl);
+
+      let zipBuf: Buffer | null = null;
+      let lastErr: unknown;
+      for (const candidateUrl of candidates) {
+        try {
+          zipBuf = await downloadBoundedBuffer(candidateUrl, MARKETPLACE_MAX_ZIP_BYTES, 30_000);
+          break;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      if (!zipBuf) {
+        throw lastErr instanceof Error ? lastErr : new Error('下载插件包失败');
+      }
+
+      fs.mkdirSync(PLUGINS_DIR, { recursive: true });
+      pluginDirAuth.authorizeRoot(PLUGINS_DIR);
+      const installed = installPluginZipBuffer({
+        zipBuffer: zipBuf,
+        pluginsDir: PLUGINS_DIR,
+        expectedPluginId: req.pluginId,
+        expectedSha256: req.expectedSha256,
+      });
+      allowedPluginRoots.add(installed.installDir);
+      pluginRootById.set(installed.pluginId, installed.installDir);
+      return installed;
+    },
+  );
+
+  ipcMain.handle(
+    'marketplace:install-local-zip',
+    async (_e, explicitZipPath?: string): Promise<MarketplaceInstallResult | null> => {
+      let targetZip =
+        typeof explicitZipPath === 'string' && explicitZipPath && allowLocalMarketplaceHttp
+          ? explicitZipPath
+          : null;
+
+      if (!targetZip) {
+        if (!mainWindow) return null;
+        const res = await dialog.showOpenDialog(mainWindow, {
+          title: dialogTitle('选择本地插件压缩包 (.zip)', 'Select Local Plugin Archive (.zip)'),
+          filters: [{ name: 'Looma Plugin ZIP', extensions: ['zip'] }],
+          properties: ['openFile'],
+        });
+        if (res.canceled || res.filePaths.length === 0) return null;
+        targetZip = res.filePaths[0] ?? null;
+      }
+      if (!targetZip) return null;
+
+      const absZip = path.resolve(targetZip);
+      const stat = fs.statSync(absZip);
+      if (!stat.isFile() || stat.size > MARKETPLACE_MAX_ZIP_BYTES) {
+        throw new Error('插件包文件无效或超过 20 MB 限制');
+      }
+      const zipBuf = fs.readFileSync(absZip);
+      fs.mkdirSync(PLUGINS_DIR, { recursive: true });
+      pluginDirAuth.authorizeRoot(PLUGINS_DIR);
+      const installed = installPluginZipBuffer({
+        zipBuffer: zipBuf,
+        pluginsDir: PLUGINS_DIR,
+      });
+      allowedPluginRoots.add(installed.installDir);
+      pluginRootById.set(installed.pluginId, installed.installDir);
+      return installed;
+    },
+  );
+
+  ipcMain.handle('marketplace:rollback', (_e, pluginId: string, backupDir: string) => {
+    const ok = rollbackPluginInstall(PLUGINS_DIR, pluginId, backupDir);
+    if (ok) {
+      const safeDir = path.join(PLUGINS_DIR, pluginId.replace(/[^a-zA-Z0-9._-]/g, '_'));
+      if (fs.existsSync(safeDir)) {
+        const real = fs.realpathSync(safeDir);
+        allowedPluginRoots.add(real);
+        pluginRootById.set(pluginId, real);
+      }
+    }
+    return ok;
+  });
+
+  ipcMain.handle('marketplace:cleanup-backup', (_e, backupDir: string) => {
+    cleanupPluginBackup(PLUGINS_DIR, backupDir);
+  });
+
+  ipcMain.handle('marketplace:uninstall', (_e, pluginId: string) => {
+    pluginRootById.delete(pluginId);
+    return uninstallPluginFromDir(PLUGINS_DIR, pluginId);
   });
 }
 
@@ -956,7 +1185,11 @@ if (!gotLock) {
           return new Response('Not Found', { status: 404 });
         }
         const pluginId = decodeURIComponent(segments[0]!);
-        const relPath = segments.slice(1).map(decodeURIComponent).join('/');
+        const pathStart = /^~g\d+$/.test(segments[1] ?? '') ? 2 : 1;
+        if (segments.length <= pathStart) {
+          return new Response('Not Found', { status: 404 });
+        }
+        const relPath = segments.slice(pathStart).map(decodeURIComponent).join('/');
         const rootDir = pluginRootById.get(pluginId);
         if (!rootDir) {
           return new Response('Forbidden', { status: 403 });

@@ -48,7 +48,8 @@ export type StandardSlotId =
   | 'main.banner'
   | 'rightbar.panel'
   | 'statusbar.left'
-  | 'statusbar.right';
+  | 'statusbar.right'
+  | 'plugin-manager.tab';
 
 export type SlotId = StandardSlotId | (string & {});
 

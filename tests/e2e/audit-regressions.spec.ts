@@ -1,4 +1,6 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -1714,6 +1716,305 @@ export default {
       expect(fs.readFileSync(boundaryResult.renamedPath, 'utf8')).toContain('# Renamed & Saved');
     } finally {
       if (app) await app.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('V1.1 Official Marketplace: mock HTTP registry browse, consent, SHA-256 install, multi-file hot-update, broken-update auto-rollback, uninstall, offline .zip & pure offline disable', async () => {
+    const makeStoreZip = (files: Record<string, string>): Buffer => {
+      const crcTable = new Uint32Array(256);
+      for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+        crcTable[i] = c >>> 0;
+      }
+      const crc32 = (b: Buffer): number => {
+        let c = 0xffffffff;
+        for (let i = 0; i < b.length; i++) c = crcTable[(c ^ b[i]!) & 0xff]! ^ (c >>> 8);
+        return (c ^ 0xffffffff) >>> 0;
+      };
+      const localParts: Buffer[] = [];
+      const centralParts: Buffer[] = [];
+      let offset = 0;
+      const entries = Object.entries(files);
+      for (const [name, text] of entries) {
+        const nameBuf = Buffer.from(name, 'utf8');
+        const dataBuf = Buffer.from(text, 'utf8');
+        const crc = crc32(dataBuf);
+        const lfh = Buffer.alloc(30);
+        lfh.writeUInt32LE(0x04034b50, 0);
+        lfh.writeUInt16LE(20, 4);
+        lfh.writeUInt16LE(0x0800, 6);
+        lfh.writeUInt32LE(crc, 14);
+        lfh.writeUInt32LE(dataBuf.length, 18);
+        lfh.writeUInt32LE(dataBuf.length, 22);
+        lfh.writeUInt16LE(nameBuf.length, 26);
+        localParts.push(lfh, nameBuf, dataBuf);
+
+        const cdh = Buffer.alloc(46);
+        cdh.writeUInt32LE(0x02014b50, 0);
+        cdh.writeUInt16LE(20, 4);
+        cdh.writeUInt16LE(20, 6);
+        cdh.writeUInt16LE(0x0800, 8);
+        cdh.writeUInt32LE(crc, 16);
+        cdh.writeUInt32LE(dataBuf.length, 20);
+        cdh.writeUInt32LE(dataBuf.length, 24);
+        cdh.writeUInt16LE(nameBuf.length, 28);
+        cdh.writeUInt32LE(offset, 42);
+        centralParts.push(cdh, nameBuf);
+        offset += 30 + nameBuf.length + dataBuf.length;
+      }
+      const centralBuf = Buffer.concat(centralParts);
+      const eocd = Buffer.alloc(22);
+      eocd.writeUInt32LE(0x06054b50, 0);
+      eocd.writeUInt16LE(entries.length, 8);
+      eocd.writeUInt16LE(entries.length, 10);
+      eocd.writeUInt32LE(centralBuf.length, 12);
+      eocd.writeUInt32LE(offset, 16);
+      return Buffer.concat([...localParts, centralBuf, eocd]);
+    };
+
+    const sha256 = (buf: Buffer): string =>
+      crypto.createHash('sha256').update(buf).digest('hex').toLowerCase();
+
+    const makeDemoPluginZip = (ver: string, broken = false): Buffer =>
+      makeStoreZip({
+        'demo-wrapper/manifest.json': JSON.stringify({
+          id: 'demo.market.multi',
+          name: '多文件市场测试插件',
+          version: ver,
+          apiVersion: '^1.0.0',
+          main: 'index.js',
+          capabilities: ['ui.slot'],
+        }),
+        'demo-wrapper/helper.js': `export const BADGE_TEXT = 'MARKET_DEMO_v${ver}';\n`,
+        'demo-wrapper/index.js': broken
+          ? `export function activate() { throw new Error('BROKEN_V1_2_BOOM'); }\n`
+          : `import { BADGE_TEXT } from './helper.js';
+export function activate(ctx) {
+  ctx.subscriptions.add(ctx.slots.register({
+    id: 'demo.market.multi.badge',
+    slot: 'statusbar.right',
+    pluginId: ctx.manifest.id,
+    order: 5,
+    render: () => {
+      const el = document.createElement('span');
+      el.setAttribute('data-looma-market-demo', 'true');
+      el.textContent = BADGE_TEXT;
+      return el;
+    },
+  }));
+}
+`,
+      });
+
+    const zipV1 = makeDemoPluginZip('1.0.0');
+    const zipV11 = makeDemoPluginZip('1.1.0');
+    const zipV12Broken = makeDemoPluginZip('1.2.0', true);
+    const zips: Record<string, Buffer> = {
+      '1.0.0': zipV1,
+      '1.1.0': zipV11,
+      '1.2.0': zipV12Broken,
+    };
+    let activeVer: '1.0.0' | '1.1.0' | '1.2.0' = '1.0.0';
+
+    const server = http.createServer((req, res) => {
+      const addr = server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      if (req.url === '/registry.json') {
+        const curZip = zips[activeVer]!;
+        const payload = {
+          schemaVersion: 1,
+          updatedAt: '2026-12-30T00:00:00Z',
+          plugins: [
+            {
+              id: 'demo.market.multi',
+              name: '多文件市场测试插件',
+              nameEn: 'Multi-File Market Demo',
+              description: '验证免重启安装、多文件热更新与异常自动回滚',
+              author: 'Looma Test',
+              license: 'MIT',
+              repository: 'https://github.com/Jasper-Zou/Looma',
+              official: true,
+              category: 'productivity',
+              capabilities: ['ui.slot'],
+              apiVersion: '^1.0.0',
+              latestVersion: activeVer,
+              downloadUrl: `http://127.0.0.1:${port}/plugins/demo-${activeVer}.zip`,
+              sha256: sha256(curZip),
+              sizeBytes: curZip.length,
+            },
+          ],
+        };
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(payload));
+        return;
+      }
+      const m = /^\/plugins\/demo-(1\.\d\.0)\.zip$/.exec(req.url ?? '');
+      if (m && zips[m[1]!]) {
+        res.writeHead(200, { 'Content-Type': 'application/zip' });
+        res.end(zips[m[1]!]);
+        return;
+      }
+      res.writeHead(404);
+      res.end('Not Found');
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'looma-market-e2e-'));
+    const userData = path.join(tmp, 'user-data');
+    const offlineZipPath = path.join(tmp, 'offline-demo.zip');
+    fs.writeFileSync(
+      offlineZipPath,
+      makeStoreZip({
+        'manifest.json': JSON.stringify({
+          id: 'demo.offline.zip',
+          name: '离线导入插件',
+          version: '1.0.0',
+          apiVersion: '^1.0.0',
+          main: 'index.js',
+          capabilities: ['ui.slot'],
+        }),
+        'index.js': `export function activate(ctx) {
+  ctx.subscriptions.add(ctx.slots.register({
+    id: 'demo.offline.zip.badge',
+    slot: 'statusbar.right',
+    pluginId: ctx.manifest.id,
+    order: 6,
+    render: () => {
+      const el = document.createElement('span');
+      el.setAttribute('data-looma-offline-zip', 'true');
+      el.textContent = 'OFFLINE_ZIP_ACTIVE';
+      return el;
+    },
+  }));
+}
+`,
+      }),
+    );
+
+    let app: ElectronApplication | undefined;
+    try {
+      app = await electron.launch({
+        args: buildElectronArgs(),
+        env: buildCleanElectronEnv(userData),
+      });
+      const page = await app.firstWindow();
+      await page.waitForSelector('[data-looma-shell="default"]', { timeout: 20_000 });
+      await page.waitForFunction(
+        () => Boolean((window as unknown as { __loomaKernel?: unknown }).__loomaKernel),
+        undefined,
+        { timeout: 15_000 },
+      );
+
+      // Configure custom local mock registry & open Marketplace tab directly
+      await page.evaluate(async (regUrl) => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              configStore: {
+                forPlugin: (id: string) => { set: (key: string, val: unknown) => void };
+              };
+              commands: { execute: (id: string, ...a: unknown[]) => Promise<unknown> };
+            };
+          }
+        ).__loomaKernel;
+        const cfg = k.configStore.forPlugin('official.marketplace');
+        cfg.set('sourceMode', 'custom');
+        cfg.set('customRegistryUrl', regUrl);
+        await k.commands.execute('marketplace.open');
+      }, `http://127.0.0.1:${port}/registry.json`);
+
+      await expect(page.locator('[data-looma-marketplace="true"]')).toBeVisible();
+      await expect(page.locator('[data-looma-market-card="demo.market.multi"]')).toBeVisible();
+
+      // 1. Install v1.0.0 -> Permission Consent -> Confirm -> Live activation with ZERO restart
+      await page.locator('[data-looma-market-install="demo.market.multi"]').click();
+      await expect(page.locator('[data-looma-market-consent="demo.market.multi"]')).toBeVisible();
+      await page.locator('[data-looma-market-confirm-install="true"]').click();
+      await expect(page.locator('[data-looma-market-demo="true"]')).toHaveText(
+        'MARKET_DEMO_v1.0.0',
+      );
+
+      // 2. Hot-update v1.0.0 -> v1.1.0 (verifies sibling helper.js cache-busting!)
+      activeVer = '1.1.0';
+      await page.locator('[data-looma-marketplace="true"] button', { hasText: '刷新' }).click();
+      await expect(page.locator('[data-looma-market-update="demo.market.multi"]')).toBeVisible();
+      await page.locator('[data-looma-market-update="demo.market.multi"]').click();
+      await page.locator('[data-looma-market-confirm-install="true"]').click();
+      await expect(page.locator('[data-looma-market-demo="true"]')).toHaveText(
+        'MARKET_DEMO_v1.1.0',
+      );
+
+      // 3. Broken update v1.2.0 -> Must auto-rollback cleanly back to working v1.1.0!
+      activeVer = '1.2.0';
+      await page.locator('[data-looma-marketplace="true"] button', { hasText: '刷新' }).click();
+      await expect(page.locator('[data-looma-market-update="demo.market.multi"]')).toBeVisible();
+      await page.locator('[data-looma-market-update="demo.market.multi"]').click();
+      await page.locator('[data-looma-market-confirm-install="true"]').click();
+
+      await page.waitForFunction(
+        () => {
+          const k = (
+            window as unknown as {
+              __loomaKernel: {
+                plugins: {
+                  getPluginInfo: (
+                    id: string,
+                  ) => { status: string; manifest: { version: string } } | undefined;
+                };
+              };
+            }
+          ).__loomaKernel;
+          const info = k.plugins.getPluginInfo('demo.market.multi');
+          const el = document.querySelector('[data-looma-market-demo="true"]');
+          return (
+            info?.status === 'active' &&
+            info.manifest.version === '1.1.0' &&
+            el?.textContent === 'MARKET_DEMO_v1.1.0'
+          );
+        },
+        undefined,
+        { timeout: 10_000 },
+      );
+
+      // 4. Uninstall -> Badge gone, plugin unregistered, directory removed from disk
+      await page.locator('[data-looma-market-uninstall="demo.market.multi"]').click();
+      await expect(page.locator('[data-looma-market-demo="true"]')).toHaveCount(0);
+      expect(fs.existsSync(path.join(userData, 'plugins', 'demo.market.multi'))).toBe(false);
+
+      // 5. Offline local .zip import -> Activates live with zero network
+      await page.evaluate(async (zipPath) => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              commands: { execute: (id: string, ...a: unknown[]) => Promise<unknown> };
+            };
+          }
+        ).__loomaKernel;
+        await k.commands.execute('marketplace.installLocalZip', zipPath);
+      }, offlineZipPath);
+      await expect(page.locator('[data-looma-offline-zip="true"]')).toHaveText(
+        'OFFLINE_ZIP_ACTIVE',
+      );
+
+      // 6. Disabling official.marketplace immediately hides the Marketplace tab (100% pure offline)
+      await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: { plugins: { deactivate: (id: string) => Promise<void> } };
+          }
+        ).__loomaKernel;
+        await k.plugins.deactivate('official.marketplace');
+      });
+      await expect(page.locator('[data-looma-pm-tab="official.marketplace.tab"]')).toHaveCount(0);
+      await expect(page.locator('[data-looma-marketplace="true"]')).toHaveCount(0);
+    } finally {
+      if (app) await app.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });

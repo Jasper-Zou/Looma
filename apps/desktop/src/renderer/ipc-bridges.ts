@@ -84,6 +84,13 @@ export function createDesktopHostBridge(api: LoomaDesktopPreloadApi): IDesktopHo
     getDefaultPluginsDir: () => api.plugins.getDefaultDir(),
     scanExternalPluginDir: (dir) => api.plugins.scanDir(dir),
     readExternalPluginCode: (entryPath) => api.plugins.readCode(entryPath),
+    fetchMarketplaceIndex: (urls) => api.marketplace.fetchIndex(urls),
+    installMarketplacePlugin: (req) => api.marketplace.installZip(req),
+    installPluginFromLocalZip: (zipPath) => api.marketplace.installLocalZip(zipPath),
+    rollbackMarketplacePlugin: (pluginId, backupDir) =>
+      api.marketplace.rollback(pluginId, backupDir),
+    cleanupMarketplaceBackup: (backupDir) => api.marketplace.cleanupBackup(backupDir),
+    uninstallMarketplacePlugin: (pluginId) => api.marketplace.uninstall(pluginId),
     onDeepLink: (listener) => toDisposable(api.events.onDeepLink(listener)),
     onOpenFileRequest: (listener) => toDisposable(api.events.onOpenFile(listener)),
     onWindowBeforeClose: (listener) => toDisposable(api.win.onBeforeClose(listener)),

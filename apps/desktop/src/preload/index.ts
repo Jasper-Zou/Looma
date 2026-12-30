@@ -3,6 +3,9 @@ import type {
   DraftSnapshot,
   ExternalPluginScanItem,
   LineEnding,
+  MarketplaceIndexFetchResult,
+  MarketplaceInstallRequest,
+  MarketplaceInstallResult,
   PortableModeInfo,
   VfsExternalChangeEvent,
   VfsFilePayload,
@@ -113,6 +116,14 @@ export interface LoomaDesktopPreloadApi {
     scanDir(dir: string): Promise<ReadonlyArray<ExternalPluginScanItem>>;
     readCode(entryPath: string): Promise<string>;
   };
+  marketplace: {
+    fetchIndex(urls: ReadonlyArray<string>): Promise<MarketplaceIndexFetchResult>;
+    installZip(req: MarketplaceInstallRequest): Promise<MarketplaceInstallResult>;
+    installLocalZip(zipPath?: string): Promise<MarketplaceInstallResult | null>;
+    rollback(pluginId: string, backupDir: string): Promise<boolean>;
+    cleanupBackup(backupDir: string): Promise<void>;
+    uninstall(pluginId: string): Promise<boolean>;
+  };
   events: {
     onDeepLink(cb: (url: string) => void): () => void;
     onOpenFile(cb: (filePath: string) => void): () => void;
@@ -202,6 +213,15 @@ const api: LoomaDesktopPreloadApi = {
     getDefaultDir: () => ipcRenderer.invoke('plugins:get-default-dir'),
     scanDir: (dir) => ipcRenderer.invoke('plugins:scan-dir', dir),
     readCode: (entryPath) => ipcRenderer.invoke('plugins:read-code', entryPath),
+  },
+  marketplace: {
+    fetchIndex: (urls) => ipcRenderer.invoke('marketplace:fetch-index', urls),
+    installZip: (req) => ipcRenderer.invoke('marketplace:install-zip', req),
+    installLocalZip: (zipPath) => ipcRenderer.invoke('marketplace:install-local-zip', zipPath),
+    rollback: (pluginId, backupDir) =>
+      ipcRenderer.invoke('marketplace:rollback', pluginId, backupDir),
+    cleanupBackup: (backupDir) => ipcRenderer.invoke('marketplace:cleanup-backup', backupDir),
+    uninstall: (pluginId) => ipcRenderer.invoke('marketplace:uninstall', pluginId),
   },
   events: {
     onDeepLink: (cb) => listen<string>('looma:deep-link', cb),

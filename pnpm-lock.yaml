@@ -366,6 +366,21 @@ importers:
         specifier: ^19.0.0
         version: 19.3.1
 
+  plugins/official-marketplace:
+    dependencies:
+      '@looma/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
+      '@looma/ui-kit':
+        specifier: workspace:*
+        version: link:../../packages/ui-kit
+      lucide-react:
+        specifier: ^0.487.0
+        version: 0.487.0(react@19.3.1)
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
+
 packages:
 
   '@babel/code-frame@7.29.20':

@@ -1,5 +1,10 @@
 import type { Disposable } from './disposable.ts';
 import type { LineEnding } from './document.ts';
+import type {
+  MarketplaceIndexFetchResult,
+  MarketplaceInstallRequest,
+  MarketplaceInstallResult,
+} from './marketplace.ts';
 import type { IPluginManager, PluginManifest } from './plugin.ts';
 import { createServiceToken } from './services.ts';
 import type { VfsTreeNode } from './vfs.ts';
@@ -61,6 +66,12 @@ export interface IDesktopHostBridge {
   getDefaultPluginsDir(): Promise<string>;
   scanExternalPluginDir(dir: string): Promise<ReadonlyArray<ExternalPluginScanItem>>;
   readExternalPluginCode(entryPath: string): Promise<string>;
+  fetchMarketplaceIndex?(urls: ReadonlyArray<string>): Promise<MarketplaceIndexFetchResult>;
+  installMarketplacePlugin?(req: MarketplaceInstallRequest): Promise<MarketplaceInstallResult>;
+  installPluginFromLocalZip?(zipPath?: string): Promise<MarketplaceInstallResult | null>;
+  rollbackMarketplacePlugin?(pluginId: string, backupDir: string): Promise<boolean>;
+  cleanupMarketplaceBackup?(backupDir: string): Promise<void>;
+  uninstallMarketplacePlugin?(pluginId: string): Promise<boolean>;
   onDeepLink(listener: (url: string) => void): Disposable;
   onOpenFileRequest(listener: (filePath: string) => void): Disposable;
   onWindowBeforeClose(listener: () => void): Disposable;

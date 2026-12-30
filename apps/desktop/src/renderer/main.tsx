@@ -26,6 +26,9 @@ import * as builtinSettingsCenter from '@looma/plugins/builtin-settings-center/s
 import * as builtinPluginManager from '@looma/plugins/builtin-plugin-manager/src/index.tsx';
 import * as builtinSessionGuard from '@looma/plugins/builtin-session-guard/src/index.tsx';
 
+// V1.1 Official GitHub Plugin Marketplace (default-enabled built-in; disabling returns Looma to 100% pure offline)
+import * as officialMarketplace from '@looma/plugins/official-marketplace/src/index.tsx';
+
 // V1.0 Flexibility-Proof Example Plugins (100% public @looma/plugin-sdk, zero special privileges)
 import * as exampleShellZen from '@looma/plugins/example-shell-zen/src/index.tsx';
 import * as exampleInlineActions from '@looma/plugins/example-inline-actions/src/index.ts';
@@ -47,6 +50,7 @@ const BUILTIN_PLUGINS: ReadonlyArray<{
   builtinSettingsCenter,
   builtinPluginManager,
   builtinSessionGuard,
+  officialMarketplace,
   exampleShellZen,
   exampleInlineActions,
   exampleInlineSketch,
