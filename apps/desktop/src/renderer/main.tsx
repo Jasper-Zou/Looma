@@ -202,8 +202,11 @@ async function bootstrap(): Promise<void> {
 
   await kernel.plugins.activateAll(savedEnabled);
 
-  // Expose kernel handle on window for Playwright E2E inspection & diagnostics
-  (window as unknown as { __loomaKernel?: typeof kernel }).__loomaKernel = kernel;
+  // Expose kernel handle ONLY in dev or explicit LOOMA_E2E=1 test runs (never in normal production)
+  const allowDebugGlobal = !api || (await api.app.isDebugMode());
+  if (allowDebugGlobal) {
+    (window as unknown as { __loomaKernel?: typeof kernel }).__loomaKernel = kernel;
+  }
 
   const rootEl = document.getElementById('root');
   if (!rootEl) throw new Error('Missing #root mount element');

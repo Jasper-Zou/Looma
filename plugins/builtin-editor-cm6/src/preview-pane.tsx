@@ -3,6 +3,7 @@ import { marked, type Token } from 'marked';
 import DOMPurify from 'dompurify';
 import {
   DesktopBridgeToken,
+  WorkspaceServiceToken,
   extractFootnotes,
   extractFrontmatter,
   extractHeadings,
@@ -212,7 +213,48 @@ export function replaceFootnotesOutsideCode(
   return { text: outLines.join('\n'), usedOrder };
 }
 
-function resolveLocalAssetPath(rawSrc: string, docPath: string | null): string | null {
+function normalizeFsPath(raw: string): string {
+  const unified = raw.replace(/\\/g, '/');
+  const driveMatch = /^([a-zA-Z]:)(\/.*|$)/.exec(unified);
+  const prefix = driveMatch ? driveMatch[1]! : unified.startsWith('/') ? '/' : '';
+  const body = driveMatch ? driveMatch[2]! : unified.slice(prefix.length);
+  const parts: string[] = [];
+  for (const seg of body.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (parts.length > 0 && parts[parts.length - 1] !== '..') {
+        parts.pop();
+      } else if (!prefix) {
+        parts.push('..');
+      }
+    } else {
+      parts.push(seg);
+    }
+  }
+  if (driveMatch) return `${prefix}/${parts.join('/')}`;
+  return `${prefix}${parts.join('/')}`;
+}
+
+function isWithinBoundary(targetPath: string, boundaryDir: string): boolean {
+  const isWin = /^[a-zA-Z]:\//.test(boundaryDir) || /^[a-zA-Z]:\//.test(targetPath);
+  const normTarget = normalizeFsPath(targetPath);
+  const normBoundary = normalizeFsPath(boundaryDir).replace(/\/+$/, '');
+  const a = isWin ? normTarget.toLowerCase() : normTarget;
+  const b = isWin ? normBoundary.toLowerCase() : normBoundary;
+  return a === b || a.startsWith(`${b}/`);
+}
+
+function stripFileProtocol(raw: string): string {
+  if (!raw.startsWith('file://')) return raw;
+  const stripped = raw.replace(/^file:\/{2,3}/i, '');
+  return /^[a-zA-Z]:/.test(stripped) ? stripped : `/${stripped}`;
+}
+
+export function resolveLocalAssetPath(
+  rawSrc: string,
+  docPath: string | null,
+  workspaceRoot?: string | null,
+): string | null {
   if (!rawSrc || /^https?:|^data:|^blob:/i.test(rawSrc)) return null;
   let decoded = rawSrc;
   try {
@@ -220,13 +262,32 @@ function resolveLocalAssetPath(rawSrc: string, docPath: string | null): string |
   } catch {
     decoded = rawSrc;
   }
-  if (decoded.startsWith('file://')) return decoded;
-  if (/^[a-zA-Z]:[\\/]/.test(decoded) || decoded.startsWith('/')) {
-    return decoded;
+
+  const docDir = docPath ? normalizeFsPath(docPath.replace(/[\\/][^\\/]+$/, '')) : null;
+  const wsDir = workspaceRoot ? normalizeFsPath(workspaceRoot) : null;
+  const boundary =
+    wsDir && docDir
+      ? isWithinBoundary(docDir, wsDir)
+        ? wsDir
+        : docDir
+      : (wsDir ?? docDir ?? null);
+
+  let resolved: string | null = null;
+  if (decoded.startsWith('file://')) {
+    resolved = normalizeFsPath(stripFileProtocol(decoded));
+  } else if (/^[a-zA-Z]:[\\/]/.test(decoded) || decoded.startsWith('/')) {
+    resolved = normalizeFsPath(decoded);
+  } else if (docDir) {
+    resolved = normalizeFsPath(`${docDir}/${decoded.replace(/^\.\//, '')}`);
+  } else {
+    return null;
   }
-  if (!docPath) return null;
-  const baseDir = docPath.replace(/[\\/][^\\/]+$/, '');
-  return `${baseDir}/${decoded.replace(/^\.\//, '')}`;
+
+  // Enforce workspace/document directory containment whenever a saved document or workspace context exists
+  if (boundary && !isWithinBoundary(resolved, boundary)) {
+    return null;
+  }
+  return resolved;
 }
 
 export interface PreviewFindQuery {
@@ -262,7 +323,7 @@ export function MarkdownPreviewPane({
 }): React.ReactElement {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const articleRef = useRef<HTMLElement | null>(null);
-  useLoomaRevision((cb) => ctx.markdownPipeline.onDidChange(cb));
+  const pipelineRev = useLoomaRevision((cb) => ctx.markdownPipeline.onDidChange(cb));
 
   // Build pure HTML through ALL 4 MarkdownPipeline stages + Frontmatter + Footnotes + Top-level Heading Line IDs
   const safeHtml = useMemo(() => {
@@ -376,7 +437,7 @@ export function MarkdownPreviewPane({
       ],
     });
     return ctx.markdownPipeline.runStage('post-sanitize', sanitized, pipelineCtx);
-  }, [content, docId, docPath, ctx]);
+  }, [content, docId, docPath, ctx, pipelineRev]);
 
   // Expose scrollToLine & proportional scroll sync handle for Outline + Split mode (Fixes P2-3)
   useEffect(() => {
@@ -422,10 +483,11 @@ export function MarkdownPreviewPane({
 
     // 1. Resolve local relative, %20-encoded, Windows C:/... absolute & file:/// images via data URL (Fixes M10 & L1)
     if (desktop) {
+      const workspaceRoot = ctx.services.tryGet(WorkspaceServiceToken)?.getRootDir() ?? null;
       const imgs = el.querySelectorAll<HTMLImageElement>('img[data-looma-src], img[src]');
       imgs.forEach((img) => {
         const src = img.getAttribute('data-looma-src') || img.getAttribute('src') || '';
-        const resolved = resolveLocalAssetPath(src, docPath);
+        const resolved = resolveLocalAssetPath(src, docPath, workspaceRoot);
         if (!resolved) return;
         void desktop.readImageAsDataUrl(resolved).then((dataUrl) => {
           if (dataUrl) img.src = dataUrl;

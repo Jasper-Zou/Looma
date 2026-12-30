@@ -1,5 +1,6 @@
 import {
   DesktopBridgeToken,
+  WorkspaceServiceToken,
   parseFenceTransition,
   toDisposable,
   VfsServiceToken,
@@ -72,20 +73,72 @@ export function matchDrawSvgBlocks(docText: string): BlockWidgetMatch[] {
   return matches;
 }
 
-export function resolveLocalSketchPath(src: string, docPath: string | null): string | null {
+function normalizeSketchPath(raw: string): string {
+  const unified = raw.replace(/\\/g, '/');
+  const driveMatch = /^([a-zA-Z]:)(\/.*|$)/.exec(unified);
+  const prefix = driveMatch ? driveMatch[1]! : unified.startsWith('/') ? '/' : '';
+  const body = driveMatch ? driveMatch[2]! : unified.slice(prefix.length);
+  const parts: string[] = [];
+  for (const seg of body.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (parts.length > 0 && parts[parts.length - 1] !== '..') {
+        parts.pop();
+      } else if (!prefix) {
+        parts.push('..');
+      }
+    } else {
+      parts.push(seg);
+    }
+  }
+  if (driveMatch) return `${prefix}/${parts.join('/')}`;
+  return `${prefix}${parts.join('/')}`;
+}
+
+function isSketchWithinBoundary(targetPath: string, boundaryDir: string): boolean {
+  const isWin = /^[a-zA-Z]:\//.test(boundaryDir) || /^[a-zA-Z]:\//.test(targetPath);
+  const normTarget = normalizeSketchPath(targetPath);
+  const normBoundary = normalizeSketchPath(boundaryDir).replace(/\/+$/, '');
+  const a = isWin ? normTarget.toLowerCase() : normTarget;
+  const b = isWin ? normBoundary.toLowerCase() : normBoundary;
+  return a === b || a.startsWith(`${b}/`);
+}
+
+export function resolveLocalSketchPath(
+  src: string,
+  docPath: string | null,
+  workspaceRoot?: string | null,
+): string | null {
   if (!src) return null;
   if (/^https?:|^data:/i.test(src)) return null;
+
+  const docDir = docPath ? normalizeSketchPath(docPath.replace(/[\\/][^\\/]+$/, '')) : null;
+  const wsDir = workspaceRoot ? normalizeSketchPath(workspaceRoot) : null;
+  const boundary =
+    wsDir && docDir
+      ? isSketchWithinBoundary(docDir, wsDir)
+        ? wsDir
+        : docDir
+      : (wsDir ?? docDir ?? null);
+
+  let resolved: string | null = null;
   if (src.startsWith('file:///')) {
     const stripped = decodeURIComponent(src.slice('file:///'.length));
     // Windows drive letter (e.g. D:/foo) vs POSIX (/Users/foo)
-    return /^[a-zA-Z]:/.test(stripped) ? stripped : `/${stripped}`;
+    resolved = normalizeSketchPath(/^[a-zA-Z]:/.test(stripped) ? stripped : `/${stripped}`);
+  } else if (/^[a-zA-Z]:[\\/]/.test(src) || src.startsWith('/')) {
+    resolved = normalizeSketchPath(src);
+  } else if (docDir) {
+    resolved = normalizeSketchPath(`${docDir}/${src.replace(/^\.\//, '')}`);
+  } else {
+    return null;
   }
-  if (/^[a-zA-Z]:[\\/]/.test(src) || src.startsWith('/')) {
-    return src;
+
+  // Prevent untrusted Markdown documents from reading/writing `.draw.svg` outside their doc/workspace boundary
+  if (boundary && !isSketchWithinBoundary(resolved, boundary)) {
+    return null;
   }
-  if (!docPath) return null;
-  const baseDir = docPath.replace(/[\\/][^\\/]+$/, '');
-  return `${baseDir}/${src.replace(/^\.\//, '')}`;
+  return resolved;
 }
 
 export const plugin: IPlugin = {
@@ -280,7 +333,11 @@ export const plugin: IPlugin = {
         render: (renderCtx) => {
           const data = renderCtx.match.data as SketchMatchData;
           const vfs = ctx.services.tryGet(VfsServiceToken);
-          const resolvedPath = resolveLocalSketchPath(data.src, renderCtx.docPath);
+          const workspaceRoot = ctx.services.tryGet(WorkspaceServiceToken)?.getRootDir() ?? null;
+          const resolvedPath = resolveLocalSketchPath(data.src, renderCtx.docPath, workspaceRoot);
+          const trustedDiskWrite = Boolean(
+            resolvedPath && (renderCtx.docPath || workspaceRoot || memoryCache.has(resolvedPath)),
+          );
           const cached =
             (resolvedPath ? memoryCache.get(resolvedPath) : undefined) ??
             memoryCache.get(data.src) ??
@@ -292,11 +349,16 @@ export const plugin: IPlugin = {
             locale: ctx.i18n.getLocale(),
             onSave: async (nextSketch, svgText) => {
               memoryCache.set(data.src, nextSketch);
-              if (resolvedPath) {
+              if (resolvedPath && trustedDiskWrite) {
                 memoryCache.set(resolvedPath, nextSketch);
                 if (vfs) {
                   await vfs.writeFile(resolvedPath, svgText, 'LF');
                 }
+              } else if (!resolvedPath) {
+                ctx.notifications.notify(
+                  'warning',
+                  '已拦截工作区外的 .draw.svg 写入路径，请将画板文件保存在当前文档或工作区目录内',
+                );
               }
             },
           });

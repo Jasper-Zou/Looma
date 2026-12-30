@@ -178,11 +178,15 @@ describe('M2 — All 11 Built-in Workbench Plugins Integration', () => {
     await kernel.commands.execute('view.zoomReset');
     expect(kernel.styles.getToken('--looma-font-size-editor')).toBe('16px');
 
-    // Formatting commands require editorFocus so typing in inputs is never hijacked
-    kernel.documents.createUntitled('test.md', 'hello');
+    // Formatting keybindings require editorFocus so typing in inputs is never hijacked,
+    // while fmt.* commands remain executable from Command Palette whenever editing a doc (Fixes B-02)
+    const fmtDoc = kernel.documents.createUntitled('test.md', 'hello');
     kernel.contextKeys.set('editorFocus', false);
-    expect(kernel.commands.canExecute('fmt.bold')).toBe(false);
-    kernel.contextKeys.set('editorFocus', true);
+    expect(kernel.keybindings.resolveCommandForCombo('Ctrl+B')).toBeUndefined();
     expect(kernel.commands.canExecute('fmt.bold')).toBe(true);
+    kernel.contextKeys.set('editorFocus', true);
+    expect(kernel.keybindings.resolveCommandForCombo('Ctrl+B')).toBe('fmt.bold');
+    kernel.documents.updateViewState(fmtDoc.id, { viewMode: 'reading' });
+    expect(kernel.commands.canExecute('fmt.bold')).toBe(false);
   });
 });

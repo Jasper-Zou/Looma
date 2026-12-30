@@ -30,6 +30,7 @@ function buildCleanElectronEnv(userDataDir: string): Record<string, string> {
   }
   env.LOOMA_USER_DATA_DIR = userDataDir;
   env.LOOMA_DISABLE_GPU = '1';
+  env.LOOMA_E2E = '1';
   return env;
 }
 
@@ -815,6 +816,233 @@ test.describe('Audit Regression E2E Suite — Real Electron P0/P1/P2 Verificatio
       expect(previewAudit.topH1Line).toBe('1');
       expect(previewAudit.quotedH1Line).toBeNull();
       expect(previewAudit.targetH2Line).toBe('5');
+    });
+
+    test('Phase 1 P0 & Security: B-01 DOM shell survives overlays/styles, B-02 Command Palette runs fmt.bold, B-03 pipeline hot-reload, actions cmd allowlist & strict CSP', async () => {
+      // 1. Strict Production CSP verification on built out/renderer/index.html
+      const builtHtml = fs.readFileSync(
+        path.resolve(ROOT_DIR, 'apps/desktop/out/renderer/index.html'),
+        'utf8',
+      );
+      expect(builtHtml).toContain("script-src 'self' blob:;");
+      expect(builtHtml).not.toContain("script-src 'self' blob: 'unsafe-inline'");
+      expect(builtHtml).toContain("connect-src 'self';");
+
+      // 2. B-02: Command Palette sees & executes fmt.bold after stealing focus from CM6
+      await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              documents: {
+                openDocument: (i: {
+                  filePath: null;
+                  name: string;
+                  content: string;
+                  activate: true;
+                }) => void;
+              };
+              commands: { execute: (id: string) => Promise<unknown> };
+            };
+          }
+        ).__loomaKernel;
+        k.documents.openDocument({
+          filePath: null,
+          name: 'palette-fmt.md',
+          content: 'Hello World',
+          activate: true,
+        });
+        await k.commands.execute('view.mode.live');
+      });
+      await page.locator('.cm-content').click();
+      await page.keyboard.press('Control+End');
+      await page.keyboard.press('Shift+Control+ArrowLeft'); // selects "World"
+      await page.keyboard.press('Control+Shift+P');
+      await expect(page.locator('[data-looma-palette="commands"]')).toBeVisible();
+      await page.locator('[data-looma-palette="commands"] input').fill('加粗');
+      await expect(
+        page.locator('[data-looma-palette="commands"] button', { hasText: '加粗' }),
+      ).toBeVisible();
+      await page.locator('[data-looma-palette="commands"] button', { hasText: '加粗' }).click();
+      const afterBold = await page.evaluate(() => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              documents: { getActiveDocument: () => { content: string } | undefined };
+            };
+          }
+        ).__loomaKernel;
+        return k.documents.getActiveDocument()?.content ?? '';
+      });
+      expect(afterBold).toBe('Hello **World**');
+
+      // 3. B-03: Dynamic IMarkdownPipeline hook updates Reading preview immediately without editing content
+      await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: { commands: { execute: (id: string) => Promise<unknown> } };
+          }
+        ).__loomaKernel;
+        await k.commands.execute('view.mode.reading');
+      });
+      await expect(page.locator('[data-looma-preview-pane="true"]')).toBeVisible();
+      await page.evaluate(() => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              markdownPipeline: {
+                registerHook: (h: {
+                  id: string;
+                  pluginId: string;
+                  stage: 'post-sanitize';
+                  transform: (s: string) => string;
+                }) => { dispose: () => void };
+              };
+            };
+          }
+        ).__loomaKernel;
+        const sub = k.markdownPipeline.registerHook({
+          id: 'test.b03.hook',
+          pluginId: 'test.b03',
+          stage: 'post-sanitize',
+          transform: (html) => `${html}<div data-b03-badge="live">PIPELINE_LIVE_OK</div>`,
+        });
+        (window as unknown as { __b03Sub?: { dispose: () => void } }).__b03Sub = sub;
+      });
+      await expect(page.locator('[data-b03-badge="live"]')).toHaveText('PIPELINE_LIVE_OK');
+      await page.evaluate(() => {
+        (window as unknown as { __b03Sub?: { dispose: () => void } }).__b03Sub?.dispose();
+      });
+      await expect(page.locator('[data-b03-badge="live"]')).toHaveCount(0);
+
+      // 4. Security: example.inline-actions blocks non-allowlisted `cmd:` commands
+      await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              commands: {
+                register: (
+                  d: { id: string; title: string },
+                  fn: () => void,
+                  pid: string,
+                ) => { dispose: () => void };
+                execute: (id: string) => Promise<unknown>;
+              };
+              documents: {
+                openDocument: (i: {
+                  filePath: null;
+                  name: string;
+                  content: string;
+                  activate: true;
+                }) => void;
+              };
+            };
+          }
+        ).__loomaKernel;
+        (window as unknown as { __blockedCmdRan?: boolean }).__blockedCmdRan = false;
+        const sub = k.commands.register(
+          { id: 'test.secretUnlisted', title: 'Secret' },
+          () => {
+            (window as unknown as { __blockedCmdRan?: boolean }).__blockedCmdRan = true;
+          },
+          'test.sec',
+        );
+        (window as unknown as { __secCmdSub?: { dispose: () => void } }).__secCmdSub = sub;
+        k.documents.openDocument({
+          filePath: null,
+          name: 'untrusted.md',
+          content: 'Click: [btn:RunSecret|cmd:test.secretUnlisted]',
+          activate: true,
+        });
+        await k.commands.execute('view.mode.live');
+      });
+      const secretBtn = page.locator('[data-looma-inline-btn="RunSecret"]');
+      await expect(secretBtn).toBeVisible();
+      await secretBtn.dispatchEvent('mousedown');
+      await page.waitForTimeout(120);
+      const ranSecret = await page.evaluate(() => {
+        (window as unknown as { __secCmdSub?: { dispose: () => void } }).__secCmdSub?.dispose();
+        return Boolean((window as unknown as { __blockedCmdRan?: boolean }).__blockedCmdRan);
+      });
+      expect(ranSecret).toBe(false);
+
+      // 5. B-01: External DOM IWorkbenchShell is NOT destroyed/rebuilt by toasts, modals, menus, or style updates
+      const shellStats = await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              services: {
+                register: (
+                  t: { id: string },
+                  impl: unknown,
+                  opts: { pluginId: string; priority: number },
+                ) => { dispose: () => void };
+              };
+              notifications: { notify: (lvl: string, msg: string) => void };
+              modals: {
+                open: (m: { id: string; title: string; render: () => HTMLElement }) => void;
+                close: () => void;
+              };
+              contextMenu: {
+                show: (
+                  id: string,
+                  target: Record<string, unknown>,
+                  pos: { x: number; y: number },
+                ) => void;
+                close: () => void;
+              };
+              styles: { setUserOverride: (tok: string, val: string | null) => void };
+            };
+          }
+        ).__loomaKernel;
+        let renders = 0;
+        let disposes = 0;
+        const sub = k.services.register(
+          { id: 'looma.workbench.shell' },
+          {
+            id: 'test.dom-shell',
+            displayName: 'DOM Shell',
+            render() {
+              renders++;
+              const root = document.createElement('div');
+              root.setAttribute('data-b01-dom-shell', 'true');
+              root.textContent = 'External DOM Shell';
+              (root as HTMLElement & { __loomaDispose?: () => void }).__loomaDispose = () => {
+                disposes++;
+              };
+              return root;
+            },
+          },
+          { pluginId: 'test.b01.shell', priority: 250 },
+        );
+
+        await new Promise((r) => setTimeout(r, 80));
+        k.notifications.notify('info', 'Toast must not rebuild DOM shell');
+        k.styles.setUserOverride('--looma-accent', '#10B981');
+        k.modals.open({
+          id: 'b01.modal',
+          title: 'Test Modal',
+          render: () => document.createElement('div'),
+        });
+        await new Promise((r) => setTimeout(r, 60));
+        k.modals.close();
+        k.contextMenu.show('editor', { hasSelection: false }, { x: 100, y: 100 });
+        await new Promise((r) => setTimeout(r, 60));
+        k.contextMenu.close();
+        k.styles.setUserOverride('--looma-accent', null);
+        await new Promise((r) => setTimeout(r, 60));
+
+        const result = {
+          renders,
+          disposes,
+          mounted: Boolean(document.querySelector('[data-b01-dom-shell="true"]')),
+        };
+        sub.dispose();
+        await new Promise((r) => setTimeout(r, 60));
+        return result;
+      });
+      expect(shellStats.mounted).toBe(true);
+      expect(shellStats.renders).toBe(1);
+      expect(shellStats.disposes).toBe(0);
     });
   });
 });

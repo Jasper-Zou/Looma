@@ -15,6 +15,22 @@ const workspaceAlias = {
   '@looma/plugins': path.resolve(rootDir, 'plugins'),
 };
 
+const PROD_CSP =
+  "default-src 'self'; script-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self';";
+const DEV_CSP =
+  "default-src 'self'; script-src 'self' blob: 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self' ws: http: https:;";
+
+const cspHtmlPlugin = {
+  name: 'looma-csp-mode',
+  transformIndexHtml(html: string, ctx: { server?: unknown }): string {
+    const policy = ctx.server ? DEV_CSP : PROD_CSP;
+    return html.replace(
+      /<meta\s+http-equiv="Content-Security-Policy"\s+content="[^"]*"\s*\/>/i,
+      `<meta http-equiv="Content-Security-Policy" content="${policy}" />`,
+    );
+  },
+};
+
 export default defineConfig({
   main: {
     plugins: [
@@ -45,7 +61,7 @@ export default defineConfig({
   },
   renderer: {
     root: path.resolve(desktopDir, 'src/renderer'),
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), cspHtmlPlugin],
     resolve: { alias: workspaceAlias },
     build: {
       outDir: path.resolve(desktopDir, 'out/renderer'),

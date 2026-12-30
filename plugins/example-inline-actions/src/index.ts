@@ -361,9 +361,21 @@ export const plugin: IPlugin = {
     ): Promise<void> => {
       if (spec.startsWith('cmd:')) {
         const cmdId = spec.slice(4).trim();
-        if (cmdId) {
-          await opts.executeCommand(cmdId);
+        if (!cmdId) return;
+        const entry = ctx.commands.list().find((c) => c.descriptor.id === cmdId);
+        if (!entry) {
+          ctx.notifications.notify('warning', `未找到可执行的文档命令：${cmdId}`);
+          return;
         }
+        // Security boundary: untrusted Markdown `cmd:` actions may only trigger allowlisted commands
+        if (!entry.descriptor.allowExternalDeepLink) {
+          ctx.notifications.notify(
+            'warning',
+            `已拦截未授权的文档内联命令 "${cmdId}"（仅允许声明 allowExternalDeepLink 的安全命令）`,
+          );
+          return;
+        }
+        await opts.executeCommand(cmdId);
         return;
       }
 

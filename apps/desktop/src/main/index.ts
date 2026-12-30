@@ -168,7 +168,7 @@ function createMainWindow(): void {
       preload: path.join(mainDir, '../preload/index.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       spellcheck: false,
       webviewTag: false,
     },
@@ -565,42 +565,51 @@ function registerIpcHandlers(): void {
     return true;
   });
 
+  ipcMain.handle('app:is-debug-mode', () => !app.isPackaged || process.env.LOOMA_E2E === '1');
+
   // F8: External Local Plugin Discovery & Marketplace-Ready Package Reader
   ipcMain.handle('plugins:get-default-dir', () => {
     fs.mkdirSync(PLUGINS_DIR, { recursive: true });
     return PLUGINS_DIR;
   });
 
+  const isRealPathInside = (parent: string, child: string): boolean => {
+    try {
+      const realParent = fs.realpathSync(parent);
+      const realChild = fs.realpathSync(child);
+      const rel = path.relative(realParent, realChild);
+      return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+    } catch {
+      return false;
+    }
+  };
+
   ipcMain.handle('plugins:scan-dir', (_e, dir: string): ExternalPluginScanItem[] => {
     const absDir = path.resolve(dir);
     if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) return [];
-
-    const isInside = (parent: string, child: string): boolean => {
-      const rel = path.relative(parent, child);
-      return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
-    };
 
     const tryReadPluginDir = (candidateDir: string): ExternalPluginScanItem | null => {
       const manifestPath = path.join(candidateDir, 'manifest.json');
       if (!fs.existsSync(manifestPath)) return null;
       try {
+        const realCandidate = fs.realpathSync(candidateDir);
         const raw = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as PluginManifest;
         if (!raw.id || !raw.name || !raw.main) return null;
-        const entryPath = path.resolve(candidateDir, raw.main);
-        if (!isInside(candidateDir, entryPath) || !fs.existsSync(entryPath)) return null;
+        const entryPath = path.resolve(realCandidate, raw.main);
+        if (!isRealPathInside(realCandidate, entryPath)) return null;
 
         let stylePath: string | undefined;
         if (raw.styles) {
-          const candStyle = path.resolve(candidateDir, raw.styles);
-          if (isInside(candidateDir, candStyle) && fs.existsSync(candStyle)) {
+          const candStyle = path.resolve(realCandidate, raw.styles);
+          if (isRealPathInside(realCandidate, candStyle)) {
             stylePath = candStyle;
           }
         }
 
         const apiVersion = raw.apiVersion || raw.engines?.looma || '^1.0.0';
-        allowedPluginRoots.add(path.resolve(candidateDir));
+        allowedPluginRoots.add(realCandidate);
         return {
-          sourceDir: candidateDir,
+          sourceDir: realCandidate,
           manifest: { ...raw, apiVersion, kind: 'external' },
           entryPath,
           stylePath,
@@ -624,14 +633,13 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('plugins:read-code', (_e, entryPath: string) => {
     const absTarget = path.resolve(entryPath);
-    const allowed = Array.from(allowedPluginRoots).some((root) => {
-      const rel = path.relative(root, absTarget);
-      return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
-    });
+    const allowed = Array.from(allowedPluginRoots).some((root) =>
+      isRealPathInside(root, absTarget),
+    );
     if (!allowed) {
       throw new Error('Blocked reading external plugin file outside scanned plugin directories');
     }
-    return fs.readFileSync(absTarget, 'utf8');
+    return fs.readFileSync(fs.realpathSync(absTarget), 'utf8');
   });
 }
 

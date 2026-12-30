@@ -1149,7 +1149,13 @@ export const plugin: IPlugin = {
     const regFmt = (id: string, title: string, combo: string, fn: () => void): void => {
       ctx.subscriptions.add(
         ctx.commands.register(
-          { id, title, category: '格式', when: 'editorFocus', defaultKeybinding: combo },
+          {
+            id,
+            title,
+            category: '格式',
+            when: 'hasActiveDoc && viewMode != "reading"',
+            defaultKeybinding: combo,
+          },
           fn,
           manifest.id,
         ),
@@ -1157,7 +1163,7 @@ export const plugin: IPlugin = {
       if (combo) {
         ctx.subscriptions.add(
           ctx.keybindings.registerDefault(id, combo, {
-            when: 'editorFocus',
+            when: 'editorFocus && !modalOpen',
             pluginId: manifest.id,
           }),
         );
@@ -1204,6 +1210,7 @@ export const plugin: IPlugin = {
             category: '视图',
             when: 'hasActiveDoc',
             defaultKeybinding: def.key,
+            allowExternalDeepLink: true,
           },
           () => setMode(def.mode),
           manifest.id,

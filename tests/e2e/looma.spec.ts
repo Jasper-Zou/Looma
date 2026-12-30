@@ -32,6 +32,7 @@ function buildCleanElectronEnv(userDataDir: string): Record<string, string> {
   }
   env.LOOMA_USER_DATA_DIR = userDataDir;
   env.LOOMA_DISABLE_GPU = '1';
+  env.LOOMA_E2E = '1';
   return env;
 }
 

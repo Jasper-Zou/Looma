@@ -1194,6 +1194,7 @@ export const plugin: IPlugin = {
           title: '显示 / 隐藏左侧栏',
           category: '视图',
           defaultKeybinding: 'CmdOrCtrl+Shift+L',
+          allowExternalDeepLink: true,
         },
         () => {
           const bp = ctx.layout.getBlueprint();

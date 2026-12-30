@@ -1,9 +1,8 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   DesktopBridgeToken,
   ModalHostToken,
   type ContextMenuSession,
-  type IWorkbenchShell,
   type ModalDescriptor,
   type NotificationMessage,
   type WorkbenchShellProps,
@@ -254,17 +253,190 @@ function ContextMenuOverlay({
   );
 }
 
-export function KernelRoot({ kernel }: { readonly kernel: LoomaKernel }): React.ReactElement {
+const ActiveShellLayer = React.memo(function ActiveShellLayer({
+  kernel,
+}: {
+  readonly kernel: LoomaKernel;
+}): React.ReactElement {
   useLoomaRevision((cb) => kernel.shellHost.onDidChange(cb));
-  useLoomaRevision((cb) => kernel.styles.onDidChange(cb));
-  const [toasts, setToasts] = useState<NotificationMessage[]>([]);
+
+  const active = kernel.shellHost.getActiveShell();
+  const shellProps: WorkbenchShellProps = useMemo(
+    () => ({
+      services: kernel.services,
+      slots: kernel.slots,
+      layout: kernel.layout,
+      styles: kernel.styles,
+      contextKeys: kernel.contextKeys,
+    }),
+    [kernel],
+  );
+
+  // Render the active IWorkbenchShell ONLY when the shell instance itself changes so
+  // external DOM shells are never destroyed/rebuilt on toasts, modals, menus, or style updates (Fixes B-01).
+  const renderedShell = useMemo(
+    () => (active ? active.shell.render(shellProps) : null),
+    [active?.pluginId, active?.shell, shellProps],
+  );
+
+  if (!active) {
+    return (
+      <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-8 text-center">
+        <div className="text-lg font-semibold">Looma 安全回退提示</div>
+        <div className="text-sm opacity-70">
+          当前没有活跃的 IWorkbenchShell 插件，请检查插件配置或启用默认外壳。
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <ShellErrorBoundary
+      shellPluginId={active.pluginId}
+      shellId={active.shell.id}
+      onCrash={(pluginId, err) => {
+        kernel.shellHost.reportShellCrash(pluginId, err);
+      }}
+    >
+      <DomOrReact value={renderedShell} />
+    </ShellErrorBoundary>
+  );
+});
+
+function ModalOverlayLayer({
+  kernel,
+}: {
+  readonly kernel: LoomaKernel;
+}): React.ReactElement | null {
   const [activeModal, setActiveModal] = useState<ModalDescriptor | null>(() =>
     kernel.modals.getActiveModal(),
   );
+
+  useEffect(() => {
+    const modalHost = kernel.services.tryGet(ModalHostToken) ?? kernel.modals;
+    setActiveModal(modalHost.getActiveModal());
+    const sub = modalHost.onDidChange(setActiveModal);
+    return () => sub.dispose();
+  }, [kernel]);
+
+  if (!activeModal) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center pt-[10vh]"
+      style={{ background: 'rgba(8, 10, 18, 0.48)', backdropFilter: 'blur(4px)' }}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) kernel.modals.close(activeModal.id);
+      }}
+      data-looma-modal={activeModal.id}
+    >
+      <div
+        className="flex max-h-[78vh] w-full flex-col overflow-hidden shadow-2xl"
+        style={{
+          maxWidth: MODAL_WIDTHS[activeModal.width ?? 'md'],
+          background: 'var(--looma-bg-elevated)',
+          border: '1px solid var(--looma-border-strong)',
+          borderRadius: 'var(--looma-radius-lg, 12px)',
+          color: 'var(--looma-fg-primary)',
+        }}
+      >
+        {!activeModal.bare && activeModal.title && (
+          <div
+            className="flex items-center justify-between px-4 py-3 text-sm font-semibold"
+            style={{ borderBottom: '1px solid var(--looma-border-subtle)' }}
+          >
+            <span>{activeModal.title}</span>
+            <button
+              type="button"
+              onClick={() => kernel.modals.close(activeModal.id)}
+              className="rounded px-2 py-0.5 text-xs transition-colors hover:opacity-80"
+              style={{ color: 'var(--looma-fg-muted)' }}
+            >
+              ESC
+            </button>
+          </div>
+        )}
+        <div className="min-h-0 flex-1 overflow-auto">
+          <DomOrReact value={activeModal.render(() => kernel.modals.close(activeModal.id))} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ContextMenuLayer({ kernel }: { readonly kernel: LoomaKernel }): React.ReactElement | null {
   const [activeMenu, setActiveMenu] = useState<ContextMenuSession | null>(() =>
     kernel.contextMenu.getActiveSession(),
   );
 
+  useEffect(() => {
+    const sub = kernel.contextMenu.onDidChange(setActiveMenu);
+    return () => sub.dispose();
+  }, [kernel]);
+
+  if (!activeMenu) return null;
+
+  return (
+    <ContextMenuOverlay
+      session={activeMenu}
+      onClose={() => kernel.contextMenu.close()}
+      onError={(msg) => kernel.notifications.notify('error', msg)}
+    />
+  );
+}
+
+function ToastLayer({ kernel }: { readonly kernel: LoomaKernel }): React.ReactElement | null {
+  const [toasts, setToasts] = useState<NotificationMessage[]>([]);
+
+  useEffect(() => {
+    const sub = kernel.notifications.onDidNotify((msg) => {
+      setToasts((prev) => [...prev.slice(-4), msg]);
+      const ms = msg.durationMs ?? 3600;
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((item) => item.id !== msg.id));
+      }, ms);
+    });
+    return () => sub.dispose();
+  }, [kernel]);
+
+  if (toasts.length === 0) return null;
+
+  return (
+    <div className="pointer-events-none fixed right-4 bottom-9 z-[60] flex max-w-sm flex-col gap-2">
+      {toasts.map((t) => {
+        const borderColor =
+          t.level === 'error'
+            ? 'var(--looma-danger, #DC2626)'
+            : t.level === 'warning'
+              ? 'var(--looma-warning, #D97706)'
+              : t.level === 'success'
+                ? 'var(--looma-success, #16A34A)'
+                : 'var(--looma-accent)';
+        return (
+          <div
+            key={t.id}
+            className="pointer-events-auto rounded-lg px-3.5 py-2.5 text-xs shadow-lg"
+            style={{
+              background: 'var(--looma-bg-elevated)',
+              border: '1px solid var(--looma-border-strong)',
+              borderLeft: `3px solid ${borderColor}`,
+              color: 'var(--looma-fg-primary)',
+            }}
+          >
+            <div className="font-medium">{t.message}</div>
+            {t.detail && (
+              <div className="mt-1 opacity-75" style={{ color: 'var(--looma-fg-secondary)' }}>
+                {t.detail}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export function KernelRoot({ kernel }: { readonly kernel: LoomaKernel }): React.ReactElement {
   // Sync F1 five-layer CSS tokens + scoped plugin stylesheets to DOM root
   useEffect(() => {
     const applyStyles = (): void => {
@@ -308,33 +480,6 @@ export function KernelRoot({ kernel }: { readonly kernel: LoomaKernel }): React.
 
     applyStyles();
     const sub = kernel.styles.onDidChange(applyStyles);
-    return () => sub.dispose();
-  }, [kernel]);
-
-  // Subscribe to ModalHost & ContextMenuService
-  useEffect(() => {
-    const modalHost = kernel.services.tryGet(ModalHostToken);
-    if (!modalHost) return;
-    setActiveModal(modalHost.getActiveModal());
-    const sub = modalHost.onDidChange((m) => setActiveModal(m));
-    return () => sub.dispose();
-  }, [kernel]);
-
-  useEffect(() => {
-    setActiveMenu(kernel.contextMenu.getActiveSession());
-    const sub = kernel.contextMenu.onDidChange((s) => setActiveMenu(s));
-    return () => sub.dispose();
-  }, [kernel]);
-
-  // Subscribe to Notification toasts
-  useEffect(() => {
-    const sub = kernel.notifications.onDidNotify((msg) => {
-      setToasts((prev) => [...prev.slice(-4), msg]);
-      const ms = msg.durationMs ?? 3200;
-      window.setTimeout(() => {
-        setToasts((prev) => prev.filter((item) => item.id !== msg.id));
-      }, ms);
-    });
     return () => sub.dispose();
   }, [kernel]);
 
@@ -408,19 +553,6 @@ export function KernelRoot({ kernel }: { readonly kernel: LoomaKernel }): React.
     };
   }, [kernel]);
 
-  const active = kernel.shellHost.getActiveShell();
-  const shellProps: WorkbenchShellProps = {
-    services: kernel.services,
-    slots: kernel.slots,
-    layout: kernel.layout,
-    styles: kernel.styles,
-    contextKeys: kernel.contextKeys,
-  };
-
-  const renderShell = (shell: IWorkbenchShell): React.ReactNode => (
-    <DomOrReact value={shell.render(shellProps)} />
-  );
-
   const handleRootContextMenu = (e: React.MouseEvent<HTMLDivElement>): void => {
     if (e.defaultPrevented) return;
     const target = e.target as HTMLElement | null;
@@ -455,111 +587,10 @@ export function KernelRoot({ kernel }: { readonly kernel: LoomaKernel }): React.
       }}
       onContextMenu={handleRootContextMenu}
     >
-      {active ? (
-        <ShellErrorBoundary
-          shellPluginId={active.pluginId}
-          shellId={active.shell.id}
-          onCrash={(pluginId, err) => {
-            kernel.shellHost.reportShellCrash(pluginId, err);
-          }}
-        >
-          {renderShell(active.shell)}
-        </ShellErrorBoundary>
-      ) : (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-8 text-center">
-          <div className="text-lg font-semibold">Looma 安全回退提示</div>
-          <div className="text-sm opacity-70">
-            当前没有活跃的 IWorkbenchShell 插件，请检查插件配置或启用默认外壳。
-          </div>
-        </div>
-      )}
-
-      {/* Unified Modal Host */}
-      {activeModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-start justify-center pt-[10vh]"
-          style={{ background: 'rgba(8, 10, 18, 0.48)', backdropFilter: 'blur(4px)' }}
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) kernel.modals.close(activeModal.id);
-          }}
-          data-looma-modal={activeModal.id}
-        >
-          <div
-            className="flex max-h-[78vh] w-full flex-col overflow-hidden shadow-2xl"
-            style={{
-              maxWidth: MODAL_WIDTHS[activeModal.width ?? 'md'],
-              background: 'var(--looma-bg-elevated)',
-              border: '1px solid var(--looma-border-strong)',
-              borderRadius: 'var(--looma-radius-lg, 12px)',
-              color: 'var(--looma-fg-primary)',
-            }}
-          >
-            {!activeModal.bare && activeModal.title && (
-              <div
-                className="flex items-center justify-between px-4 py-3 text-sm font-semibold"
-                style={{ borderBottom: '1px solid var(--looma-border-subtle)' }}
-              >
-                <span>{activeModal.title}</span>
-                <button
-                  type="button"
-                  onClick={() => kernel.modals.close(activeModal.id)}
-                  className="rounded px-2 py-0.5 text-xs transition-colors hover:opacity-80"
-                  style={{ color: 'var(--looma-fg-muted)' }}
-                >
-                  ESC
-                </button>
-              </div>
-            )}
-            <div className="min-h-0 flex-1 overflow-auto">
-              <DomOrReact value={activeModal.render(() => kernel.modals.close(activeModal.id))} />
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Unified Theme-Aware Context Menu Overlay */}
-      {activeMenu && (
-        <ContextMenuOverlay
-          session={activeMenu}
-          onClose={() => kernel.contextMenu.close()}
-          onError={(msg) => kernel.notifications.notify('error', msg)}
-        />
-      )}
-
-      {/* Non-blocking Toast Notifications */}
-      {toasts.length > 0 && (
-        <div className="pointer-events-none fixed right-4 bottom-9 z-[60] flex max-w-sm flex-col gap-2">
-          {toasts.map((t) => {
-            const borderColor =
-              t.level === 'error'
-                ? 'var(--looma-danger, #DC2626)'
-                : t.level === 'warning'
-                  ? 'var(--looma-warning, #D97706)'
-                  : t.level === 'success'
-                    ? 'var(--looma-success, #16A34A)'
-                    : 'var(--looma-accent)';
-            return (
-              <div
-                key={t.id}
-                className="pointer-events-auto rounded-lg px-3.5 py-2.5 text-xs shadow-lg"
-                style={{
-                  background: 'var(--looma-bg-elevated)',
-                  border: '1px solid var(--looma-border-strong)',
-                  borderLeft: `3px solid ${borderColor}`,
-                  color: 'var(--looma-fg-primary)',
-                }}
-              >
-                <div className="font-medium">{t.message}</div>
-                {t.detail && (
-                  <div className="mt-1 opacity-75" style={{ color: 'var(--looma-fg-secondary)' }}>
-                    {t.detail}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
+      <ActiveShellLayer kernel={kernel} />
+      <ModalOverlayLayer kernel={kernel} />
+      <ContextMenuLayer kernel={kernel} />
+      <ToastLayer kernel={kernel} />
     </div>
   );
 }

@@ -94,6 +94,7 @@ export interface LoomaDesktopPreloadApi {
       fileName?: string;
       dataBase64?: string;
       svgText?: string;
+      overwrite?: boolean;
     }): Promise<{ mdPath: string; absPath: string }>;
   };
   storage: {
@@ -115,6 +116,9 @@ export interface LoomaDesktopPreloadApi {
     onDeepLink(cb: (url: string) => void): () => void;
     onOpenFile(cb: (filePath: string) => void): () => void;
     notifyReady(): Promise<void>;
+  };
+  app: {
+    isDebugMode(): Promise<boolean>;
   };
   files: {
     getPathForFile(file: File): string;
@@ -201,6 +205,9 @@ const api: LoomaDesktopPreloadApi = {
     onDeepLink: (cb) => listen<string>('looma:deep-link', cb),
     onOpenFile: (cb) => listen<string>('looma:open-file', cb),
     notifyReady: () => ipcRenderer.invoke('app:renderer-ready'),
+  },
+  app: {
+    isDebugMode: () => ipcRenderer.invoke('app:is-debug-mode'),
   },
   files: {
     getPathForFile: (file: File) => {
