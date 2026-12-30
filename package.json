@@ -1,6 +1,6 @@
 {
   "name": "looma-monorepo",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "description": "Looma — A minimalist, strictly plugin-first cross-platform Markdown editor",

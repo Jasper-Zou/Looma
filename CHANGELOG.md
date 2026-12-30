@@ -4,6 +4,31 @@ All notable changes to **Looma** are documented in this file. This project adher
 
 ---
 
+## [1.0.1] - 2026-12-30
+
+Comprehensive security, performance, reliability, and V1.1 Plugin Marketplace readiness release following full architecture audit and verification (73 unit tests + 17 real Electron E2E tests).
+
+### Security & Plugin Trust Boundaries
+
+- **Electron Hardening**: Enabled Electron `sandbox: true`, enforced strict production CSP (zero `'unsafe-inline'` scripts), gated `window.__loomaKernel` to dev/E2E only, and replaced global `window.loomaDesktop` IPC exposure with a one-shot preload bridge claim consumed exclusively at bootstrap.
+- **Runtime `manifest.capabilities` Guard**: External plugins now run through capability-enforcing proxies covering `VfsServiceToken` (read-only wrapper when only `vfs.read`), `WorkbenchShellToken`, slots, widgets, pipelines, views, styles, deep links, and scoped settings, while blocking access to `PluginManagerToken` and `DesktopBridgeToken`.
+- **Main-Process VFS & Plugin Path Boundaries**: Enforced authorized path boundaries with `fs.realpathSync` symlink protection (including read-only sibling image roots for standalone documents and automatic re-authorization after rename/move) plus `allowExternalDeepLink` command allowlisting in `example.inline-actions` and ReDoS guards on regex search.
+
+### Performance & Reliability
+
+- **Typing Hot-Path Overhaul**: Eliminated closed Find bar dispatch spam, unified Live Preview block scan caching, added 140ms split-preview debouncing with `mtime`-validated image caching, isolated default shell & statusbar metrics from per-keystroke re-renders, and split renderer bundles via Vite `manualChunks` (`index.js` reduced by 75% to 601 kB).
+- **Async VFS & Durability**: Migrated `NodeVfsService` to non-blocking `fs.promises`, added `mtime` zero-read incremental workspace indexing with orphan pruning, `EXDEV` cross-device move fallback, reference-counted watchers, and atomic temp+rename JSON writes.
+- **Core Bug Fixes (B-01 – B-16)**: Fixed external DOM shell re-renders, Command Palette `fmt.*` focus visibility, dynamic `IMarkdownPipeline` refresh, external theme/pinned-shell startup persistence, circular plugin activation protection, disk-reload `Ctrl+Z` pollution, per-doc session timers, multi-fault shell recovery, `SlotItemBoundary` hot-reload recovery, Find/Replace self-matching loop (`foo → foobar`), POSIX case-sensitive path keys, and multi-monitor off-screen window clamping.
+
+### Architecture Purification, V1.1 Foundations & UX
+
+- **All-is-Plugin Decoupling**: Extracted headless `builtin.document-commands` from `builtin.workbench-shell`, moved all CodeMirror 6 & Preview CSS into scoped plugin stylesheets, removed 4 unused slot IDs, refactored CM6 into per-`docId` compartments/controllers, and added `.looma-*` utility classes + stateful `{ key, __loomaMount }` DOM handles.
+- **Multi-File External ESM & F11 Extensions**: Added privileged `looma-plugin://` protocol supporting relative `import './helper.js'` in zero-build external plugins, dynamic `extraExtensions` in `scanDirectory`, and one-click external directory removal in Plugin Manager.
+- **UI & Full Bilingual i18n**: Fixed Zen Mode right-edge scrollbar and custom theme toggle, added optional collapsed Live Preview syntax markers, and completed full `zh-CN` / `en-US` translations across commands, context menus, dialogs, keybindings, profiles, and native OS file dialogs.
+- **CI/CD**: Upgraded GitHub Actions workflows to Node 24 native actions (`checkout@v7`, `setup-node@v7`, `pnpm/action-setup@v6`, `upload-artifact@v7`, `download-artifact@v8`, `action-gh-release@v3`).
+
+---
+
 ## [1.0.0] - 2026-12-29
 
 Initial open-source V1.0 release of **Looma** — a minimalist, strictly plugin-first cross-platform Markdown editor and Living Document workspace.
