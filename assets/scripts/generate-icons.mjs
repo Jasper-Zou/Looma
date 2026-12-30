@@ -34,7 +34,66 @@ function renderSvgToPng(svgSource, size) {
 }
 
 /**
- * Encode PNG frames into a standard multi-resolution Windows `.ico` container.
+ * Rasterize an SVG into straight (non-premultiplied) RGBA pixels.
+ * resvg exposes premultiplied pixels, so we de-multiply them here.
+ */
+function renderSvgToRgba(svgSource, size) {
+  const rendered = new Resvg(svgSource, {
+    fitTo: { mode: 'width', value: size },
+    background: 'rgba(0, 0, 0, 0)',
+  }).render();
+  const px = Buffer.from(rendered.pixels);
+  for (let i = 0; i < px.length; i += 4) {
+    const a = px[i + 3];
+    if (a > 0 && a < 255) {
+      px[i] = Math.min(255, Math.round((px[i] * 255) / a));
+      px[i + 1] = Math.min(255, Math.round((px[i + 1] * 255) / a));
+      px[i + 2] = Math.min(255, Math.round((px[i + 2] * 255) / a));
+    }
+  }
+  return { width: rendered.width, height: rendered.height, rgba: px };
+}
+
+/**
+ * Encode RGBA pixels as a classic 32-bit BMP (DIB) icon frame: BITMAPINFOHEADER +
+ * bottom-up BGRA rows + 1-bpp AND mask. Microsoft's ICO spec only permits PNG-compressed
+ * frames at 256px; small frames (16-128px) MUST be DIB or the Windows shell / taskbar
+ * icon cache may silently render a blank icon.
+ */
+function encodeDibIconFrame({ width, height, rgba }) {
+  const header = Buffer.alloc(40);
+  header.writeUInt32LE(40, 0); // biSize
+  header.writeInt32LE(width, 4); // biWidth
+  header.writeInt32LE(height * 2, 8); // biHeight (XOR + AND masks)
+  header.writeUInt16LE(1, 12); // biPlanes
+  header.writeUInt16LE(32, 14); // biBitCount
+  header.writeUInt32LE(0, 16); // BI_RGB
+
+  const xor = Buffer.alloc(width * height * 4);
+  const maskStride = Math.ceil(width / 32) * 4;
+  const mask = Buffer.alloc(maskStride * height);
+
+  for (let y = 0; y < height; y++) {
+    const srcRow = y;
+    const dstRow = height - 1 - y; // bottom-up
+    for (let x = 0; x < width; x++) {
+      const s = (srcRow * width + x) * 4;
+      const d = (dstRow * width + x) * 4;
+      xor[d] = rgba[s + 2]; // B
+      xor[d + 1] = rgba[s + 1]; // G
+      xor[d + 2] = rgba[s]; // R
+      xor[d + 3] = rgba[s + 3]; // A
+      if (rgba[s + 3] === 0) {
+        mask[dstRow * maskStride + (x >> 3)] |= 0x80 >> (x & 7);
+      }
+    }
+  }
+  header.writeUInt32LE(xor.length + mask.length, 20); // biSizeImage
+  return Buffer.concat([header, xor, mask]);
+}
+
+/**
+ * Encode frames into a standard multi-resolution Windows `.ico` container.
  */
 function buildIco(frames) {
   const headerSize = 6;
@@ -108,8 +167,13 @@ function main() {
   fs.writeFileSync(path.join(outDir, 'icon.png'), pngBySize.get(512));
   fs.writeFileSync(path.join(outDir, 'logo-mark-256.png'), renderSvgToPng(markSvg, 256));
 
-  // Windows multi-resolution .ico
-  const icoBuffer = buildIco(ICO_SIZES.map((size) => ({ size, data: pngBySize.get(size) })));
+  // Windows multi-resolution .ico: DIB frames for 16-128px, PNG only for 256px (per MS spec)
+  const icoBuffer = buildIco(
+    ICO_SIZES.map((size) => ({
+      size,
+      data: size >= 256 ? pngBySize.get(size) : encodeDibIconFrame(renderSvgToRgba(appSvg, size)),
+    })),
+  );
   fs.writeFileSync(path.join(outDir, 'icon.ico'), icoBuffer);
 
   // macOS multi-resolution .icns
