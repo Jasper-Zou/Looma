@@ -159,6 +159,15 @@ importers:
         specifier: ^19.0.0
         version: 19.3.1
 
+  plugins/builtin-document-commands:
+    dependencies:
+      '@looma/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
+
   plugins/builtin-editor-cm6:
     dependencies:
       '@codemirror/commands':
