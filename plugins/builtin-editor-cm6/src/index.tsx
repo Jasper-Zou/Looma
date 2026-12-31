@@ -11,6 +11,7 @@ import {
   buildLinkInsertion,
   computeFenceMarker,
   DesktopBridgeToken,
+  ModalHostToken,
   PreviewPaneProviderToken,
   SplitScrollBridgeToken,
   toDisposable,
@@ -34,7 +35,7 @@ import {
   type SplitPaneRole,
   type SplitPaneSnapshot,
 } from '@looma/plugin-sdk';
-import { useLoomaRevision } from '@looma/ui-kit';
+import { formatShortcutDisplay, useLoomaRevision } from '@looma/ui-kit';
 import { EditorStateCache } from './editor-state-cache.ts';
 import { EDITOR_CM6_CSS } from './editor-styles.ts';
 import {
@@ -155,6 +156,7 @@ interface EditorController {
   copy(): Promise<void>;
   paste(): Promise<void>;
   selectAll(): void;
+  focus(): void;
   setSearchHighlights(
     ranges: ReadonlyArray<{ from: number; to: number; active: boolean }>,
     queryState?: PreviewFindQuery & { activeIdx: number },
@@ -730,6 +732,11 @@ function CodeMirrorWorkspaceView({
 
         // Plane C: Slash `/` menu detection (strictly suppressed inside code blocks/inline code — Fixes M11)
         if (update.docChanged || update.selectionSet) {
+          if (!update.view.hasFocus) {
+            setSlashState(null);
+            setBubbleState(null);
+            return;
+          }
           const line = update.state.doc.lineAt(sel.head);
           const before = line.text.slice(0, sel.head - line.from);
           const slashMatch = /(?:^|\s)\/([a-zA-Z0-9_\u4e00-\u9fa5-]*)$/.exec(before);
@@ -751,8 +758,8 @@ function CodeMirrorWorkspaceView({
             setSlashState(null);
           }
 
-          // Plane C: Selection floating bubble
-          if (!sel.empty && sel.to - sel.from <= 800) {
+          // Plane C: Selection floating bubble (requires focus to prevent ghost floating overlays — Fixes P1-9)
+          if (!sel.empty && sel.to - sel.from <= 800 && update.view.hasFocus) {
             const coords = update.view.coordsAtPos(sel.from);
             if (coords) {
               setBubbleState({
@@ -1210,6 +1217,9 @@ function CodeMirrorWorkspaceView({
         view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
         view.focus();
       },
+      focus() {
+        view.focus();
+      },
       setSearchHighlights(ranges, queryState) {
         view.dispatch({ effects: setSearchHighlightsEffect.of(ranges) });
         setPreviewFind(queryState ?? null);
@@ -1251,6 +1261,8 @@ function CodeMirrorWorkspaceView({
 
   // M2-B3: Preserve active editor focus when toggling Live/Source <-> Split; only clear in Reading mode
   useEffect(() => {
+    setBubbleState(null);
+    setSlashState(null);
     if (viewMode === 'reading') {
       scrollBridge.reportEditingPane(null);
     } else if (viewRef.current?.hasFocus) {
@@ -1258,6 +1270,19 @@ function CodeMirrorWorkspaceView({
     }
     scrollBridge.notifyChange();
   }, [viewMode, scrollBridge]);
+
+  // Dismiss floating editor popups whenever any modal opens (Fixes P1-9)
+  useEffect(() => {
+    const modalHost = ctx.services.tryGet(ModalHostToken);
+    if (!modalHost) return;
+    const sub = modalHost.onDidChange((active) => {
+      if (active) {
+        setBubbleState(null);
+        setSlashState(null);
+      }
+    });
+    return () => sub.dispose();
+  }, [ctx]);
 
   // Keep external disk reloads & cross-pane live edits in sync with live CM6 view
   useEffect(() => {
@@ -1319,6 +1344,9 @@ function CodeMirrorWorkspaceView({
       async copy() {},
       async paste() {},
       selectAll() {},
+      focus() {
+        (previewHandleRef.current?.scrollEl as HTMLElement | null)?.focus?.();
+      },
       setSearchHighlights(_ranges, queryState) {
         setPreviewFind(queryState ?? null);
       },
@@ -1351,6 +1379,15 @@ function CodeMirrorWorkspaceView({
     ? ctx.docExtensions.getSelectionBubbleItems()
     : [];
 
+  // Sync slashMenuOpen context key so outer overlays (Find bar) yield Esc to Slash menu first (Fixes P1-10)
+  const slashMenuVisible = Boolean(slashState && slashItems.length > 0);
+  useEffect(() => {
+    ctx.contextKeys.set('slashMenuOpen', slashMenuVisible);
+    return () => {
+      ctx.contextKeys.set('slashMenuOpen', false);
+    };
+  }, [ctx, slashMenuVisible]);
+
   // Keyboard navigation for Slash `/` menu
   useEffect(() => {
     if (!slashState || slashItems.length === 0) return;
@@ -1381,6 +1418,8 @@ function CodeMirrorWorkspaceView({
           });
         }
       } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
         setSlashState(null);
       }
     };
@@ -1536,96 +1575,115 @@ function CodeMirrorWorkspaceView({
                 color: idx === slashState.index ? 'var(--looma-accent)' : 'var(--looma-fg-primary)',
               }}
             >
-              <span className="font-medium">{item.label}</span>
-              {item.description && (
-                <span className="text-[10px]" style={{ color: 'var(--looma-fg-muted)' }}>
-                  {item.description}
-                </span>
-              )}
+              {(() => {
+                const lKey = `slash.${item.id}.label`;
+                const dKey = `slash.${item.id}.desc`;
+                const lVal = ctx.i18n.t(lKey);
+                const dVal = ctx.i18n.t(dKey);
+                return (
+                  <>
+                    <span className="font-medium">{lVal === lKey ? item.label : lVal}</span>
+                    {item.description && (
+                      <span className="text-[10px]" style={{ color: 'var(--looma-fg-muted)' }}>
+                        {dVal === dKey ? item.description : dVal}
+                      </span>
+                    )}
+                  </>
+                );
+              })()}
             </button>
           ))}
         </div>
       )}
 
       {/* Plane C: Selection Floating Bubble */}
-      {bubbleState && (
-        <div
-          className="fixed z-40 flex items-center gap-0.5 rounded-lg px-1.5 py-1 shadow-xl"
-          style={{
-            left: `${bubbleState.x}px`,
-            top: `${bubbleState.y}px`,
-            background: 'var(--looma-bg-elevated)',
-            border: '1px solid var(--looma-border-strong)',
-          }}
-          data-looma-selection-bubble="true"
-        >
-          <button
-            type="button"
-            title="加粗 (Ctrl+B)"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              localControllerRef.current?.wrapSelection('**');
-            }}
-            className="rounded p-1 hover:bg-[var(--looma-bg-hover)]"
-          >
-            <Bold size={13} />
-          </button>
-          <button
-            type="button"
-            title="斜体 (Ctrl+I)"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              localControllerRef.current?.wrapSelection('*');
-            }}
-            className="rounded p-1 hover:bg-[var(--looma-bg-hover)]"
-          >
-            <Italic size={13} />
-          </button>
-          <button
-            type="button"
-            title="行内代码 (Ctrl+`)"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              localControllerRef.current?.wrapInlineCode();
-            }}
-            className="rounded p-1 hover:bg-[var(--looma-bg-hover)]"
-          >
-            <Code size={13} />
-          </button>
-          <button
-            type="button"
-            title="插入链接 (Ctrl+K)"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              localControllerRef.current?.insertLink();
-            }}
-            className="rounded p-1 hover:bg-[var(--looma-bg-hover)]"
-          >
-            <Link2 size={13} />
-          </button>
-          {pluginBubbles.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onMouseDown={(e) => {
-                e.preventDefault();
-                void item.execute({
-                  docId,
-                  from: bubbleState.from,
-                  to: bubbleState.to,
-                  selectedText: bubbleState.text,
-                  dispatch: (tx) => ctx.docExtensions.dispatchTransaction(tx),
-                  executeCommand: (id, ...args) => ctx.commands.execute(id, ...args),
-                });
+      {bubbleState &&
+        (() => {
+          const tip = (cmdId: string, key: string, fallback: string): string => {
+            const labelVal = ctx.i18n.t(key);
+            const label = labelVal === key ? fallback : labelVal;
+            const combo = formatShortcutDisplay(ctx.keybindings.getEffectiveCombo(cmdId));
+            return combo ? `${label} (${combo})` : label;
+          };
+          return (
+            <div
+              className="fixed z-40 flex items-center gap-0.5 rounded-lg px-1.5 py-1 shadow-xl"
+              style={{
+                left: `${bubbleState.x}px`,
+                top: `${bubbleState.y}px`,
+                background: 'var(--looma-bg-elevated)',
+                border: '1px solid var(--looma-border-strong)',
               }}
-              className="rounded px-1.5 py-0.5 text-[11px] font-medium hover:bg-[var(--looma-bg-hover)]"
-              style={{ color: 'var(--looma-accent)' }}
+              data-looma-selection-bubble="true"
             >
-              {item.label}
-            </button>
-          ))}
-        </div>
-      )}
+              <button
+                type="button"
+                title={tip('fmt.bold', 'cmd.fmt.bold', '加粗')}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  localControllerRef.current?.wrapSelection('**');
+                }}
+                className="rounded p-1 hover:bg-[var(--looma-bg-hover)]"
+              >
+                <Bold size={13} />
+              </button>
+              <button
+                type="button"
+                title={tip('fmt.italic', 'cmd.fmt.italic', '斜体')}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  localControllerRef.current?.wrapSelection('*');
+                }}
+                className="rounded p-1 hover:bg-[var(--looma-bg-hover)]"
+              >
+                <Italic size={13} />
+              </button>
+              <button
+                type="button"
+                title={tip('fmt.code', 'cmd.fmt.code', '行内代码')}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  localControllerRef.current?.wrapInlineCode();
+                }}
+                className="rounded p-1 hover:bg-[var(--looma-bg-hover)]"
+              >
+                <Code size={13} />
+              </button>
+              <button
+                type="button"
+                title={tip('fmt.link', 'cmd.fmt.link', '插入链接')}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  localControllerRef.current?.insertLink();
+                }}
+                className="rounded p-1 hover:bg-[var(--looma-bg-hover)]"
+              >
+                <Link2 size={13} />
+              </button>
+              {pluginBubbles.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    void item.execute({
+                      docId,
+                      from: bubbleState.from,
+                      to: bubbleState.to,
+                      selectedText: bubbleState.text,
+                      dispatch: (tx) => ctx.docExtensions.dispatchTransaction(tx),
+                      executeCommand: (id, ...args) => ctx.commands.execute(id, ...args),
+                    });
+                  }}
+                  className="rounded px-1.5 py-0.5 text-[11px] font-medium hover:bg-[var(--looma-bg-hover)]"
+                  style={{ color: 'var(--looma-accent)' }}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          );
+        })()}
     </div>
   );
 }
@@ -1816,17 +1874,113 @@ export const plugin: IPlugin = {
     }
 
     // Editor commands
+    const openGoToLinePrompt = (): void => {
+      const doc = ctx.documents.getActiveDocument();
+      const modalHost = ctx.services.tryGet(ModalHostToken);
+      if (!doc || !modalHost) return;
+      const totalLines = Math.max(1, doc.content.split('\n').length);
+      const isEn = ctx.i18n.getLocale().startsWith('en');
+      const GoToLineDialog = ({ close }: { readonly close: () => void }): React.ReactElement => {
+        const [raw, setRaw] = useState('');
+        const submit = (): void => {
+          const parsed = Math.floor(Number(raw.trim()));
+          if (!Number.isFinite(parsed) || parsed < 1) return;
+          const clamped = Math.max(1, Math.min(totalLines, parsed));
+          close();
+          getActiveController()?.goToLine(clamped, { source: 'command' });
+        };
+        return (
+          <div className="flex flex-col gap-3 p-4 text-xs" data-looma-goto-line-dialog="true">
+            <label style={{ color: 'var(--looma-fg-secondary)' }}>
+              {isEn
+                ? `Enter a line number between 1 and ${totalLines}:`
+                : `请输入目标行号（1 – ${totalLines}）：`}
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                autoFocus
+                type="text"
+                inputMode="numeric"
+                value={raw}
+                onChange={(e) => setRaw(e.target.value.replace(/[^\d]/g, ''))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    submit();
+                  }
+                }}
+                placeholder={`1 – ${totalLines}`}
+                className="min-w-0 flex-1 rounded-md px-3 py-1.5 font-mono text-sm outline-none"
+                style={{
+                  background: 'var(--looma-bg-canvas)',
+                  border: '1px solid var(--looma-border-strong)',
+                  color: 'var(--looma-fg-primary)',
+                }}
+              />
+              <button
+                type="button"
+                onClick={submit}
+                className="rounded-md px-3.5 py-1.5 text-xs font-medium"
+                style={{
+                  background: 'var(--looma-accent)',
+                  color: 'var(--looma-accent-fg)',
+                }}
+              >
+                {isEn ? 'Jump' : '跳转'}
+              </button>
+            </div>
+          </div>
+        );
+      };
+      modalHost.open({
+        id: 'modal.goto-line',
+        title: isEn ? 'Go to Line' : '跳转到指定行',
+        width: 'sm',
+        render: (close) => <GoToLineDialog close={close} />,
+      });
+    };
+
     ctx.subscriptions.add(
       ctx.commands.register(
-        { id: 'editor.goToLine', title: '跳转到指定行', category: '编辑', when: 'hasActiveDoc' },
-        (lineNo: unknown, optsArg?: unknown) => {
+        {
+          id: 'editor.goToLine',
+          title: '跳转到指定行',
+          category: '编辑',
+          when: 'hasActiveDoc',
+          defaultKeybinding: 'CmdOrCtrl+G',
+        },
+        (lineNo?: unknown, optsArg?: unknown) => {
           if (typeof lineNo === 'number') {
             const opts =
               optsArg && typeof optsArg === 'object'
                 ? (optsArg as { readonly source?: 'outline' | 'command' | 'click' })
                 : undefined;
             getActiveController()?.goToLine(lineNo, opts);
+          } else {
+            openGoToLinePrompt();
           }
+        },
+        manifest.id,
+      ),
+    );
+    ctx.subscriptions.add(
+      ctx.keybindings.registerDefault('editor.goToLine', 'CmdOrCtrl+G', {
+        when: 'hasActiveDoc',
+        pluginId: manifest.id,
+      }),
+    );
+
+    ctx.subscriptions.add(
+      ctx.commands.register(
+        {
+          id: 'editor.focus',
+          title: '聚焦编辑器',
+          category: '编辑',
+          when: 'hasActiveDoc',
+          hiddenInPalette: true,
+        },
+        () => {
+          getActiveController()?.focus();
         },
         manifest.id,
       ),
@@ -1847,7 +2001,12 @@ export const plugin: IPlugin = {
 
     ctx.subscriptions.add(
       ctx.commands.register(
-        { id: 'editor.setSearchHighlights', title: '设置查找高亮区间', category: '编辑' },
+        {
+          id: 'editor.setSearchHighlights',
+          title: '设置查找高亮区间',
+          category: '编辑',
+          hiddenInPalette: true,
+        },
         (ranges: unknown, queryState?: unknown) => {
           getActiveController()?.setSearchHighlights(
             Array.isArray(ranges) ? ranges : [],
@@ -2138,7 +2297,8 @@ export const plugin: IPlugin = {
           const text = String(t.selectedText ?? '');
           if (text) {
             await writeClipboard(text);
-            ctx.notifications.notify('info', '已复制选中文本');
+            const isEn = ctx.i18n.getLocale().startsWith('en');
+            ctx.notifications.notify('info', isEn ? 'Copied selected text' : '已复制选中文本');
           }
         },
       },
@@ -2154,7 +2314,8 @@ export const plugin: IPlugin = {
           const code = String(t.codeText ?? '');
           if (code) {
             await writeClipboard(code);
-            ctx.notifications.notify('success', '已复制代码块内容');
+            const isEn = ctx.i18n.getLocale().startsWith('en');
+            ctx.notifications.notify('success', isEn ? 'Copied code block' : '已复制代码块内容');
           }
         },
       },
@@ -2170,7 +2331,8 @@ export const plugin: IPlugin = {
           const href = String(t.linkHref ?? '');
           if (href) {
             await writeClipboard(href);
-            ctx.notifications.notify('info', '已复制链接地址');
+            const isEn = ctx.i18n.getLocale().startsWith('en');
+            ctx.notifications.notify('info', isEn ? 'Copied link address' : '已复制链接地址');
           }
         },
       },

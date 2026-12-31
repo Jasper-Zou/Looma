@@ -8,7 +8,7 @@ import {
   type WorkbenchShellProps,
 } from '@looma/plugin-sdk';
 import { normalizeCombo, type LoomaKernel } from '@looma/kernel';
-import { DomOrReact, useLoomaRevision } from '@looma/ui-kit';
+import { DomOrReact, formatShortcutDisplay, useLoomaRevision } from '@looma/ui-kit';
 
 interface BoundaryProps {
   readonly shellPluginId: string;
@@ -247,7 +247,7 @@ function ContextMenuOverlay({
                   className="shrink-0 font-mono text-[11px]"
                   style={{ color: 'var(--looma-fg-muted)' }}
                 >
-                  {item.shortcut}
+                  {formatShortcutDisplay(item.shortcut)}
                 </span>
               )}
             </button>
@@ -399,24 +399,87 @@ function ContextMenuLayer({ kernel }: { readonly kernel: LoomaKernel }): React.R
   );
 }
 
+interface ManagedToast {
+  readonly msg: NotificationMessage;
+  remainingMs: number;
+  startedAt: number;
+  timerId: ReturnType<typeof setTimeout> | null;
+}
+
 function ToastLayer({ kernel }: { readonly kernel: LoomaKernel }): React.ReactElement | null {
   const [toasts, setToasts] = useState<NotificationMessage[]>([]);
+  const timersRef = useRef(new Map<string, ManagedToast>());
+
+  const dismiss = (id: string): void => {
+    const entry = timersRef.current.get(id);
+    if (entry?.timerId) clearTimeout(entry.timerId);
+    timersRef.current.delete(id);
+    setToasts((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const scheduleDismiss = (entry: ManagedToast): void => {
+    if (entry.timerId) clearTimeout(entry.timerId);
+    entry.startedAt = Date.now();
+    entry.timerId = setTimeout(
+      () => {
+        dismiss(entry.msg.id);
+      },
+      Math.max(200, entry.remainingMs),
+    );
+  };
+
+  const pauseToast = (id: string): void => {
+    const entry = timersRef.current.get(id);
+    if (!entry || !entry.timerId) return;
+    clearTimeout(entry.timerId);
+    entry.timerId = null;
+    entry.remainingMs = Math.max(400, entry.remainingMs - (Date.now() - entry.startedAt));
+  };
+
+  const resumeToast = (id: string): void => {
+    const entry = timersRef.current.get(id);
+    if (!entry || entry.timerId) return;
+    scheduleDismiss(entry);
+  };
 
   useEffect(() => {
     const sub = kernel.notifications.onDidNotify((msg) => {
-      setToasts((prev) => [...prev.slice(-4), msg]);
-      const ms = msg.durationMs ?? 3600;
-      setTimeout(() => {
-        setToasts((prev) => prev.filter((item) => item.id !== msg.id));
-      }, ms);
+      const entry: ManagedToast = {
+        msg,
+        remainingMs: msg.durationMs ?? 3600,
+        startedAt: Date.now(),
+        timerId: null,
+      };
+      timersRef.current.set(msg.id, entry);
+      scheduleDismiss(entry);
+      setToasts((prev) => {
+        const next = [...prev.slice(-4), msg];
+        const keepIds = new Set(next.map((t) => t.id));
+        for (const [id, item] of timersRef.current.entries()) {
+          if (!keepIds.has(id)) {
+            if (item.timerId) clearTimeout(item.timerId);
+            timersRef.current.delete(id);
+          }
+        }
+        return next;
+      });
     });
-    return () => sub.dispose();
+    return () => {
+      sub.dispose();
+      for (const item of timersRef.current.values()) {
+        if (item.timerId) clearTimeout(item.timerId);
+      }
+      timersRef.current.clear();
+    };
   }, [kernel]);
 
   if (toasts.length === 0) return null;
 
   return (
-    <div className="pointer-events-none fixed right-4 bottom-9 z-[60] flex max-w-sm flex-col gap-2">
+    <div
+      className="pointer-events-none fixed right-4 bottom-9 z-[60] flex max-w-sm flex-col gap-2"
+      data-looma-toast-container="true"
+    >
       {toasts.map((t) => {
         const borderColor =
           t.level === 'error'
@@ -429,7 +492,10 @@ function ToastLayer({ kernel }: { readonly kernel: LoomaKernel }): React.ReactEl
         return (
           <div
             key={t.id}
-            className="pointer-events-auto rounded-lg px-3.5 py-2.5 text-xs shadow-lg"
+            data-looma-toast={t.level}
+            onMouseEnter={() => pauseToast(t.id)}
+            onMouseLeave={() => resumeToast(t.id)}
+            className="pointer-events-auto flex items-start justify-between gap-2.5 rounded-lg px-3.5 py-2.5 text-xs shadow-lg"
             style={{
               background: 'var(--looma-bg-elevated)',
               border: '1px solid var(--looma-border-strong)',
@@ -437,12 +503,24 @@ function ToastLayer({ kernel }: { readonly kernel: LoomaKernel }): React.ReactEl
               color: 'var(--looma-fg-primary)',
             }}
           >
-            <div className="font-medium">{t.message}</div>
-            {t.detail && (
-              <div className="mt-1 opacity-75" style={{ color: 'var(--looma-fg-secondary)' }}>
-                {t.detail}
-              </div>
-            )}
+            <div className="min-w-0 flex-1">
+              <div className="font-medium">{t.message}</div>
+              {t.detail && (
+                <div className="mt-1 opacity-75" style={{ color: 'var(--looma-fg-secondary)' }}>
+                  {t.detail}
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              aria-label="Close notification"
+              data-looma-toast-close="true"
+              onClick={() => dismiss(t.id)}
+              className="shrink-0 rounded px-1 py-0.5 text-xs leading-none opacity-60 transition-opacity hover:opacity-100"
+              style={{ color: 'var(--looma-fg-muted)' }}
+            >
+              ×
+            </button>
           </div>
         );
       })}
@@ -506,12 +584,37 @@ export function KernelRoot({ kernel }: { readonly kernel: LoomaKernel }): React.
       }
       if (e.key === 'Escape' && kernel.contextMenu.getActiveSession()) {
         e.preventDefault();
+        e.stopPropagation();
         kernel.contextMenu.close();
         return;
       }
-      if (e.key === 'Escape' && kernel.modals.getActiveModal()) {
-        e.preventDefault();
-        kernel.modals.close();
+      const activeModal = kernel.modals.getActiveModal();
+      if (activeModal) {
+        if (e.key === 'Escape') {
+          // Let focused inputs opting into local Esc handling (e.g. DraftNumberInput rollback) consume Esc first (P1-1)
+          const targetEl = e.target as HTMLElement | null;
+          if (targetEl?.closest('[data-looma-esc-local="true"]')) {
+            return;
+          }
+          e.preventDefault();
+          e.stopPropagation();
+          kernel.modals.close(activeModal.id);
+          return;
+        }
+        // Shield background global shortcuts (Ctrl+F, Ctrl+P, F5, etc.) while any modal is open (P1-3).
+        // Native browser shortcuts (Ctrl+C/V/X/A/Z) inside modal inputs continue working unaffected.
+        const comboInModal = eventToCombo(e);
+        const modalAllowedCmd = comboInModal
+          ? kernel.keybindings.resolveCommandForCombo(comboInModal)
+          : undefined;
+        if (
+          modalAllowedCmd === 'app.toggleDevTools' &&
+          kernel.commands.canExecute(modalAllowedCmd)
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          void kernel.commands.execute(modalAllowedCmd);
+        }
         return;
       }
       // Ignore plain single-key shortcuts while typing in inputs/textareas unless modifier pressed
@@ -577,13 +680,22 @@ export function KernelRoot({ kernel }: { readonly kernel: LoomaKernel }): React.
     if (!isTextInput) return;
 
     e.preventDefault();
-    const start = target.selectionStart ?? 0;
-    const end = target.selectionEnd ?? 0;
-    const selectedText = start !== end ? target.value.slice(start, end) : '';
+    const supportsSelection =
+      target instanceof HTMLTextAreaElement ||
+      (target instanceof HTMLInputElement && target.type.toLowerCase() !== 'number');
+    let selectedText = '';
+    if (supportsSelection) {
+      const start = target.selectionStart ?? 0;
+      const end = target.selectionEnd ?? 0;
+      selectedText = start !== end ? target.value.slice(start, end) : '';
+    } else {
+      selectedText = window.getSelection()?.toString() ?? '';
+    }
     kernel.contextMenu.show(
       'input',
       {
         element: target,
+        supportsSelection,
         hasSelection: selectedText.length > 0,
         selectedText,
         readOnly: target.readOnly || target.disabled,

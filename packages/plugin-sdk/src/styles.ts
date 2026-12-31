@@ -30,6 +30,9 @@ export type CoreStyleTokenName =
   | '--looma-syntax-code-fg'
   | '--looma-syntax-code-bg'
   | '--looma-syntax-quote'
+  | '--looma-tok-string'
+  | '--looma-tok-number'
+  | '--looma-tok-func'
   | '--looma-selection-bg'
   // Typography & Reading Rhythm
   | '--looma-font-ui'

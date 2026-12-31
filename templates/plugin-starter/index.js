@@ -17,23 +17,71 @@ function estimateMinutes(text) {
 
 export default {
   activate(ctx) {
-    // 1. Register a pure-DOM statusbar badge (no React dependency required!)
+    // 1. Register a zero-DOM-churn statusbar badge using `{ key, __loomaMount }` + `lastUiSig`
+    //    (recommended pattern: survives parent re-renders and causes 0 unnecessary DOM mutations while typing!)
     ctx.subscriptions.add(
       ctx.slots.register({
         id: 'starter.reading-time.badge',
         slot: 'statusbar.right',
         pluginId: ctx.manifest.id,
         order: 15,
-        render: () => {
-          const doc = ctx.documents.getActiveDocument();
-          if (!doc) return null;
-          const mins = estimateMinutes(doc.content);
-          const el = document.createElement('span');
-          el.className = 'looma-starter-badge';
-          el.setAttribute('data-looma-external-badge', ctx.manifest.id);
-          el.textContent = mins > 0 ? `约 ${mins} 分钟读完` : '空白文档';
-          return el;
-        },
+        render: () => ({
+          key: 'starter.reading-time.badge',
+          __loomaMount(host) {
+            const el = document.createElement('span');
+            el.className = 'looma-starter-badge';
+            el.setAttribute('data-looma-external-badge', ctx.manifest.id);
+            host.appendChild(el);
+
+            let lastUiSig = '';
+            let timer = null;
+            let lastDocId = null;
+
+            const updateUi = () => {
+              const doc = ctx.documents.getActiveDocument();
+              if (!doc) {
+                if (lastUiSig !== '0') {
+                  lastUiSig = '0';
+                  el.style.display = 'none';
+                }
+                return;
+              }
+              const mins = estimateMinutes(doc.content);
+              const text = mins > 0 ? `约 ${mins} 分钟读完` : '空白文档';
+              const sig = `1|${text}`;
+              if (sig === lastUiSig) return;
+              lastUiSig = sig;
+              el.style.display = '';
+              el.textContent = text;
+            };
+
+            updateUi();
+            lastDocId = ctx.documents.getActiveDocument()?.id ?? null;
+
+            const docSub = ctx.documents.onDidChange(() => {
+              const nextId = ctx.documents.getActiveDocument()?.id ?? null;
+              if (nextId !== lastDocId) {
+                lastDocId = nextId;
+                if (timer) {
+                  clearTimeout(timer);
+                  timer = null;
+                }
+                updateUi();
+                return;
+              }
+              if (timer) clearTimeout(timer);
+              timer = setTimeout(() => {
+                timer = null;
+                updateUi();
+              }, 180);
+            });
+
+            return () => {
+              if (timer) clearTimeout(timer);
+              docSub.dispose();
+            };
+          },
+        }),
       }),
     );
 

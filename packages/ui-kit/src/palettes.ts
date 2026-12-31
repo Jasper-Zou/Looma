@@ -88,7 +88,45 @@ interface ModeColors {
   readonly selectionBg: string;
 }
 
-function buildTokens(c: ModeColors): StyleTokenMap {
+const SEMANTIC_SYNTAX_BY_MODE: Record<
+  LoomaThemeMode,
+  {
+    readonly danger: string;
+    readonly warning: string;
+    readonly success: string;
+    readonly tokString: string;
+    readonly tokNumber: string;
+    readonly tokFunc: string;
+  }
+> = {
+  light: {
+    danger: '#DC2626',
+    warning: '#B45309',
+    success: '#15803D',
+    tokString: '#047857',
+    tokNumber: '#B45309',
+    tokFunc: '#0369A1',
+  },
+  dark: {
+    danger: '#F87171',
+    warning: '#FBBF24',
+    success: '#4ADE80',
+    tokString: '#34D399',
+    tokNumber: '#FBBF24',
+    tokFunc: '#38BDF8',
+  },
+  eyecare: {
+    danger: '#B91C1C',
+    warning: '#9A3412',
+    success: '#166534',
+    tokString: '#065F46',
+    tokNumber: '#9A3412',
+    tokFunc: '#075985',
+  },
+};
+
+function buildTokens(c: ModeColors, mode: LoomaThemeMode): StyleTokenMap {
+  const sem = SEMANTIC_SYNTAX_BY_MODE[mode];
   return {
     '--looma-bg-canvas': c.canvas,
     '--looma-bg-sidebar': c.sidebar,
@@ -105,11 +143,17 @@ function buildTokens(c: ModeColors): StyleTokenMap {
     '--looma-accent': c.accent,
     '--looma-accent-fg': c.accentFg,
     '--looma-accent-soft': c.accentSoft,
+    '--looma-danger': sem.danger,
+    '--looma-warning': sem.warning,
+    '--looma-success': sem.success,
     '--looma-syntax-heading': c.fgPrimary,
     '--looma-syntax-link': c.accent,
     '--looma-syntax-code-fg': c.accent,
     '--looma-syntax-code-bg': c.codeBg,
     '--looma-syntax-quote': c.fgSecondary,
+    '--looma-tok-string': sem.tokString,
+    '--looma-tok-number': sem.tokNumber,
+    '--looma-tok-func': sem.tokFunc,
     '--looma-selection-bg': c.selectionBg,
   };
 }
@@ -433,6 +477,6 @@ export const BUILTIN_THEME_PRESETS: ReadonlyArray<ThemePreset> = LOOMA_PALETTES.
     mode,
     name: `${pal.nameZh} · ${MODE_LABELS[mode]}`,
     description: pal.description,
-    tokens: buildTokens(PALETTE_MODES[pal.id][mode]),
+    tokens: buildTokens(PALETTE_MODES[pal.id][mode], mode),
   })),
 );

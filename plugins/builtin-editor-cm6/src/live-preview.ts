@@ -46,10 +46,13 @@ export const loomaHighlightStyle = HighlightStyle.define([
     color: 'var(--looma-accent)',
     fontWeight: '500',
   },
-  { tag: [t.string, t.special(t.string)], color: '#10B981' },
-  { tag: [t.number, t.bool, t.atom], color: '#F59E0B' },
+  { tag: [t.string, t.special(t.string)], color: 'var(--looma-tok-string, #047857)' },
+  { tag: [t.number, t.bool, t.atom], color: 'var(--looma-tok-number, #B45309)' },
   { tag: [t.comment, t.meta], color: 'var(--looma-fg-muted)', fontStyle: 'italic' },
-  { tag: [t.function(t.variableName), t.className, t.typeName], color: '#38BDF8' },
+  {
+    tag: [t.function(t.variableName), t.className, t.typeName],
+    color: 'var(--looma-tok-func, #0369A1)',
+  },
   { tag: t.monospace, fontFamily: 'var(--looma-font-mono)', color: 'var(--looma-syntax-code-fg)' },
   { tag: t.processingInstruction, color: 'var(--looma-fg-muted)' },
 ]);
@@ -442,18 +445,17 @@ export function buildLivePreviewPlugin(
       }
 
       private build(view: EditorView): DecorationSet {
-        if (!isLiveEnabled()) return Decoration.none;
-
         const state = view.state;
         const doc = state.doc;
         const sel = state.selection.main;
-        const activeLineNum = doc.lineAt(sel.head).number;
         const items: Array<{ from: number; to: number; deco: Decoration }> = [];
 
         // Reuse cached frontmatter & block widget scan (zero duplicate doc.toString() per keystroke/scroll!)
         const cachedScan = getCachedDocScan(doc, ctx, getDocPath());
         const fmEndLine = cachedScan.fmEndLine;
         const fmEndPos = fmEndLine > 0 ? doc.line(fmEndLine).to : -1;
+        // Apply `.cm-lp-frontmatter` in ALL CM6 modes (live, split-left, source) so Lezer's SetextHeading2
+        // never renders YAML Frontmatter in bold 700 weight (Fixes P2-2 across all modes).
         if (fmEndLine > 0) {
           for (let ln = 1; ln <= fmEndLine; ln++) {
             const l = doc.line(ln);
@@ -464,6 +466,15 @@ export function buildLivePreviewPlugin(
             });
           }
         }
+
+        if (!isLiveEnabled()) {
+          if (items.length === 0) return Decoration.none;
+          const builder = new RangeSetBuilder<Decoration>();
+          for (const it of items) builder.add(it.from, it.to, it.deco);
+          return builder.finish();
+        }
+
+        const activeLineNum = doc.lineAt(sel.head).number;
 
         // Active block widget ranges (to avoid decorating lines owned by block widgets)
         const blockRanges: Array<{ from: number; to: number }> = [];
@@ -517,6 +528,21 @@ export function buildLivePreviewPlugin(
 
               if (name === 'FencedCode' || name === 'CodeBlock' || name === 'HTMLBlock') {
                 forbiddenInlineRanges.push({ from, to });
+                if (name === 'FencedCode') {
+                  const startLine = doc.lineAt(from).number;
+                  const endLine = doc.lineAt(Math.max(from, to - 1)).number;
+                  for (let ln = startLine; ln <= endLine; ln++) {
+                    const l = doc.line(ln);
+                    const cls = [
+                      'cm-lp-codeblock-line',
+                      ln === startLine ? 'cm-lp-codeblock-start' : '',
+                      ln === endLine ? 'cm-lp-codeblock-end' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ');
+                    items.push({ from: l.from, to: l.from, deco: Decoration.line({ class: cls }) });
+                  }
+                }
                 return false; // Never apply inline markdown styling inside code blocks! (Fixes M1/M2/M3)
               }
 

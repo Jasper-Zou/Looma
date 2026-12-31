@@ -551,6 +551,7 @@ export function MarkdownPreviewPane({
   const onPreviewClickRef = useRef(onPreviewClick);
   onPreviewClickRef.current = onPreviewClick;
   const pipelineRev = useLoomaRevision((cb) => ctx.markdownPipeline.onDidChange(cb));
+  const i18nRev = useLoomaRevision((cb) => ctx.i18n.onDidChange(cb));
   const [assetRev, setAssetRev] = useState(0);
 
   // R-01: Invalidate cached local image data URLs immediately on `.draw.svg` save or external disk change
@@ -748,7 +749,9 @@ export function MarkdownPreviewPane({
             def && typeof def.line === 'number'
               ? ` data-looma-line="${def.line}" data-looma-line-end="${def.line}"`
               : '';
-          return `<li id="fn-${safeId}"${fnLineAttr}><span class="looma-fn-text">${renderedDef}</span> <a href="#fnref-${safeId}" class="looma-fn-back" title="返回正文">↩</a></li>`;
+          const backTitleVal = ctx.i18n.t('preview.backToText');
+          const backTitle = backTitleVal === 'preview.backToText' ? '返回正文' : backTitleVal;
+          return `<li id="fn-${safeId}"${fnLineAttr}><span class="looma-fn-text">${renderedDef}</span> <a href="#fnref-${safeId}" class="looma-fn-back" title="${escapeHtml(backTitle)}">↩</a></li>`;
         })
         .join('');
       fnSectionHtml = `\n<section class="looma-footnotes" data-looma-footnotes="true" data-looma-line="${firstFnLine}" data-looma-line-end="${totalLines}"><hr /><ol>${items}</ol></section>`;
@@ -775,7 +778,7 @@ export function MarkdownPreviewPane({
       ],
     });
     return ctx.markdownPipeline.runStage('post-sanitize', sanitized, pipelineCtx);
-  }, [effectiveContent, docId, docPath, ctx, pipelineRev]);
+  }, [effectiveContent, docId, docPath, ctx, pipelineRev, i18nRev]);
 
   // M2-E1: Cache leaf `[data-looma-line]` DOM elements once per render so scroll sync avoids O(N^2) queries
   useEffect(() => {
@@ -1055,6 +1058,10 @@ export function MarkdownPreviewPane({
     }
 
     // 4. Wrap every <pre> in .looma-pre-wrap with sibling copy button so pre.textContent stays 100% pure! (Fixes M10)
+    const copyLabelVal = ctx.i18n.t('preview.copyCode');
+    const copyLabel = copyLabelVal === 'preview.copyCode' ? '复制代码' : copyLabelVal;
+    const copiedLabelVal = ctx.i18n.t('preview.copiedCode');
+    const copiedLabel = copiedLabelVal === 'preview.copiedCode' ? '已复制 ✓' : copiedLabelVal;
     const preBlocks = el.querySelectorAll<HTMLPreElement>('pre');
     preBlocks.forEach((pre) => {
       if (pre.parentElement?.classList.contains('looma-pre-wrap')) return;
@@ -1069,7 +1076,7 @@ export function MarkdownPreviewPane({
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'looma-code-copy-btn';
-      btn.textContent = '复制代码';
+      btn.textContent = copyLabel;
       btn.setAttribute('data-looma-code-copy', 'true');
       let resetTimer: number | null = null;
       btn.addEventListener('click', (e) => {
@@ -1081,11 +1088,11 @@ export function MarkdownPreviewPane({
           } else if (typeof navigator !== 'undefined' && navigator.clipboard) {
             await navigator.clipboard.writeText(codeText);
           }
-          btn.textContent = '已复制 ✓';
+          btn.textContent = copiedLabel;
           btn.classList.add('is-copied');
           if (resetTimer) window.clearTimeout(resetTimer);
           resetTimer = window.setTimeout(() => {
-            btn.textContent = '复制代码';
+            btn.textContent = copyLabel;
             btn.classList.remove('is-copied');
           }, 1500);
         })();
@@ -1095,7 +1102,7 @@ export function MarkdownPreviewPane({
     return () => {
       cancelled = true;
     };
-  }, [safeHtml, docPath, findQuery, findActiveIdx, ctx, assetRev]);
+  }, [safeHtml, docPath, findQuery, findActiveIdx, ctx, assetRev, i18nRev]);
 
   // Intercept all link clicks inside preview AND forward non-interactive block clicks for Click-to-Locate
   const handlePreviewClick = (e: React.MouseEvent<HTMLDivElement>): void => {
@@ -1128,7 +1135,8 @@ export function MarkdownPreviewPane({
         return;
       }
 
-      const resolved = resolveLocalAssetPath(href.split('#')[0] ?? href, docPath);
+      const workspaceRoot = ctx.services.tryGet(WorkspaceServiceToken)?.getRootDir() ?? null;
+      const resolved = resolveLocalAssetPath(href.split('#')[0] ?? href, docPath, workspaceRoot);
       if (resolved && ctx.commands.has('file.openPath')) {
         void ctx.commands.execute('file.openPath', resolved);
       }

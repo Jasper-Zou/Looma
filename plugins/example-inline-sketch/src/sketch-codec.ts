@@ -148,13 +148,31 @@ export function serializeSketchToSvg(sketch: SketchDocument): string {
     .join('\n');
 }
 
+const LOOMA_SKETCH_META_RE =
+  /<metadata[^>]*id=["']looma-sketch-data["'][^>]*>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/metadata>/i;
+
+/**
+ * Detect whether an SVG string carries Looma's lossless sketch metadata block.
+ * External SVGs without this metadata must be rendered read-only so user artwork is never wiped (P2-6).
+ */
+export function hasLoomaSketchMetadata(svgText: string): boolean {
+  return LOOMA_SKETCH_META_RE.test(svgText);
+}
+
+/**
+ * Detect whether an SVG string contains external artwork (non-empty `<svg ...>` without Looma metadata).
+ */
+export function isExternalNonLoomaSvg(svgText: string): boolean {
+  const trimmed = svgText.trim();
+  if (!trimmed) return false;
+  return /<svg[\s>]/i.test(trimmed) && !hasLoomaSketchMetadata(trimmed);
+}
+
 /**
  * Parse embedded lossless vector data from a `.draw.svg` file.
  */
 export function parseSketchFromSvg(svgText: string): SketchDocument {
-  const metaRe =
-    /<metadata[^>]*id=["']looma-sketch-data["'][^>]*>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/metadata>/i;
-  const m = metaRe.exec(svgText);
+  const m = LOOMA_SKETCH_META_RE.exec(svgText);
   if (m && m[1]) {
     try {
       // Restore escaped CDATA close sequences `]]]]><![CDATA[>` -> `]]>` (Fixes M12)

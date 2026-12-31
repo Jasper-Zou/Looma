@@ -21,7 +21,7 @@ import {
   type PluginManifest,
   type WorkbenchShellProps,
 } from '@looma/plugin-sdk';
-import { LoomaBrandMark, SlotOutlet, useLoomaRevision } from '@looma/ui-kit';
+import { formatShortcutDisplay, LoomaBrandMark, SlotOutlet, useLoomaRevision } from '@looma/ui-kit';
 
 export const manifest: PluginManifest = {
   id: 'example.shell-zen',
@@ -81,6 +81,56 @@ function ZenViewHost({
   return <div ref={hostRef} className="min-h-0 flex-1 overflow-hidden" />;
 }
 
+/**
+ * Isolated debounced word counter so typing inside Zen mode NEVER re-renders the whole Zen shell (P2-7).
+ */
+function ZenWordCounter({ ctx }: { readonly ctx: PluginContext }): React.ReactElement {
+  useLoomaRevision((cb) => ctx.i18n.onDidChange(cb));
+  const tr = (key: string, fallback: string): string => {
+    const val = ctx.i18n.t(key);
+    return val === key ? fallback : val;
+  };
+  const compute = (): number | null => {
+    const d = ctx.documents.getActiveDocument();
+    return d ? countDocChars(d.content) : null;
+  };
+  const [words, setWords] = useState<number | null>(compute);
+
+  useEffect(() => {
+    let lastDocId = ctx.documents.getActiveDocument()?.id ?? null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const sub = ctx.documents.onDidChange(() => {
+      const nextId = ctx.documents.getActiveDocument()?.id ?? null;
+      if (nextId !== lastDocId) {
+        lastDocId = nextId;
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        setWords(compute());
+        return;
+      }
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        setWords(compute());
+      }, 150);
+    });
+    return () => {
+      sub.dispose();
+      if (timer) clearTimeout(timer);
+    };
+  }, [ctx]);
+
+  return (
+    <div className="text-xs select-none" style={{ color: 'var(--looma-fg-muted)' }}>
+      {words !== null
+        ? `${words} ${tr('status.words', '字')}`
+        : tr('zen.empty', '沉浸式纯写作空间')}
+    </div>
+  );
+}
+
 function ZenWorkbenchShellView({
   ctx,
   props,
@@ -88,12 +138,36 @@ function ZenWorkbenchShellView({
   readonly ctx: PluginContext;
   readonly props: WorkbenchShellProps;
 }): React.ReactElement {
-  useLoomaRevision((cb) => ctx.documents.onDidChange(cb));
+  // Selective document metadata subscription: typing does NOT re-render the Zen shell! (P2-7)
+  const getDocHeaderSig = (): string => {
+    const d = ctx.documents.getActiveDocument();
+    return d ? `${d.id}|${d.name}|${d.dirty ? 1 : 0}|${d.activeViewProviderId ?? ''}` : '';
+  };
+  const [, setDocHeaderSig] = useState(getDocHeaderSig);
+  useEffect(() => {
+    let prev = getDocHeaderSig();
+    const sub = ctx.documents.onDidChange(() => {
+      const next = getDocHeaderSig();
+      if (next !== prev) {
+        prev = next;
+        setDocHeaderSig(next);
+      }
+    });
+    return () => sub.dispose();
+  }, [ctx]);
+
   useLoomaRevision((cb) => ctx.styles.onDidChange(cb));
   useLoomaRevision((cb) => ctx.i18n.onDidChange(cb));
+  useLoomaRevision((cb) => ctx.keybindings.onDidChange(cb));
+  const isEn = ctx.i18n.getLocale().startsWith('en');
   const tr = (key: string, fallback: string): string => {
     const val = ctx.i18n.t(key);
     return val === key ? fallback : val;
+  };
+  const tipWithKey = (cmdId: string, key: string, fallback: string): string => {
+    const label = tr(key, fallback);
+    const combo = formatShortcutDisplay(ctx.keybindings.getEffectiveCombo(cmdId));
+    return combo ? `${label} (${combo})` : label;
   };
   const desktop = props.services.tryGet(DesktopBridgeToken);
   const pm = props.services.tryGet(PluginManagerToken);
@@ -129,7 +203,12 @@ function ZenWorkbenchShellView({
   const exitZen = async (): Promise<void> => {
     if (!pm) return;
     await pm.deactivate(manifest.id);
-    ctx.notifications.notify('info', '已退出禅模式，恢复默认工作台外壳（文档与光标已完整保留）');
+    ctx.notifications.notify(
+      'info',
+      isEn
+        ? 'Exited Zen Mode — restored default workbench (documents & cursor preserved)'
+        : '已退出禅模式，恢复默认工作台外壳（文档与光标已完整保留）',
+    );
   };
 
   return (
@@ -172,7 +251,7 @@ function ZenWorkbenchShellView({
             <button
               type="button"
               onClick={() => void ctx.commands.execute('palette.quickOpen')}
-              title="快速切换文档 (Ctrl+P)"
+              title={tipWithKey('palette.quickOpen', 'shell.quickSwitchDoc', '快速切换文档')}
               className="flex max-w-xs items-center gap-1.5 rounded-full px-3 py-1 text-xs transition-colors hover:bg-[var(--looma-bg-hover)]"
               style={{
                 background: 'var(--looma-bg-elevated)',
@@ -193,7 +272,7 @@ function ZenWorkbenchShellView({
           <button
             type="button"
             onClick={() => void ctx.commands.execute('file.new')}
-            title="新建文档 (Ctrl+N)"
+            title={tipWithKey('file.new', 'file.new', '新建文档')}
             className="flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-[var(--looma-bg-hover)]"
             style={{ color: 'var(--looma-fg-secondary)' }}
           >
@@ -203,7 +282,7 @@ function ZenWorkbenchShellView({
           <button
             type="button"
             onClick={() => void ctx.commands.execute('palette.openCommands')}
-            title="命令面板 (Ctrl+Shift+P)"
+            title={tipWithKey('palette.openCommands', 'cmd.palette', '命令面板')}
             className="flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-[var(--looma-bg-hover)]"
             style={{ color: 'var(--looma-fg-secondary)' }}
           >
@@ -212,18 +291,14 @@ function ZenWorkbenchShellView({
         </div>
 
         {/* Center quiet word counter */}
-        <div className="text-xs select-none" style={{ color: 'var(--looma-fg-muted)' }}>
-          {activeDoc
-            ? `${countDocChars(activeDoc.content)} ${tr('status.words', '字')}`
-            : tr('zen.empty', '沉浸式纯写作空间')}
-        </div>
+        <ZenWordCounter ctx={ctx} />
 
         {/* Right: Quick zoom + theme + Exit Zen + native window controls */}
         <div className="looma-no-drag flex items-center gap-1">
           <button
             type="button"
             onClick={() => void ctx.commands.execute('view.zoomOut')}
-            title="缩小字号 (Ctrl+-)"
+            title={tipWithKey('view.zoomOut', 'cmd.view.zoomOut', '缩小字号')}
             className="flex h-7 w-7 items-center justify-center rounded-lg hover:bg-[var(--looma-bg-hover)]"
             style={{ color: 'var(--looma-fg-secondary)' }}
           >
@@ -232,7 +307,7 @@ function ZenWorkbenchShellView({
           <button
             type="button"
             onClick={() => void ctx.commands.execute('view.zoomIn')}
-            title="放大字号 (Ctrl+=)"
+            title={tipWithKey('view.zoomIn', 'cmd.view.zoomIn', '放大字号')}
             className="flex h-7 w-7 items-center justify-center rounded-lg hover:bg-[var(--looma-bg-hover)]"
             style={{ color: 'var(--looma-fg-secondary)' }}
           >
@@ -241,7 +316,7 @@ function ZenWorkbenchShellView({
           <button
             type="button"
             onClick={toggleZenTheme}
-            title="快速切换明暗主题"
+            title={tr('cmd.theme.cycleMode', '快速切换明暗主题')}
             className="flex h-7 w-7 items-center justify-center rounded-lg hover:bg-[var(--looma-bg-hover)]"
             style={{ color: 'var(--looma-fg-secondary)' }}
           >
@@ -270,7 +345,7 @@ function ZenWorkbenchShellView({
               <button
                 type="button"
                 onClick={() => void desktop.minimizeWindow()}
-                title="最小化"
+                title={tr('shell.winMinimize', '最小化')}
                 className="flex h-7 w-7 items-center justify-center rounded-lg hover:bg-[var(--looma-bg-hover)]"
                 style={{ color: 'var(--looma-fg-secondary)' }}
               >
@@ -279,7 +354,9 @@ function ZenWorkbenchShellView({
               <button
                 type="button"
                 onClick={() => void desktop.toggleMaximizeWindow()}
-                title={isMaximized ? '还原' : '最大化'}
+                title={
+                  isMaximized ? tr('shell.winRestore', '还原') : tr('shell.winMaximize', '最大化')
+                }
                 className="flex h-7 w-7 items-center justify-center rounded-lg hover:bg-[var(--looma-bg-hover)]"
                 style={{ color: 'var(--looma-fg-secondary)' }}
               >
@@ -288,7 +365,7 @@ function ZenWorkbenchShellView({
               <button
                 type="button"
                 onClick={() => void desktop.closeWindow()}
-                title="关闭"
+                title={tr('shell.winClose', '关闭')}
                 className="flex h-7 w-7 items-center justify-center rounded-lg hover:bg-[#DC2626] hover:text-white"
                 style={{ color: 'var(--looma-fg-secondary)' }}
               >

@@ -56,7 +56,11 @@ export const plugin: IPlugin = {
       }
     };
 
-    const saveDocument = async (docId?: string, forceSaveAs = false): Promise<boolean> => {
+    const saveDocument = async (
+      docId?: string,
+      forceSaveAs = false,
+      opts?: { readonly silent?: boolean },
+    ): Promise<boolean> => {
       const doc = docId ? ctx.documents.getDocument(docId) : ctx.documents.getActiveDocument();
       if (!doc) return false;
       const vfs = ctx.services.tryGet(VfsServiceToken);
@@ -88,9 +92,11 @@ export const plugin: IPlugin = {
         vfs.watchFile(res.path);
         void desktop?.removeDraft(doc.id);
         void workspace?.refresh();
-        ctx.notifications.notify('success', `${tr('doc.saved', '已保存')} ${name}`, {
-          durationMs: 1800,
-        });
+        if (!opts?.silent) {
+          ctx.notifications.notify('success', `${tr('doc.saved', '已保存')} ${name}`, {
+            durationMs: 1800,
+          });
+        }
         return true;
       } catch (err) {
         ctx.notifications.notify(
@@ -130,9 +136,10 @@ export const plugin: IPlugin = {
               await workspace?.refresh();
               return;
             } catch (err) {
+              const isEn = ctx.i18n.getLocale().startsWith('en');
               ctx.notifications.notify(
                 'error',
-                `新建文件失败：${err instanceof Error ? err.message : String(err)}`,
+                `${isEn ? 'Failed to create file: ' : '新建文件失败：'}${err instanceof Error ? err.message : String(err)}`,
               );
               return;
             }
@@ -165,7 +172,7 @@ export const plugin: IPlugin = {
 
     ctx.subscriptions.add(
       ctx.commands.register(
-        { id: 'file.openPath', title: '按路径打开文件', category: '文件' },
+        { id: 'file.openPath', title: '按路径打开文件', category: '文件', hiddenInPalette: true },
         async (filePath: unknown) => {
           if (typeof filePath === 'string' && filePath) await openFileByPath(filePath);
         },
@@ -180,6 +187,7 @@ export const plugin: IPlugin = {
           title: '从 looma:// 协议打开文件',
           category: '文件',
           allowExternalDeepLink: true,
+          hiddenInPalette: true,
         },
         async (filePath: unknown) => {
           if (typeof filePath === 'string' && filePath) await openFileByPath(filePath);
@@ -197,7 +205,12 @@ export const plugin: IPlugin = {
           when: 'hasActiveDoc',
           defaultKeybinding: 'CmdOrCtrl+S',
         },
-        (docId?: unknown) => saveDocument(typeof docId === 'string' ? docId : undefined, false),
+        (docId?: unknown, opts?: unknown) => {
+          const silent = Boolean(
+            opts && typeof opts === 'object' && (opts as { silent?: boolean }).silent,
+          );
+          return saveDocument(typeof docId === 'string' ? docId : undefined, false, { silent });
+        },
         manifest.id,
       ),
     );
@@ -339,6 +352,7 @@ export const plugin: IPlugin = {
           id: 'app.confirmCloseDirtyDocs',
           title: '关闭窗口前确认未保存文档',
           category: '文件',
+          hiddenInPalette: true,
         },
         async () => {
           const dirtyDocs = ctx.documents.listDocuments().filter((d) => d.dirty);
@@ -396,6 +410,71 @@ export const plugin: IPlugin = {
       }),
     );
 
+    const promptReloadDirtyConfirm = (docName: string): Promise<boolean> => {
+      const modalHost = ctx.services.tryGet(ModalHostToken);
+      if (!modalHost) return Promise.resolve(false);
+      const isEn = ctx.i18n.getLocale().startsWith('en');
+      return new Promise((resolve) => {
+        let settled = false;
+        const finish = (confirmed: boolean): void => {
+          if (settled) return;
+          settled = true;
+          modalHost.close('modal.reload-confirm');
+          resolve(confirmed);
+        };
+        const sub = modalHost.onDidChange((active) => {
+          if (!active || active.id !== 'modal.reload-confirm') {
+            sub.dispose();
+            if (!settled) {
+              settled = true;
+              resolve(false);
+            }
+          }
+        });
+        modalHost.open({
+          id: 'modal.reload-confirm',
+          title: tr('dialog.reloadDirtyTitle', '放弃未保存更改并重新加载？'),
+          width: 'sm',
+          render: () => (
+            <div className="flex flex-col gap-4 p-4 text-sm" data-looma-reload-dialog="true">
+              <p style={{ color: 'var(--looma-fg-secondary)' }}>
+                {isEn
+                  ? `"${docName}" has unsaved changes. Reloading from disk will discard your edits and clear the undo history.`
+                  : `文档「${docName}」包含尚未保存的修改。从磁盘重新加载将覆盖当前内存内容并清空撤销栈（Ctrl+Z 无法恢复）。`}
+              </p>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  data-looma-reload-cancel="true"
+                  onClick={() => finish(false)}
+                  className="rounded-lg px-3 py-1.5 text-xs font-medium hover:bg-[var(--looma-bg-hover)]"
+                  style={{
+                    border: '1px solid var(--looma-border-strong)',
+                    color: 'var(--looma-fg-secondary)',
+                  }}
+                >
+                  {tr('dialog.cancel', '取消')}
+                </button>
+                <button
+                  type="button"
+                  data-looma-reload-confirm="true"
+                  onClick={() => finish(true)}
+                  className="rounded-lg px-3.5 py-1.5 text-xs font-medium"
+                  style={{
+                    background: 'rgba(220, 38, 38, 0.14)',
+                    color: 'var(--looma-danger, #DC2626)',
+                    border: '1px solid rgba(220, 38, 38, 0.35)',
+                  }}
+                >
+                  {tr('dialog.reloadDiscard', '放弃更改并重新加载')}
+                </button>
+              </div>
+            </div>
+          ),
+        });
+      });
+    };
+
     ctx.subscriptions.add(
       ctx.commands.register(
         {
@@ -405,13 +484,20 @@ export const plugin: IPlugin = {
           when: 'hasActiveDoc',
           defaultKeybinding: 'F5',
         },
-        async (docId?: unknown) => {
+        async (docId?: unknown, opts?: unknown) => {
           const doc =
             typeof docId === 'string'
               ? ctx.documents.getDocument(docId)
               : ctx.documents.getActiveDocument();
           const vfs = ctx.services.tryGet(VfsServiceToken);
           if (!doc?.filePath || !vfs) return;
+          const force = Boolean(
+            opts && typeof opts === 'object' && (opts as { force?: boolean }).force,
+          );
+          if (doc.dirty && !force) {
+            const confirmed = await promptReloadDirtyConfirm(doc.name);
+            if (!confirmed) return;
+          }
           const payload = await vfs.readFile(doc.filePath);
           ctx.documents.reloadContent(doc.id, payload.content, payload.eol, payload.mtime);
           ctx.notifications.notify('info', `${tr('doc.reloaded', '已重新加载')} ${doc.name}`);
@@ -445,6 +531,10 @@ export const plugin: IPlugin = {
     );
 
     // Universal fallback context menu for all text inputs & textareas (Find, Rename, Settings)
+    const supportsSelectionRange = (el: HTMLInputElement | HTMLTextAreaElement): boolean =>
+      el instanceof HTMLTextAreaElement ||
+      (el instanceof HTMLInputElement && el.type.toLowerCase() !== 'number');
+
     const setNativeInputValue = (
       el: HTMLInputElement | HTMLTextAreaElement,
       nextValue: string,
@@ -457,7 +547,13 @@ export const plugin: IPlugin = {
       const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
       if (setter) setter.call(el, nextValue);
       else el.value = nextValue;
-      el.setSelectionRange(caretPos, caretPos);
+      if (supportsSelectionRange(el)) {
+        try {
+          el.setSelectionRange(caretPos, caretPos);
+        } catch {
+          // Non-selectable input types (e.g. number/date/range) throw InvalidStateError
+        }
+      }
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.focus();
     };
@@ -492,6 +588,13 @@ export const plugin: IPlugin = {
         action: async (t) => {
           const el = t.element as HTMLInputElement | HTMLTextAreaElement | undefined;
           if (!el) return;
+          if (!supportsSelectionRange(el)) {
+            const val = el.value;
+            if (!val) return;
+            await writeClip(val);
+            setNativeInputValue(el, '', 0);
+            return;
+          }
           const start = el.selectionStart ?? 0;
           const end = el.selectionEnd ?? 0;
           if (start === end) return;
@@ -531,6 +634,12 @@ export const plugin: IPlugin = {
           if (!el) return;
           const text = await readClip();
           if (!text) return;
+          if (!supportsSelectionRange(el)) {
+            const numericText = text.trim();
+            if (!numericText || !Number.isFinite(Number(numericText))) return;
+            setNativeInputValue(el, numericText, numericText.length);
+            return;
+          }
           const start = el.selectionStart ?? el.value.length;
           const end = el.selectionEnd ?? start;
           setNativeInputValue(

@@ -237,6 +237,7 @@ function MarketplacePanel({
   const [customUrlDraft, setCustomUrlDraft] = useState(customRegistryUrl);
   const [busyPluginId, setBusyPluginId] = useState<string | null>(null);
   const [pendingConsent, setPendingConsent] = useState<ConsentState | null>(null);
+  const [pendingUninstall, setPendingUninstall] = useState<MarketplacePluginEntry | null>(null);
   const fetchSeqRef = useRef(0);
 
   useEffect(() => {
@@ -774,8 +775,10 @@ function MarketplacePanel({
             onClick={() => setOfficialOnly((v) => !v)}
             className="ml-1 inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium"
             style={{
-              background: officialOnly ? 'rgba(37, 99, 235, 0.14)' : 'var(--looma-bg-sidebar)',
-              color: officialOnly ? '#2563EB' : 'var(--looma-fg-muted)',
+              background: officialOnly
+                ? 'color-mix(in srgb, var(--looma-tok-func, #0369A1) 15%, transparent)'
+                : 'var(--looma-bg-sidebar)',
+              color: officialOnly ? 'var(--looma-tok-func, #0369A1)' : 'var(--looma-fg-muted)',
               border: '1px solid var(--looma-border-subtle)',
             }}
           >
@@ -800,6 +803,55 @@ function MarketplacePanel({
           </span>
         )}
       </div>
+
+      {/* Uninstall Confirmation Banner (P2-8) */}
+      {pendingUninstall && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg p-3 text-xs shadow-sm"
+          style={{
+            background: 'rgba(220, 38, 38, 0.10)',
+            border: '1px solid rgba(220, 38, 38, 0.35)',
+            color: 'var(--looma-fg-primary)',
+          }}
+          data-looma-market-uninstall-confirm={pendingUninstall.id}
+        >
+          <span>
+            {isEn
+              ? `Uninstall "${pendingUninstall.nameEn ?? pendingUninstall.name}" (${pendingUninstall.id}) and remove its installed files?`
+              : `确定要卸载插件「${pendingUninstall.name}」（${pendingUninstall.id}）并移除已安装文件吗？`}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              data-looma-market-cancel-uninstall="true"
+              onClick={() => setPendingUninstall(null)}
+              className="rounded px-2.5 py-1 text-[11px] font-medium hover:bg-[var(--looma-bg-hover)]"
+              style={{
+                border: '1px solid var(--looma-border-strong)',
+                color: 'var(--looma-fg-secondary)',
+              }}
+            >
+              {tr('dialog.cancel', '取消')}
+            </button>
+            <button
+              type="button"
+              data-looma-market-confirm-uninstall="true"
+              onClick={() => {
+                const target = pendingUninstall;
+                setPendingUninstall(null);
+                void handleUninstall(target);
+              }}
+              className="rounded px-2.5 py-1 text-[11px] font-medium"
+              style={{
+                background: 'var(--looma-danger, #DC2626)',
+                color: '#FFFFFF',
+              }}
+            >
+              {tr('plugins.confirmUninstall', '确认卸载')}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Permission & SHA-256 Consent Dialog Banner (M1-S2: single, batch-update & local .zip) */}
       {pendingConsent && (
@@ -1136,7 +1188,11 @@ function MarketplacePanel({
                         {entry.official ? (
                           <span
                             className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium"
-                            style={{ background: 'rgba(37, 99, 235, 0.14)', color: '#2563EB' }}
+                            style={{
+                              background:
+                                'color-mix(in srgb, var(--looma-tok-func, #0369A1) 15%, transparent)',
+                              color: 'var(--looma-tok-func, #0369A1)',
+                            }}
                           >
                             <BadgeCheck size={10} /> {tr('market.official', '官方')}
                           </span>
@@ -1277,7 +1333,7 @@ function MarketplacePanel({
                           type="button"
                           disabled={busyPluginId !== null}
                           data-looma-market-uninstall={entry.id}
-                          onClick={() => void handleUninstall(entry)}
+                          onClick={() => setPendingUninstall(entry)}
                           className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] hover:bg-[var(--looma-bg-hover)] disabled:opacity-50"
                           style={{
                             color: 'var(--looma-danger, #DC2626)',

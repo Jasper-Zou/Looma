@@ -6,6 +6,7 @@ import {
   type PluginContext,
   type PluginManifest,
 } from '@looma/plugin-sdk';
+import { formatShortcutDisplay } from '@looma/ui-kit';
 
 export const manifest: PluginManifest = {
   id: 'builtin.command-palette',
@@ -49,7 +50,7 @@ function CommandPaletteModal({
   const items = useMemo(() => {
     return ctx.commands
       .list()
-      .filter((c) => ctx.commands.canExecute(c.descriptor.id))
+      .filter((c) => !c.descriptor.hiddenInPalette && ctx.commands.canExecute(c.descriptor.id))
       .map((c) => ({
         ...c,
         displayTitle: tr(`cmd.${c.descriptor.id}`, c.descriptor.title),
@@ -159,7 +160,7 @@ function CommandPaletteModal({
                       color: 'var(--looma-fg-secondary)',
                     }}
                   >
-                    {combo}
+                    {formatShortcutDisplay(combo)}
                   </kbd>
                 )}
               </button>

@@ -2045,8 +2045,15 @@ export function activate(ctx) {
         { timeout: 10_000 },
       );
 
-      // 4. Uninstall -> Badge gone, plugin unregistered, directory removed from disk
+      // 4. Uninstall -> Shows confirmation banner (P2-8) before removing plugin & directory
       await page.locator('[data-looma-market-uninstall="demo.market.multi"]').click();
+      await expect(
+        page.locator('[data-looma-market-uninstall-confirm="demo.market.multi"]'),
+      ).toBeVisible();
+      await expect(page.locator('[data-looma-market-demo="true"]')).toHaveText(
+        'MARKET_DEMO_v1.1.0',
+      );
+      await page.locator('[data-looma-market-confirm-uninstall="true"]').click();
       await expect(page.locator('[data-looma-market-demo="true"]')).toHaveCount(0);
       expect(fs.existsSync(path.join(userData, 'plugins', 'demo.market.multi'))).toBe(false);
 
@@ -2140,6 +2147,8 @@ export function activate(ctx) {
       await expect(page.locator('[data-looma-marketplace="true"]')).toHaveCount(0);
       await expect(page.locator('[data-looma-pm-uninstall="demo.offline.zip"]')).toBeVisible();
       await page.locator('[data-looma-pm-uninstall="demo.offline.zip"]').click();
+      await expect(page.locator('[data-looma-pm-confirm-dialog="true"]')).toBeVisible();
+      await page.locator('[data-looma-pm-confirm-yes="true"]').click();
       await expect(page.locator('[data-looma-offline-zip="true"]')).toHaveCount(0);
       expect(fs.existsSync(path.join(userData, 'plugins', 'demo.offline.zip'))).toBe(false);
     } finally {
@@ -3040,6 +3049,527 @@ export function activate(ctx) {
           k.documents.closeDocument(d.id);
         }
       });
+    } finally {
+      if (app) await app.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('V1.1.1 Review Fixes E2E: P0 SafeMode & Dirty F5, P1 UX flows, i18n, Frontmatter, Living Preview & External SVG guard', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'looma-v111-fixes-e2e-'));
+    const userData = path.join(tmp, 'user-data');
+    const wsRoot = path.join(tmp, 'workspace');
+    const docsDir = path.join(wsRoot, 'docs');
+    const notesDir = path.join(wsRoot, 'notes');
+    fs.mkdirSync(docsDir, { recursive: true });
+    fs.mkdirSync(notesDir, { recursive: true });
+
+    const archPath = path.join(docsDir, 'architecture.md');
+    const dailyPath = path.join(notesDir, 'daily.md');
+    const externalSvgPath = path.join(docsDir, 'diagram.draw.svg');
+
+    fs.writeFileSync(dailyPath, '# Daily Note\n\nCross-directory link target reached!\n', 'utf8');
+    fs.writeFileSync(
+      externalSvgPath,
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60" width="120" height="60"><rect width="120" height="60" fill="#5E6AD2"/><text x="12" y="36" fill="#FFFFFF">EXT_SVG</text></svg>',
+      'utf8',
+    );
+    fs.writeFileSync(
+      archPath,
+      [
+        '---',
+        'title: Architecture Spec',
+        'author: Looma',
+        '---',
+        '',
+        '# Architecture',
+        '',
+        'Jump to [Daily Note](../notes/daily.md).',
+        '',
+        'Status: [status:DOING] and [btn:Toggle|cmd:view.toggleSidebar]',
+        '',
+        ':::actions',
+        '- 切换侧栏 | cmd:view.toggleSidebar',
+        ':::',
+        '',
+        '![External Diagram](./diagram.draw.svg)',
+        '',
+        'FindTargetWord line here.',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    let app: ElectronApplication | undefined;
+    try {
+      app = await electron.launch({
+        args: buildElectronArgs(),
+        env: buildCleanElectronEnv(userData),
+      });
+      const page = await app.firstWindow();
+      page.on('console', (m) => {
+        if (m.type() === 'error') consoleErrors.push(m.text());
+      });
+      page.on('pageerror', (err) => pageErrors.push(err.message));
+
+      await page.waitForSelector('[data-looma-shell="default"]', { timeout: 20_000 });
+      await page.waitForFunction(
+        () => Boolean((window as unknown as { __loomaKernel?: unknown }).__loomaKernel),
+        undefined,
+        { timeout: 15_000 },
+      );
+
+      // --- P0-1: Safe Mode RAII round-trip restores EVERY active plugin ---
+      const safeModeResult = await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              plugins: {
+                listPlugins: () => Array<{ status: string; manifest: { id: string } }>;
+                setSafeMode: (v: boolean) => Promise<void>;
+              };
+            };
+          }
+        ).__loomaKernel;
+        const activeIds = () =>
+          k.plugins
+            .listPlugins()
+            .filter((p) => p.status === 'active')
+            .map((p) => p.manifest.id)
+            .sort();
+        const before = activeIds();
+        await k.plugins.setSafeMode(true);
+        const during = activeIds();
+        await k.plugins.setSafeMode(false);
+        const after = activeIds();
+        return { before, during, after };
+      });
+      expect(safeModeResult.during.length).toBeLessThan(safeModeResult.before.length);
+      expect(safeModeResult.after).toEqual(safeModeResult.before);
+
+      // Open workspace & architecture.md
+      await page.evaluate(
+        async ({ dir, file }) => {
+          const k = (
+            window as unknown as {
+              __loomaKernel: {
+                commands: { execute: (id: string, ...a: unknown[]) => Promise<unknown> };
+              };
+            }
+          ).__loomaKernel;
+          await k.commands.execute('workspace.openFolder', dir);
+          await k.commands.execute('file.openPath', file);
+        },
+        { dir: wsRoot, file: archPath },
+      );
+      await expect(page.locator('[data-looma-editor="cm6"]')).toBeVisible();
+
+      // --- P2-2: YAML Frontmatter must have normal weight (400), NOT bold (700) in Live, Split Left, AND Source ---
+      for (const mode of ['live', 'split', 'source'] as const) {
+        await page.evaluate(async (m) => {
+          const k = (
+            window as unknown as {
+              __loomaKernel: { commands: { execute: (id: string) => Promise<unknown> } };
+            }
+          ).__loomaKernel;
+          await k.commands.execute(`view.mode.${m}`);
+        }, mode);
+        const fmWeight = await page.evaluate(() => {
+          const fmLine = document.querySelector('.cm-lp-frontmatter');
+          return fmLine ? Number(getComputedStyle(fmLine).fontWeight) : -1;
+        });
+        expect(fmWeight).toBe(400);
+      }
+      await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: { commands: { execute: (id: string) => Promise<unknown> } };
+          }
+        ).__loomaKernel;
+        await k.commands.execute('view.mode.live');
+      });
+
+      // --- P2-6: External non-Looma .draw.svg renders read-only preview (never 0 elements) ---
+      await expect(page.locator('[data-looma-sketch-readonly="true"]')).toBeVisible();
+
+      // --- P0-2: F5 reload on dirty doc opens confirmation modal; Cancel keeps edits, Confirm reloads ---
+      await page.locator('.cm-content').click();
+      await page.keyboard.press('Control+End');
+      await page.keyboard.type('\nUNSAVED_SENTINEL_LINE');
+      const dirtyBeforeF5 = await page.evaluate(() => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              documents: {
+                getActiveDocument: () => { dirty: boolean; content: string } | undefined;
+              };
+            };
+          }
+        ).__loomaKernel;
+        return k.documents.getActiveDocument();
+      });
+      expect(dirtyBeforeF5?.dirty).toBe(true);
+      expect(dirtyBeforeF5?.content).toContain('UNSAVED_SENTINEL_LINE');
+
+      await page.keyboard.press('F5');
+      await expect(page.locator('[data-looma-reload-dialog="true"]')).toBeVisible();
+      await page.locator('[data-looma-reload-cancel="true"]').click();
+      await expect(page.locator('[data-looma-reload-dialog="true"]')).toHaveCount(0);
+
+      const contentAfterCancel = await page.evaluate(() => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              documents: { getActiveDocument: () => { content: string } | undefined };
+            };
+          }
+        ).__loomaKernel;
+        return k.documents.getActiveDocument()?.content ?? '';
+      });
+      expect(contentAfterCancel).toContain('UNSAVED_SENTINEL_LINE');
+
+      // Confirm reload -> restores disk content cleanly
+      await page.keyboard.press('F5');
+      await expect(page.locator('[data-looma-reload-dialog="true"]')).toBeVisible();
+      await page.locator('[data-looma-reload-confirm="true"]').click();
+      await expect(page.locator('[data-looma-reload-dialog="true"]')).toHaveCount(0);
+      const contentAfterConfirm = await page.evaluate(() => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              documents: {
+                getActiveDocument: () => { dirty: boolean; content: string } | undefined;
+              };
+            };
+          }
+        ).__loomaKernel;
+        return k.documents.getActiveDocument();
+      });
+      expect(contentAfterConfirm?.dirty).toBe(false);
+      expect(contentAfterConfirm?.content).not.toContain('UNSAVED_SENTINEL_LINE');
+
+      // --- P1-10: Find bar prefills selection & Esc returns focus back to CM6 editor ---
+      await page.evaluate(() => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              documents: {
+                getActiveDocument: () => { id: string; content: string } | undefined;
+                updateViewState: (
+                  id: string,
+                  patch: { selectionAnchor: number; selectionHead: number; cursorOffset: number },
+                ) => void;
+              };
+            };
+          }
+        ).__loomaKernel;
+        const d = k.documents.getActiveDocument()!;
+        const idx = d.content.indexOf('FindTargetWord');
+        k.documents.updateViewState(d.id, {
+          selectionAnchor: idx,
+          selectionHead: idx + 'FindTargetWord'.length,
+          cursorOffset: idx + 'FindTargetWord'.length,
+        });
+      });
+      await page.keyboard.press('Control+f');
+      const findBar = page.locator('[data-looma-find-bar="true"]');
+      await expect(findBar).toBeVisible();
+      await expect(findBar.locator('input').first()).toHaveValue('FindTargetWord');
+
+      // P1-10 layered Escape: when BOTH Find bar and Slash menu are open, 1st Esc closes ONLY Slash menu, 2nd Esc closes Find bar!
+      await page.locator('.cm-content').click();
+      await page.keyboard.press('Control+End');
+      await page.keyboard.type('\n/h1');
+      await expect(page.locator('[data-looma-slash-menu="true"]')).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.locator('[data-looma-slash-menu="true"]')).toHaveCount(0);
+      await expect(findBar).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(findBar).toHaveCount(0);
+      const focusedBackInEditor = await page.evaluate(() =>
+        Boolean(document.activeElement?.closest('[data-looma-editor="cm6"]')),
+      );
+      expect(focusedBackInEditor).toBe(true);
+      // Reload clean after typing `/h1`
+      await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              commands: { execute: (id: string, ...a: unknown[]) => Promise<unknown> };
+            };
+          }
+        ).__loomaKernel;
+        await k.commands.execute('file.reload', undefined, { force: true });
+      });
+
+      // --- P1-1, P1-2, P1-3, P2-4: Settings defaults to Appearance, typing `2` then `0` -> `20`,
+      //     right-click Paste on number input throws 0 errors, and Ctrl+F is shielded while modal open ---
+      await page.keyboard.press('Control+,');
+      const settingsModal = page.locator('[data-looma-settings="true"]');
+      await expect(settingsModal).toBeVisible();
+      // P2-4: Default landing section is Appearance (3-mode switcher present immediately!)
+      await expect(settingsModal.locator('[data-looma-settings-mode="dark"]')).toBeVisible();
+
+      // P1-3: Pressing Ctrl+F while Settings modal is open MUST NOT open Find bar behind modal
+      await page.keyboard.press('Control+f');
+      await expect(page.locator('[data-looma-find-bar="true"]')).toHaveCount(0);
+
+      // P1-1: Type `2` then `0` into editor font size number input -> stays `2` then commits `20`!
+      const fontInput = settingsModal.locator('input[type="number"]').first();
+      await fontInput.click();
+      await page.keyboard.press('Control+a');
+      await page.keyboard.type('2');
+      await expect(fontInput).toHaveValue('2');
+      await page.keyboard.type('0');
+      await expect(fontInput).toHaveValue('20');
+      await fontInput.press('Enter');
+      const fontAfterType = await page.evaluate(() =>
+        getComputedStyle(document.documentElement)
+          .getPropertyValue('--looma-font-size-editor')
+          .trim(),
+      );
+      expect(fontAfterType).toBe('20px');
+
+      // P1-1 Esc rollback inside DraftNumberInput: typing `25` then Esc reverts to `20` WITHOUT closing Settings!
+      await fontInput.click();
+      await page.keyboard.press('Control+a');
+      await page.keyboard.type('25');
+      await expect(fontInput).toHaveValue('25');
+      await page.keyboard.press('Escape');
+      await expect(settingsModal).toBeVisible();
+      await expect(fontInput).toHaveValue('20');
+      const fontAfterEscRollback = await page.evaluate(() =>
+        getComputedStyle(document.documentElement)
+          .getPropertyValue('--looma-font-size-editor')
+          .trim(),
+      );
+      expect(fontAfterEscRollback).toBe('20px');
+
+      // P1-2: Right-click number input -> Paste valid number must succeed with ZERO errors
+      await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              services: {
+                get: (t: { id: string }) => { writeClipboardText: (s: string) => Promise<void> };
+              };
+            };
+          }
+        ).__loomaKernel;
+        await k.services.get({ id: 'looma.desktop.host' }).writeClipboardText('18');
+      });
+      await fontInput.click({ button: 'right' });
+      await expect(page.locator('[data-looma-context-menu="input"]')).toBeVisible();
+      await page.locator('[data-looma-context-item="shell.input.paste"]').click();
+      await expect(fontInput).toHaveValue('18');
+
+      // Close Settings: 1st Esc exits focused number input (already blurred or rolls back if focused), 2nd Esc closes Settings
+      await fontInput.blur();
+      await page.keyboard.press('Escape');
+      await expect(settingsModal).toHaveCount(0);
+
+      // --- P1-7: Command Palette hides internal dead commands & formats shortcuts in Title-Case ---
+      await page.keyboard.press('Control+Shift+P');
+      const palette = page.locator('[data-looma-palette="commands"]');
+      await expect(palette).toBeVisible();
+      const paletteIds = await palette.innerText();
+      expect(paletteIds).not.toContain('file.openPath');
+      expect(paletteIds).not.toContain('file.openFromDeepLink');
+      expect(paletteIds).not.toContain('editor.setSearchHighlights');
+      expect(paletteIds).not.toContain('theme.setPalette');
+      expect(paletteIds).toContain('Ctrl+S');
+      await page.keyboard.press('Escape');
+
+      // --- P1-8: Keybindings lists unbound commands (fmt.task) & rejects bare single letter ---
+      await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: { commands: { execute: (id: string) => Promise<unknown> } };
+          }
+        ).__loomaKernel;
+        await k.commands.execute('keybindings.open');
+      });
+      const kbModal = page.locator('[data-looma-keybindings="true"]');
+      await expect(kbModal).toBeVisible();
+      await kbModal.locator('input').first().fill('任务列表');
+      await expect(kbModal).toContainText('任务列表');
+      await kbModal.locator('button', { hasText: '录制' }).first().click();
+      await page.keyboard.press('a');
+      // Bare single letter `a` must be rejected (recording input stays active or binding stays empty)
+      const taskComboAfterBareA = await page.evaluate(() => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: { keybindings: { getEffectiveCombo: (id: string) => string } };
+          }
+        ).__loomaKernel;
+        return k.keybindings.getEffectiveCombo('fmt.task');
+      });
+      expect(taskComboAfterBareA).toBe('');
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Escape');
+
+      // --- P1-5, P1-4, P2-5: Pure Reading mode blocks replace, renders living pills, and opens cross-subdir link ---
+      await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: { commands: { execute: (id: string) => Promise<unknown> } };
+          }
+        ).__loomaKernel;
+        await k.commands.execute('view.mode.reading');
+      });
+      const previewPane = page.locator('[data-looma-preview-pane="true"]');
+      await expect(previewPane).toBeVisible();
+      // P2-5: Living doc status pill & action bar render in Reading mode
+      await expect(previewPane.locator('[data-looma-status-pill="DOING"]')).toBeVisible();
+      await expect(previewPane.locator('[data-looma-actions-preview="true"]')).toBeVisible();
+
+      // P1-5: Ctrl+H in Reading mode must NOT open replace controls
+      await page.keyboard.press('Control+h');
+      await expect(page.locator('[data-looma-replace-controls="true"]')).toHaveCount(0);
+
+      // P1-4: Cross-subdir relative link `../notes/daily.md` opens daily.md!
+      await previewPane.locator('a', { hasText: 'Daily Note' }).click();
+      await page.waitForFunction(() => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              documents: { getActiveDocument: () => { name: string } | undefined };
+            };
+          }
+        ).__loomaKernel;
+        return k.documents.getActiveDocument()?.name === 'daily.md';
+      });
+
+      // --- P1-6: Auto-save saves cleanly WITHOUT popping a success toast ---
+      await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              configStore: {
+                forPlugin: (id: string) => { set: (k: string, v: unknown) => void };
+              };
+              documents: {
+                getActiveDocument: () => { id: string; content: string } | undefined;
+                applyTransaction: (tx: {
+                  docId: string;
+                  changes: Array<{ from: number; to: number; insert: string }>;
+                  origin: string;
+                }) => void;
+              };
+            };
+          }
+        ).__loomaKernel;
+        k.configStore.forPlugin('builtin.session-guard').set('autoSave', true);
+        const d = k.documents.getActiveDocument()!;
+        k.documents.applyTransaction({
+          docId: d.id,
+          changes: [
+            { from: d.content.length, to: d.content.length, insert: '\nAutoSavedSilently' },
+          ],
+          origin: 'test',
+        });
+      });
+      await page.waitForFunction(
+        () => {
+          const k = (
+            window as unknown as {
+              __loomaKernel: {
+                documents: { getActiveDocument: () => { dirty: boolean } | undefined };
+              };
+            }
+          ).__loomaKernel;
+          return k.documents.getActiveDocument()?.dirty === false;
+        },
+        undefined,
+        { timeout: 6_000 },
+      );
+      const savedToastCount = await page
+        .locator('[data-looma-toast="success"]', { hasText: '已保存' })
+        .count();
+      expect(savedToastCount).toBe(0);
+
+      // --- P1-11: English locale translates Settings select options, customCss placeholder, theme toggle title & toasts ---
+      await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              commands: { execute: (id: string, ...a: unknown[]) => Promise<unknown> };
+            };
+          }
+        ).__loomaKernel;
+        await k.commands.execute('i18n.setLocale', 'en-US');
+        await k.commands.execute('view.zoomReset');
+        await k.commands.execute('theme.cycleMode');
+        await k.commands.execute('settings.open');
+      });
+      const enSettings = page.locator('[data-looma-settings="true"]');
+      await expect(enSettings).toBeVisible();
+      const customCssPlaceholder = await enSettings
+        .locator('textarea')
+        .last()
+        .getAttribute('placeholder');
+      expect(customCssPlaceholder).toContain('Example');
+      expect(customCssPlaceholder).not.toMatch(/[\u4e00-\u9fa5]/);
+      const themeToggleTitle = await page
+        .locator('[data-looma-slot="titlebar.right"] button[title]')
+        .first()
+        .getAttribute('title');
+      expect(themeToggleTitle ?? '').not.toMatch(/[\u4e00-\u9fa5]/);
+      const allToastTexts = await page.locator('[data-looma-toast]').allInnerTexts();
+      const newEnToasts = allToastTexts.slice(-3);
+      expect(newEnToasts.length).toBeGreaterThanOrEqual(2);
+      expect(newEnToasts.join(' ')).toContain('Editor font size reset to default');
+      expect(newEnToasts.join(' ')).toContain('Switched to');
+      expect(newEnToasts.join(' ')).not.toMatch(/[\u4e00-\u9fa5]/);
+
+      await enSettings.locator('nav button', { hasText: 'Editor Behavior' }).click();
+      const selectOptionsText = await enSettings.locator('select').innerText();
+      expect(selectOptionsText).toContain('Soft Fade');
+      expect(selectOptionsText).not.toContain('柔和淡化');
+      await page.keyboard.press('Escape');
+
+      // --- P1-8: Unbinding `file.new` hides shortcut badge on WelcomeScreen (never shows fake Ctrl+N) ---
+      await page.evaluate(() => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              documents: {
+                listDocuments: () => Array<{ id: string }>;
+                closeDocument: (id: string) => void;
+              };
+              keybindings: {
+                setOverride: (id: string, combo: string) => void;
+              };
+            };
+          }
+        ).__loomaKernel;
+        for (const d of k.documents.listDocuments()) {
+          k.documents.closeDocument(d.id);
+        }
+        k.keybindings.setOverride('file.new', '');
+      });
+      const welcome = page.locator('[data-looma-welcome="true"]');
+      await expect(welcome).toBeVisible();
+      await expect(welcome.locator('kbd', { hasText: /^Ctrl\+N$/ })).toHaveCount(0);
+
+      // Restore default keybindings & zh-CN before shutdown
+      await page.evaluate(async () => {
+        const k = (
+          window as unknown as {
+            __loomaKernel: {
+              keybindings: { resetOverride: (id: string) => void };
+              commands: { execute: (id: string, ...a: unknown[]) => Promise<unknown> };
+            };
+          }
+        ).__loomaKernel;
+        k.keybindings.resetOverride('file.new');
+        await k.commands.execute('i18n.setLocale', 'zh-CN');
+      });
+
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
     } finally {
       if (app) await app.close();
       fs.rmSync(tmp, { recursive: true, force: true });

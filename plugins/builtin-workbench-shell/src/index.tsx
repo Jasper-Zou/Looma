@@ -36,6 +36,7 @@ import {
 } from '@looma/plugin-sdk';
 import {
   DEFAULT_THEME_ID,
+  formatShortcutDisplay,
   LOOMA_PALETTES,
   LoomaBrandMark,
   SlotOutlet,
@@ -64,6 +65,11 @@ function ViewMountContainer({
 }): React.ReactElement {
   const hostRef = useRef<HTMLDivElement | null>(null);
   useLoomaRevision((cb) => ctx.views.onDidChange(cb));
+  useLoomaRevision((cb) => ctx.i18n.onDidChange(cb));
+  const tr = (key: string, fallback: string): string => {
+    const val = ctx.i18n.t(key);
+    return val === key ? fallback : val;
+  };
 
   const providers = ctx.views.getProvidersForFile(doc.filePath, doc);
   const activeProvider =
@@ -96,7 +102,7 @@ function ViewMountContainer({
             borderBottom: '1px solid var(--looma-border-subtle)',
           }}
         >
-          <span style={{ color: 'var(--looma-fg-muted)' }}>视角：</span>
+          <span style={{ color: 'var(--looma-fg-muted)' }}>{tr('shell.viewLabel', '视角：')}</span>
           {providers.map((p) => {
             const selected = p.id === activeProvider?.id;
             return (
@@ -127,38 +133,41 @@ function ViewMountContainer({
 function WelcomeScreen({ ctx }: { readonly ctx: PluginContext }): React.ReactElement {
   useLoomaRevision((cb) => ctx.i18n.onDidChange(cb));
   useLoomaRevision((cb) => ctx.styles.onDidChange(cb));
+  useLoomaRevision((cb) => ctx.keybindings.onDidChange(cb));
 
   const activeThemeId = ctx.styles.getActiveThemeId() ?? DEFAULT_THEME_ID;
   const activePreset = ctx.styles.getThemePresets().find((p) => p.id === activeThemeId);
   const currentPalette = activePreset?.paletteId ?? 'obsidian-indigo';
   const currentMode: ThemeMode = activePreset?.mode ?? 'light';
+  const comboOf = (cmdId: string): string =>
+    formatShortcutDisplay(ctx.keybindings.getEffectiveCombo(cmdId));
 
   const actions = [
     {
       label: ctx.i18n.t('file.new'),
       desc: ctx.i18n.t('welcome.newDesc'),
-      shortcut: 'Ctrl+N',
+      shortcut: comboOf('file.new'),
       icon: <FilePlus size={18} strokeWidth={1.7} />,
       cmd: 'file.new',
     },
     {
       label: ctx.i18n.t('file.open'),
       desc: ctx.i18n.t('welcome.openDesc'),
-      shortcut: 'Ctrl+O',
+      shortcut: comboOf('file.open'),
       icon: <FolderOpen size={18} strokeWidth={1.7} />,
       cmd: 'file.open',
     },
     {
       label: ctx.i18n.t('file.openFolder'),
       desc: ctx.i18n.t('welcome.folderDesc'),
-      shortcut: 'Ctrl+Shift+K',
+      shortcut: comboOf('workspace.openFolder'),
       icon: <PanelLeft size={18} strokeWidth={1.7} />,
       cmd: 'workspace.openFolder',
     },
     {
       label: ctx.i18n.t('cmd.palette'),
       desc: ctx.i18n.t('welcome.paletteDesc'),
-      shortcut: 'Ctrl+Shift+P',
+      shortcut: comboOf('palette.openCommands'),
       icon: <Command size={18} strokeWidth={1.7} />,
       cmd: 'palette.openCommands',
     },
@@ -230,15 +239,17 @@ function WelcomeScreen({ ctx }: { readonly ctx: PluginContext }): React.ReactEle
                 >
                   {a.icon}
                 </span>
-                <kbd
-                  className="rounded-md px-2 py-0.5 font-mono text-xs"
-                  style={{
-                    background: 'var(--looma-bg-sidebar)',
-                    color: 'var(--looma-fg-muted)',
-                  }}
-                >
-                  {a.shortcut}
-                </kbd>
+                {a.shortcut && (
+                  <kbd
+                    className="rounded-md px-2 py-0.5 font-mono text-xs"
+                    style={{
+                      background: 'var(--looma-bg-sidebar)',
+                      color: 'var(--looma-fg-muted)',
+                    }}
+                  >
+                    {a.shortcut}
+                  </kbd>
+                )}
               </div>
               <div className="mt-0.5">
                 <div className="text-sm font-semibold" style={{ color: 'var(--looma-fg-primary)' }}>
@@ -434,6 +445,17 @@ function DefaultWorkbenchShellView({
   useLoomaRevision((cb) => props.layout.onDidChange(cb));
   useLoomaRevision((cb) => ctx.i18n.onDidChange(cb));
   useLoomaRevision((cb) => ctx.styles.onDidChange(cb));
+  useLoomaRevision((cb) => ctx.keybindings.onDidChange(cb));
+
+  const tr = (key: string, fallback: string): string => {
+    const val = ctx.i18n.t(key);
+    return val === key ? fallback : val;
+  };
+  const tipWithKey = (cmdId: string, key: string, fallback: string): string => {
+    const label = tr(key, fallback);
+    const combo = formatShortcutDisplay(ctx.keybindings.getEffectiveCombo(cmdId));
+    return combo ? `${label} (${combo})` : label;
+  };
 
   const workspace = props.services.tryGet(WorkspaceServiceToken);
   useLoomaRevision(
@@ -543,7 +565,7 @@ function DefaultWorkbenchShellView({
           <button
             type="button"
             onClick={() => void ctx.commands.execute('view.toggleSidebar')}
-            title="显示/隐藏左侧栏 (Ctrl+Shift+L)"
+            title={tipWithKey('view.toggleSidebar', 'shell.toggleSidebar', '显示/隐藏左侧栏')}
             className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--looma-bg-hover)]"
             style={{ color: showSidebar ? 'var(--looma-accent)' : 'var(--looma-fg-secondary)' }}
           >
@@ -553,7 +575,7 @@ function DefaultWorkbenchShellView({
           <button
             type="button"
             onClick={() => void ctx.commands.execute('file.new')}
-            title="新建文档 (Ctrl+N)"
+            title={tipWithKey('file.new', 'file.new', '新建文档')}
             className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--looma-bg-hover)]"
             style={{ color: 'var(--looma-fg-secondary)' }}
           >
@@ -563,7 +585,7 @@ function DefaultWorkbenchShellView({
           <button
             type="button"
             onClick={() => void ctx.commands.execute('workspace.openFolder')}
-            title="打开文件夹 (Ctrl+Shift+K)"
+            title={tipWithKey('workspace.openFolder', 'file.openFolder', '打开文件夹')}
             className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--looma-bg-hover)]"
             style={{ color: 'var(--looma-fg-secondary)' }}
           >
@@ -584,7 +606,7 @@ function DefaultWorkbenchShellView({
             <button
               type="button"
               onClick={() => void ctx.commands.execute('palette.quickOpen')}
-              title="点击快速切换文档 (Ctrl+P)"
+              title={tipWithKey('palette.quickOpen', 'shell.quickSwitchDoc', '点击快速切换文档')}
               className="flex max-w-xs items-center gap-2 rounded-full px-3.5 py-1 text-xs font-medium transition-colors hover:bg-[var(--looma-bg-hover)]"
               style={{
                 background: 'var(--looma-bg-elevated)',
@@ -597,7 +619,7 @@ function DefaultWorkbenchShellView({
                 <span
                   className="h-2 w-2 shrink-0 rounded-full"
                   style={{ background: 'var(--looma-accent)' }}
-                  title="有未保存修改"
+                  title={tr('shell.unsavedChanges', '有未保存修改')}
                 />
               )}
             </button>
@@ -614,7 +636,11 @@ function DefaultWorkbenchShellView({
             >
               <Search size={13} />
               <span>{workspace?.getRootName() ?? ctx.i18n.t('topbar.searchHint')}</span>
-              <kbd className="ml-1 font-mono text-[11px] opacity-70">Ctrl+Shift+P</kbd>
+              {ctx.keybindings.getEffectiveCombo('palette.openCommands') && (
+                <kbd className="ml-1 font-mono text-[11px] opacity-70">
+                  {formatShortcutDisplay(ctx.keybindings.getEffectiveCombo('palette.openCommands'))}
+                </kbd>
+              )}
             </button>
           )}
           <SlotOutlet
@@ -670,7 +696,7 @@ function DefaultWorkbenchShellView({
           <button
             type="button"
             onClick={() => void ctx.commands.execute('palette.openCommands')}
-            title="命令面板 (Ctrl+Shift+P)"
+            title={tipWithKey('palette.openCommands', 'cmd.palette', '命令面板')}
             className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--looma-bg-hover)]"
             style={{ color: 'var(--looma-fg-secondary)' }}
           >
@@ -680,7 +706,7 @@ function DefaultWorkbenchShellView({
           <button
             type="button"
             onClick={() => void ctx.commands.execute('plugins.openManager')}
-            title="插件管理中心 (Ctrl+Shift+X)"
+            title={tipWithKey('plugins.openManager', 'plugins.title', '插件管理中心')}
             className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--looma-bg-hover)]"
             style={{ color: 'var(--looma-fg-secondary)' }}
           >
@@ -690,7 +716,7 @@ function DefaultWorkbenchShellView({
           <button
             type="button"
             onClick={() => void ctx.commands.execute('settings.open')}
-            title="设置中心 (Ctrl+,)"
+            title={tipWithKey('settings.open', 'settings.title', '设置中心')}
             className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--looma-bg-hover)]"
             style={{ color: 'var(--looma-fg-secondary)' }}
           >
@@ -705,7 +731,7 @@ function DefaultWorkbenchShellView({
               <button
                 type="button"
                 onClick={() => void desktop.minimizeWindow()}
-                title="最小化"
+                title={tr('shell.winMinimize', '最小化')}
                 className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--looma-bg-hover)]"
                 style={{ color: 'var(--looma-fg-secondary)' }}
               >
@@ -714,7 +740,9 @@ function DefaultWorkbenchShellView({
               <button
                 type="button"
                 onClick={() => void desktop.toggleMaximizeWindow()}
-                title={isMaximized ? '还原' : '最大化'}
+                title={
+                  isMaximized ? tr('shell.winRestore', '还原') : tr('shell.winMaximize', '最大化')
+                }
                 className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--looma-bg-hover)]"
                 style={{ color: 'var(--looma-fg-secondary)' }}
               >
@@ -723,7 +751,7 @@ function DefaultWorkbenchShellView({
               <button
                 type="button"
                 onClick={() => void desktop.closeWindow()}
-                title="关闭"
+                title={tr('shell.winClose', '关闭')}
                 className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[#DC2626] hover:text-white"
                 style={{ color: 'var(--looma-fg-secondary)' }}
               >
@@ -777,14 +805,17 @@ function DefaultWorkbenchShellView({
                 borderBottom: '1px solid rgba(217, 119, 6, 0.35)',
                 color: 'var(--looma-warning, #D97706)',
               }}
+              data-looma-safemode-banner="true"
             >
-              <span>安全模式已开启：所有外部与可选插件均已临时禁用。</span>
+              <span>
+                {tr('shell.safeModeBanner', '安全模式已开启：所有外部与可选插件均已临时禁用。')}
+              </span>
               <button
                 type="button"
                 onClick={() => void pluginManager.setSafeMode(false)}
                 className="rounded px-2.5 py-0.5 font-medium underline"
               >
-                退出安全模式
+                {tr('plugins.exitSafeMode', '退出安全模式')}
               </button>
             </div>
           )}
@@ -864,7 +895,7 @@ function DefaultWorkbenchShellView({
           <div className="flex items-center gap-1 rounded-md px-1 py-0.5 hover:bg-[var(--looma-bg-hover)]">
             <button
               type="button"
-              title="缩小正文字号 (Ctrl+-)"
+              title={tipWithKey('view.zoomOut', 'cmd.view.zoomOut', '缩小正文字号')}
               onClick={() => void ctx.commands.execute('view.zoomOut')}
               className="rounded p-0.5 hover:text-[var(--looma-fg-primary)]"
             >
@@ -872,7 +903,7 @@ function DefaultWorkbenchShellView({
             </button>
             <button
               type="button"
-              title="重置正文字号 (Ctrl+0)"
+              title={tipWithKey('view.zoomReset', 'cmd.view.zoomReset', '重置正文字号')}
               onClick={() => void ctx.commands.execute('view.zoomReset')}
               className="min-w-[34px] text-center font-mono text-[11px] hover:text-[var(--looma-fg-primary)]"
             >
@@ -880,7 +911,7 @@ function DefaultWorkbenchShellView({
             </button>
             <button
               type="button"
-              title="放大正文字号 (Ctrl+=)"
+              title={tipWithKey('view.zoomIn', 'cmd.view.zoomIn', '放大正文字号')}
               onClick={() => void ctx.commands.execute('view.zoomIn')}
               className="rounded p-0.5 hover:text-[var(--looma-fg-primary)]"
             >

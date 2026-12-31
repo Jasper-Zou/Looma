@@ -1,5 +1,17 @@
-import React, { useState } from 'react';
-import { Download, Keyboard, Layers, RotateCcw, Save, Trash2, Upload } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Copy,
+  Download,
+  Keyboard,
+  Layers,
+  Moon,
+  RotateCcw,
+  Save,
+  Sparkles,
+  Sun,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import {
   DesktopBridgeToken,
   ModalHostToken,
@@ -32,9 +44,126 @@ function parseNumericToken(raw: string | undefined, fallback: number): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+/**
+ * Transactional numeric input (Fixes P1-1):
+ * Keeps a local text draft while typing so entering multi-digit numbers (e.g. `2` -> `20` in [11, 36])
+ * is never interrupted by premature min-clamping, while still applying valid in-range values live
+ * and clamping cleanly on blur / Enter.
+ */
+function DraftNumberInput({
+  value,
+  min,
+  max,
+  step = 1,
+  onCommit,
+  className,
+  style,
+}: {
+  readonly value: number;
+  readonly min?: number;
+  readonly max?: number;
+  readonly step?: number;
+  readonly onCommit: (next: number) => void;
+  readonly className: string;
+  readonly style: React.CSSProperties;
+}): React.ReactElement {
+  const [draft, setDraft] = useState<string>(() => String(value));
+  const [focused, setFocused] = useState(false);
+  const valueOnFocusRef = useRef<number>(value);
+  const cancelledByEscRef = useRef(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setDraft(String(value));
+    }
+  }, [value, focused]);
+
+  const clampNum = (n: number): number => {
+    let out = n;
+    if (typeof min === 'number') out = Math.max(min, out);
+    if (typeof max === 'number') out = Math.min(max, out);
+    return out;
+  };
+
+  const commitDraft = (): void => {
+    const trimmed = draft.trim();
+    if (trimmed === '') {
+      setDraft(String(value));
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      setDraft(String(value));
+      return;
+    }
+    const clamped = clampNum(parsed);
+    setDraft(String(clamped));
+    onCommit(clamped);
+  };
+
+  return (
+    <input
+      type="number"
+      min={min}
+      max={max}
+      step={step}
+      value={draft}
+      data-looma-esc-local="true"
+      onFocus={() => {
+        valueOnFocusRef.current = value;
+        cancelledByEscRef.current = false;
+        setFocused(true);
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        const trimmed = raw.trim();
+        if (trimmed === '' || trimmed === '-' || trimmed.endsWith('.')) return;
+        const parsed = Number(trimmed);
+        if (!Number.isFinite(parsed)) return;
+        const aboveMin = typeof min !== 'number' || parsed >= min;
+        const belowMax = typeof max !== 'number' || parsed <= max;
+        if (aboveMin && belowMax) {
+          onCommit(parsed);
+        } else if (typeof max === 'number' && parsed > max) {
+          // Immediately clamp values above max while letting user finish editing/backspacing
+          onCommit(max);
+        }
+      }}
+      onBlur={() => {
+        setFocused(false);
+        if (cancelledByEscRef.current) {
+          cancelledByEscRef.current = false;
+          return;
+        }
+        commitDraft();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commitDraft();
+          e.currentTarget.blur();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          cancelledByEscRef.current = true;
+          const orig = valueOnFocusRef.current;
+          setDraft(String(orig));
+          onCommit(orig);
+          setFocused(false);
+          e.currentTarget.blur();
+        }
+      }}
+      className={className}
+      style={style}
+    />
+  );
+}
+
 function ProfilesPanel({ ctx }: { readonly ctx: PluginContext }): React.ReactElement {
   useLoomaRevision((cb) => ctx.profiles.onDidChange(cb));
   useLoomaRevision((cb) => ctx.i18n.onDidChange(cb));
+  const isEn = ctx.i18n.getLocale().startsWith('en');
   const tr = (key: string, fallback: string): string => {
     const val = ctx.i18n.t(key);
     return val === key ? fallback : val;
@@ -45,17 +174,23 @@ function ProfilesPanel({ ctx }: { readonly ctx: PluginContext }): React.ReactEle
   const profiles = ctx.profiles.listProfiles();
 
   const saveCurrent = (): void => {
-    const label = name.trim() || `配方 ${profiles.length + 1}`;
+    const label =
+      name.trim() || (isEn ? `Profile ${profiles.length + 1}` : `配方 ${profiles.length + 1}`);
     const id = `profile-${Date.now()}`;
     const snap = ctx.profiles.captureCurrent({
       id,
       name: label,
-      description: `包含当前外壳、布局、主题、字体/面板微调与插件启停状态`,
+      description: isEn
+        ? 'Captures current shell, layout, theme, typography overrides, and enabled plugins'
+        : '包含当前外壳、布局、主题、字体/面板微调与插件启停状态',
     });
     ctx.profiles.saveProfile(snap);
     ctx.config.set('savedProfiles', ctx.profiles.listProfiles());
     setName('');
-    ctx.notifications.notify('success', `已保存织机配方「${label}」`);
+    ctx.notifications.notify(
+      'success',
+      isEn ? `Saved Loom profile "${label}"` : `已保存织机配方「${label}」`,
+    );
   };
 
   return (
@@ -121,7 +256,9 @@ function ProfilesPanel({ ctx }: { readonly ctx: PluginContext }): React.ReactEle
               <div className="min-w-0">
                 <div className="font-medium">{p.name}</div>
                 <div className="mt-0.5 text-[11px]" style={{ color: 'var(--looma-fg-muted)' }}>
-                  主题：{p.activeThemeId ?? '默认'} · 外壳置顶：{p.pinnedShellPluginId ?? '自动'}
+                  {isEn
+                    ? `Theme: ${p.activeThemeId ?? 'Default'} · Pinned Shell: ${p.pinnedShellPluginId ?? 'Auto'}`
+                    : `主题：${p.activeThemeId ?? '默认'} · 外壳置顶：${p.pinnedShellPluginId ?? '自动'}`}
                 </div>
               </div>
               <div className="flex items-center gap-1.5">
@@ -129,7 +266,10 @@ function ProfilesPanel({ ctx }: { readonly ctx: PluginContext }): React.ReactEle
                   type="button"
                   onClick={async () => {
                     await ctx.profiles.applyProfile(p.id);
-                    ctx.notifications.notify('success', `已应用配方「${p.name}」`);
+                    ctx.notifications.notify(
+                      'success',
+                      isEn ? `Applied profile "${p.name}"` : `已应用配方「${p.name}」`,
+                    );
                   }}
                   className="rounded px-2.5 py-1 text-[11px] font-medium"
                   style={{ background: 'var(--looma-accent-soft)', color: 'var(--looma-accent)' }}
@@ -138,7 +278,7 @@ function ProfilesPanel({ ctx }: { readonly ctx: PluginContext }): React.ReactEle
                 </button>
                 <button
                   type="button"
-                  title="导出 JSON"
+                  title={isEn ? 'Export JSON' : '导出 JSON'}
                   onClick={() => setExportedJson(ctx.profiles.exportProfileJson(p.id))}
                   className="rounded p-1.5 hover:bg-[var(--looma-bg-hover)]"
                 >
@@ -146,7 +286,7 @@ function ProfilesPanel({ ctx }: { readonly ctx: PluginContext }): React.ReactEle
                 </button>
                 <button
                   type="button"
-                  title="删除配方"
+                  title={isEn ? 'Delete Profile' : '删除配方'}
                   onClick={() => {
                     ctx.profiles.deleteProfile(p.id);
                     ctx.config.set('savedProfiles', ctx.profiles.listProfiles());
@@ -164,8 +304,34 @@ function ProfilesPanel({ ctx }: { readonly ctx: PluginContext }): React.ReactEle
 
       {exportedJson && (
         <div className="flex flex-col gap-1">
-          <div className="text-[11px] font-medium" style={{ color: 'var(--looma-fg-secondary)' }}>
-            导出的配方 JSON（可复制分享）：
+          <div className="flex items-center justify-between gap-2">
+            <span
+              className="text-[11px] font-medium"
+              style={{ color: 'var(--looma-fg-secondary)' }}
+            >
+              {tr('profiles.exportedLabel', '导出的配方 JSON（可复制分享）：')}
+            </span>
+            <button
+              type="button"
+              onClick={async () => {
+                const desktop = ctx.services.tryGet(DesktopBridgeToken);
+                if (desktop) await desktop.writeClipboardText(exportedJson);
+                else if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                  await navigator.clipboard.writeText(exportedJson);
+                }
+                ctx.notifications.notify(
+                  'success',
+                  tr('profiles.copiedJson', '已复制配方 JSON 到剪贴板'),
+                );
+              }}
+              className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium hover:bg-[var(--looma-bg-hover)]"
+              style={{
+                color: 'var(--looma-accent)',
+                border: '1px solid var(--looma-border-subtle)',
+              }}
+            >
+              <Copy size={11} /> {tr('profiles.copyJson', '一键复制')}
+            </button>
           </div>
           <textarea
             readOnly
@@ -192,7 +358,9 @@ function ProfilesPanel({ ctx }: { readonly ctx: PluginContext }): React.ReactEle
           rows={3}
           value={importJson}
           onChange={(e) => setImportJson(e.target.value)}
-          placeholder="粘贴 .looma-profile.json 内容…"
+          placeholder={
+            isEn ? 'Paste .looma-profile.json content…' : '粘贴 .looma-profile.json 内容…'
+          }
           className="w-full rounded-md p-2 font-mono text-[11px] outline-none"
           style={{
             background: 'var(--looma-bg-canvas)',
@@ -208,11 +376,14 @@ function ProfilesPanel({ ctx }: { readonly ctx: PluginContext }): React.ReactEle
                 const imported = ctx.profiles.importProfileJson(importJson);
                 ctx.config.set('savedProfiles', ctx.profiles.listProfiles());
                 setImportJson('');
-                ctx.notifications.notify('success', `已导入配方「${imported.name}」`);
+                ctx.notifications.notify(
+                  'success',
+                  isEn ? `Imported profile "${imported.name}"` : `已导入配方「${imported.name}」`,
+                );
               } catch (err) {
                 ctx.notifications.notify(
                   'error',
-                  `导入失败：${err instanceof Error ? err.message : String(err)}`,
+                  `${isEn ? 'Import failed: ' : '导入失败：'}${err instanceof Error ? err.message : String(err)}`,
                 );
               }
             }}
@@ -360,20 +531,12 @@ function SettingsCenterModal({
             className="looma-slider w-44"
           />
           <div className="flex items-center gap-1">
-            <input
-              type="number"
+            <DraftNumberInput
+              value={num}
               min={min}
               max={max}
               step={field.step ?? 1}
-              value={num}
-              onChange={(e) => {
-                if (e.target.value.trim() === '') return;
-                const parsed = Number(e.target.value);
-                if (Number.isFinite(parsed)) {
-                  const clamped = Math.max(min, Math.min(max, parsed));
-                  updateVal(clamped);
-                }
-              }}
+              onCommit={(next) => updateVal(next)}
               className="w-16 rounded-md px-2 py-1 text-right font-mono text-xs outline-none"
               style={{
                 background: 'var(--looma-bg-canvas)',
@@ -400,21 +563,12 @@ function SettingsCenterModal({
       );
       return (
         <div className="flex items-center gap-1.5">
-          <input
-            type="number"
+          <DraftNumberInput
+            value={num}
             min={min}
             max={max}
             step={field.step ?? 1}
-            value={num}
-            onChange={(e) => {
-              if (e.target.value.trim() === '') return;
-              const parsed = Number(e.target.value);
-              if (!Number.isFinite(parsed)) return;
-              let clamped = parsed;
-              if (typeof min === 'number') clamped = Math.max(min, clamped);
-              if (typeof max === 'number') clamped = Math.min(max, clamped);
-              updateVal(clamped);
-            }}
+            onCommit={(next) => updateVal(next)}
             className="w-24 rounded-md px-2.5 py-1 text-right font-mono text-xs outline-none"
             style={{
               background: 'var(--looma-bg-canvas)',
@@ -487,7 +641,11 @@ function SettingsCenterModal({
         value={strVal}
         onChange={(e) => updateVal(e.target.value)}
         placeholder={
-          field.key === 'customCss' ? '/* 示例：.cm-content { letter-spacing: 0.02em; } */' : ''
+          field.key === 'customCss'
+            ? isEn
+              ? '/* Example: .cm-content { letter-spacing: 0.02em; } */'
+              : '/* 示例：.cm-content { letter-spacing: 0.02em; } */'
+            : ''
         }
         className="w-full max-w-sm rounded-md px-2.5 py-1.5 font-mono text-xs outline-none"
         style={{
@@ -545,17 +703,19 @@ function SettingsCenterModal({
           className="flex flex-col gap-1 pt-2"
           style={{ borderTop: '1px solid var(--looma-border-subtle)' }}
         >
-          <button
-            type="button"
-            onClick={() => {
-              close();
-              void ctx.commands.execute('keybindings.open');
-            }}
-            className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-left text-xs hover:bg-[var(--looma-bg-hover)]"
-            style={{ color: 'var(--looma-fg-secondary)' }}
-          >
-            <Keyboard size={13} /> {tr('settings.keybindings', '快捷键设置…')}
-          </button>
+          {ctx.commands.has('keybindings.open') && (
+            <button
+              type="button"
+              onClick={() => {
+                close();
+                void ctx.commands.execute('keybindings.open');
+              }}
+              className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-left text-xs hover:bg-[var(--looma-bg-hover)]"
+              style={{ color: 'var(--looma-fg-secondary)' }}
+            >
+              <Keyboard size={13} /> {tr('settings.keybindings', '快捷键设置…')}
+            </button>
+          )}
           <button
             type="button"
             onClick={async () => {
@@ -565,21 +725,26 @@ function SettingsCenterModal({
               else if (typeof navigator !== 'undefined' && navigator.clipboard) {
                 await navigator.clipboard.writeText(cssText);
               }
-              ctx.notifications.notify('success', '已复制当前主题 CSS Token 导出文本到剪贴板');
+              ctx.notifications.notify(
+                'success',
+                tr('settings.exportedCss', '已复制当前主题 CSS Token 导出文本到剪贴板'),
+              );
             }}
             className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-left text-xs hover:bg-[var(--looma-bg-hover)]"
             style={{ color: 'var(--looma-fg-secondary)' }}
           >
             <Download size={13} /> {tr('settings.exportCss', '导出主题 CSS')}
           </button>
-          <button
-            type="button"
-            onClick={() => void ctx.commands.execute('theme.resetAppearance')}
-            className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-left text-xs hover:bg-[var(--looma-bg-hover)]"
-            style={{ color: 'var(--looma-fg-muted)' }}
-          >
-            <RotateCcw size={13} /> {tr('settings.resetAppearance', '重置外观微调')}
-          </button>
+          {ctx.commands.has('theme.resetAppearance') && (
+            <button
+              type="button"
+              onClick={() => void ctx.commands.execute('theme.resetAppearance')}
+              className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-left text-xs hover:bg-[var(--looma-bg-hover)]"
+              style={{ color: 'var(--looma-fg-muted)' }}
+            >
+              <RotateCcw size={13} /> {tr('settings.resetAppearance', '重置外观微调')}
+            </button>
+          )}
         </div>
       </nav>
 
@@ -640,40 +805,99 @@ function SettingsCenterModal({
                   });
                 }
 
+                const modePills: ReadonlyArray<{
+                  readonly mode: ThemeMode;
+                  readonly label: string;
+                  readonly icon: React.ReactNode;
+                }> = [
+                  { mode: 'light', label: tr('theme.light', '浅色'), icon: <Sun size={12} /> },
+                  { mode: 'dark', label: tr('theme.dark', '深色'), icon: <Moon size={12} /> },
+                  {
+                    mode: 'eyecare',
+                    label: tr('theme.eyecare', '护眼'),
+                    icon: <Sparkles size={12} />,
+                  },
+                ];
+
                 return (
                   <div
-                    className="grid grid-cols-3 gap-2 rounded-xl p-3"
+                    className="flex flex-col gap-2.5 rounded-xl p-3"
                     style={{
                       background: 'var(--looma-bg-sidebar)',
                       border: '1px solid var(--looma-border-subtle)',
                     }}
                   >
-                    {Array.from(groups.values()).map((group) => {
-                      const active = group.id === curGroupKey;
-                      const targetPreset =
-                        group.presets.find((p) => p.mode === curMode) ?? group.presets[0];
-                      return (
-                        <button
-                          key={group.id}
-                          type="button"
-                          onClick={() => {
-                            if (targetPreset) ctx.styles.setActiveTheme(targetPreset.id);
-                          }}
-                          className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-all"
-                          style={{
-                            background: active ? 'var(--looma-bg-elevated)' : 'transparent',
-                            border: `1px solid ${active ? 'var(--looma-accent)' : 'transparent'}`,
-                            color: active ? 'var(--looma-accent)' : 'var(--looma-fg-primary)',
-                          }}
-                        >
-                          <span
-                            className="h-3.5 w-3.5 shrink-0 rounded-full"
-                            style={{ background: group.accent }}
-                          />
-                          <span className="truncate">{group.label}</span>
-                        </button>
-                      );
-                    })}
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className="text-xs font-medium"
+                        style={{ color: 'var(--looma-fg-secondary)' }}
+                      >
+                        {tr('settings.quickPaletteMode', '快捷切换色系与明暗模式')}
+                      </span>
+                      <div
+                        className="inline-flex items-center gap-1 rounded-full p-0.5"
+                        style={{
+                          background: 'var(--looma-bg-canvas)',
+                          border: '1px solid var(--looma-border-subtle)',
+                        }}
+                      >
+                        {modePills.map((mp) => {
+                          const selected = mp.mode === curMode;
+                          return (
+                            <button
+                              key={mp.mode}
+                              type="button"
+                              data-looma-settings-mode={mp.mode}
+                              onClick={() => {
+                                const curGrp = groups.get(curGroupKey);
+                                const match = curGrp?.presets.find((p) => p.mode === mp.mode);
+                                if (match) ctx.styles.setActiveTheme(match.id);
+                                else ctx.styles.setActiveTheme(`obsidian-indigo.${mp.mode}`);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors"
+                              style={{
+                                background: selected ? 'var(--looma-accent-soft)' : 'transparent',
+                                color: selected
+                                  ? 'var(--looma-accent)'
+                                  : 'var(--looma-fg-secondary)',
+                              }}
+                            >
+                              {mp.icon}
+                              <span>{mp.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      {Array.from(groups.values()).map((group) => {
+                        const active = group.id === curGroupKey;
+                        const targetPreset =
+                          group.presets.find((p) => p.mode === curMode) ?? group.presets[0];
+                        return (
+                          <button
+                            key={group.id}
+                            type="button"
+                            onClick={() => {
+                              if (targetPreset) ctx.styles.setActiveTheme(targetPreset.id);
+                            }}
+                            className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-all"
+                            style={{
+                              background: active ? 'var(--looma-bg-elevated)' : 'transparent',
+                              border: `1px solid ${active ? 'var(--looma-accent)' : 'transparent'}`,
+                              color: active ? 'var(--looma-accent)' : 'var(--looma-fg-primary)',
+                            }}
+                          >
+                            <span
+                              className="h-3.5 w-3.5 shrink-0 rounded-full"
+                              style={{ background: group.accent }}
+                            />
+                            <span className="truncate">{group.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 );
               })()}

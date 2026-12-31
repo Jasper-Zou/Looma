@@ -20,7 +20,7 @@ export const manifest: PluginManifest = {
     '支持 :::actions 块级多按钮面板、[status:TODO] 行内点击切换状态胶囊与 [btn:文字|cmd:...] 行内按钮；全部变更走统一文档事务并支持 Ctrl+Z 撤销。',
   author: 'Looma Examples',
   license: 'MIT',
-  capabilities: ['doc.widget', 'style.tokens'],
+  capabilities: ['doc.widget', 'doc.pipeline', 'style.tokens'],
   defaultEnabled: true,
   essentialInSafeMode: false,
 };
@@ -35,35 +35,138 @@ export interface ParsedActionItem {
 const STATUS_CYCLE = ['TODO', 'DOING', 'DONE', 'BLOCKED'] as const;
 type StatusKind = (typeof STATUS_CYCLE)[number];
 
-const STATUS_META: Record<
-  StatusKind,
-  { readonly text: string; readonly bg: string; readonly fg: string; readonly border: string }
-> = {
-  TODO: {
-    text: '○ 待办 TODO',
-    bg: 'rgba(94, 106, 210, 0.12)',
-    fg: '#5E6AD2',
-    border: 'rgba(94, 106, 210, 0.34)',
-  },
-  DOING: {
-    text: '◔ 进行中 DOING',
-    bg: 'rgba(217, 119, 6, 0.14)',
-    fg: '#D97706',
-    border: 'rgba(217, 119, 6, 0.38)',
-  },
-  DONE: {
-    text: '● 已完成 DONE',
-    bg: 'rgba(22, 163, 74, 0.14)',
-    fg: '#16A34A',
-    border: 'rgba(22, 163, 74, 0.38)',
-  },
-  BLOCKED: {
-    text: '✕ 已阻塞 BLOCKED',
-    bg: 'rgba(220, 38, 38, 0.14)',
-    fg: '#DC2626',
-    border: 'rgba(220, 38, 38, 0.38)',
-  },
+const STATUS_META: Record<StatusKind, { readonly text: string; readonly cls: string }> = {
+  TODO: { text: '○ 待办 TODO', cls: 'looma-status-TODO' },
+  DOING: { text: '◔ 进行中 DOING', cls: 'looma-status-DOING' },
+  DONE: { text: '● 已完成 DONE', cls: 'looma-status-DONE' },
+  BLOCKED: { text: '✕ 已阻塞 BLOCKED', cls: 'looma-status-BLOCKED' },
 };
+
+function escapeHtmlAttr(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function stripTags(html: string): string {
+  return html.replace(/<[^>]+>/g, '').trim();
+}
+
+/**
+ * Read-only HTML renderer for Split Preview & Reading mode (`widget-render` pipeline stage).
+ * Strictly skips `<pre>` / `<code>` blocks and HTML tags, preserving `data-looma-line` anchors (P2-5).
+ */
+export function renderLivingActionsInHtml(
+  html: string,
+  tr: (key: string, fallback: string) => string,
+): string {
+  // Split out <pre>...</pre> and <code>...</code> so code samples are never transformed
+  const segments = html.split(/(<pre\b[\s\S]*?<\/pre>|<code\b[\s\S]*?<\/code>)/gi);
+
+  const buildActionsCardHtml = (
+    items: ReadonlyArray<{ readonly label: string; readonly spec: string }>,
+    lineStart: string,
+    lineEnd: string,
+  ): string => {
+    const hdr = escapeHtmlAttr(
+      tr('actions.previewHeader', '⚡ 活文档交互操作栏（切换至「实时预览」模式可点击执行）'),
+    );
+    const lineAttrs =
+      lineStart && lineEnd
+        ? ` data-looma-line="${escapeHtmlAttr(lineStart)}" data-looma-line-end="${escapeHtmlAttr(lineEnd)}"`
+        : '';
+    const buttons = items
+      .map(
+        (it) =>
+          `<span class="looma-action-btn looma-action-readonly" title="${escapeHtmlAttr(it.spec)}">${escapeHtmlAttr(it.label)}</span>`,
+      )
+      .join('');
+    return `<div class="looma-actions-card looma-actions-preview" data-looma-actions-preview="true"${lineAttrs}><div class="looma-actions-header">${hdr}</div><div class="looma-actions-row">${buttons}</div></div>`;
+  };
+
+  for (let i = 0; i < segments.length; i++) {
+    if (i % 2 === 1) continue; // Inside <pre> or <code>
+    let chunk = segments[i] ?? '';
+
+    // Form A: <p>:::actions</p> <ul><li>Label | spec</li>...</ul> [<p>:::</p>]
+    chunk = chunk.replace(
+      /<p([^>]*)>\s*:::actions\s*<\/p>\s*<ul[^>]*>([\s\S]*?)<\/ul>(?:\s*<p([^>]*)>\s*:::\s*<\/p>)?/gi,
+      (full, openAttrs: string, ulInner: string, closeAttrs: string | undefined) => {
+        const hasTrailingCloseP = typeof closeAttrs === 'string';
+        const liMatches = Array.from(ulInner.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/gi));
+        const lastLiText =
+          liMatches.length > 0 ? stripTags(liMatches[liMatches.length - 1]![1] ?? '') : '';
+        const closedInLastLi = /(?:^|\n)\s*:::\s*$/.test(lastLiText);
+        if (!hasTrailingCloseP && !closedInLastLi) return full;
+
+        const items: Array<{ label: string; spec: string }> = [];
+        for (const lm of liMatches) {
+          const clean = stripTags(lm[1] ?? '')
+            .replace(/(?:^|\n)\s*:::\s*$/, '')
+            .trim();
+          const sep = clean.indexOf('|');
+          if (sep > 0) {
+            items.push({
+              label: clean.slice(0, sep).trim(),
+              spec: clean.slice(sep + 1).trim(),
+            });
+          }
+        }
+        const startM = /data-looma-line="(\d+)"/.exec(openAttrs);
+        const ulEndMatches = Array.from(ulInner.matchAll(/data-looma-line-end="(\d+)"/g));
+        const lastUlEnd =
+          ulEndMatches.length > 0 ? ulEndMatches[ulEndMatches.length - 1]![1] : undefined;
+        const endM =
+          (closeAttrs && /data-looma-line-end="(\d+)"/.exec(closeAttrs)?.[1]) ||
+          lastUlEnd ||
+          /data-looma-line-end="(\d+)"/.exec(openAttrs)?.[1];
+        return buildActionsCardHtml(items, startM?.[1] ?? '', endM ?? startM?.[1] ?? '');
+      },
+    );
+
+    // Form B: single <p>:::actions\n...\n:::</p>
+    chunk = chunk.replace(
+      /<p([^>]*)>\s*:::actions\r?\n([\s\S]*?)\r?\n:::\s*<\/p>/gi,
+      (_full, attrs: string, body: string) => {
+        const items: Array<{ label: string; spec: string }> = [];
+        for (const line of stripTags(body).split('\n')) {
+          const m = /^\s*[-*]\s+([^|\n]+?)\s*\|\s*(.+?)\s*$/.exec(line);
+          if (m) items.push({ label: (m[1] ?? '').trim(), spec: (m[2] ?? '').trim() });
+        }
+        const startM = /data-looma-line="(\d+)"/.exec(attrs);
+        const endM = /data-looma-line-end="(\d+)"/.exec(attrs);
+        return buildActionsCardHtml(items, startM?.[1] ?? '', endM?.[1] ?? startM?.[1] ?? '');
+      },
+    );
+
+    // Inline `[status:TODO]` and `[btn:Label|spec]` strictly in non-tag text runs
+    const parts = chunk.split(/(<[^>]+>)/g);
+    for (let j = 0; j < parts.length; j += 2) {
+      let text = parts[j] ?? '';
+      if (!text.includes('[')) continue;
+      text = text.replace(/\[status:(TODO|DOING|DONE|BLOCKED)\]/gi, (_m, rawStatus: string) => {
+        const st = rawStatus.toUpperCase() as StatusKind;
+        const meta = STATUS_META[st] ?? STATUS_META.TODO;
+        const label = tr(`status.pill.${st}`, meta.text);
+        return `<span class="looma-inline-status-pill ${meta.cls}" data-looma-status-pill="${st}">${escapeHtmlAttr(label)}</span>`;
+      });
+      text = text.replace(
+        /\[btn:([^|\]]+?)\|([^\]]+?)\]/g,
+        (_m, rawLabel: string, rawSpec: string) => {
+          const label = rawLabel.trim();
+          const spec = rawSpec.trim();
+          return `<span class="looma-inline-cmd-btn looma-action-readonly" data-looma-inline-btn="${escapeHtmlAttr(label)}" title="${escapeHtmlAttr(spec)}">⚡ ${escapeHtmlAttr(label)}</span>`;
+        },
+      );
+      parts[j] = text;
+    }
+    segments[i] = parts.join('');
+  }
+
+  return segments.join('');
+}
 
 export function parseActionsBlock(rawText: string): ParsedActionItem[] {
   const items: ParsedActionItem[] = [];
@@ -273,6 +376,15 @@ export const plugin: IPlugin = {
   gap: 8px;
   padding: 12px 14px;
 }
+.looma-actions-preview {
+  margin: 0 0 1.1em;
+  border-radius: var(--looma-radius-md, 10px);
+  background: var(--looma-bg-sidebar);
+  border: 1px solid var(--looma-border-subtle);
+}
+.looma-action-readonly {
+  cursor: default;
+}
 .looma-actions-header {
   display: flex;
   align-items: center;
@@ -301,7 +413,7 @@ export const plugin: IPlugin = {
   border: 1px solid var(--looma-border-strong);
   transition: transform 0.1s ease, border-color 0.15s ease, background 0.15s ease;
 }
-.looma-action-btn:hover {
+.looma-action-btn:not(.looma-action-readonly):hover {
   border-color: var(--looma-accent);
   background: var(--looma-accent-soft);
   color: var(--looma-accent);
@@ -319,6 +431,26 @@ export const plugin: IPlugin = {
   cursor: pointer;
   vertical-align: baseline;
   transition: filter 0.12s ease, transform 0.1s ease;
+}
+.looma-status-TODO {
+  background: color-mix(in srgb, var(--looma-accent, #5E6AD2) 14%, transparent);
+  color: var(--looma-accent, #5E6AD2);
+  border: 1px solid color-mix(in srgb, var(--looma-accent, #5E6AD2) 38%, transparent);
+}
+.looma-status-DOING {
+  background: color-mix(in srgb, var(--looma-warning, #B45309) 15%, transparent);
+  color: var(--looma-warning, #B45309);
+  border: 1px solid color-mix(in srgb, var(--looma-warning, #B45309) 40%, transparent);
+}
+.looma-status-DONE {
+  background: color-mix(in srgb, var(--looma-success, #15803D) 15%, transparent);
+  color: var(--looma-success, #15803D);
+  border: 1px solid color-mix(in srgb, var(--looma-success, #15803D) 40%, transparent);
+}
+.looma-status-BLOCKED {
+  background: color-mix(in srgb, var(--looma-danger, #DC2626) 15%, transparent);
+  color: var(--looma-danger, #DC2626);
+  border: 1px solid color-mix(in srgb, var(--looma-danger, #DC2626) 40%, transparent);
 }
 .looma-inline-status-pill:hover {
   filter: brightness(1.06);
@@ -338,7 +470,7 @@ export const plugin: IPlugin = {
   color: var(--looma-accent);
   border: 1px solid color-mix(in srgb, var(--looma-accent) 35%, transparent);
 }
-.looma-inline-cmd-btn:hover {
+.looma-inline-cmd-btn:not(.looma-action-readonly):hover {
   background: var(--looma-accent);
   color: var(--looma-accent-fg);
 }
@@ -363,15 +495,23 @@ export const plugin: IPlugin = {
         const cmdId = spec.slice(4).trim();
         if (!cmdId) return;
         const entry = ctx.commands.list().find((c) => c.descriptor.id === cmdId);
+        const isEn = ctx.i18n.getLocale().startsWith('en');
         if (!entry) {
-          ctx.notifications.notify('warning', `未找到可执行的文档命令：${cmdId}`);
+          ctx.notifications.notify(
+            'warning',
+            isEn
+              ? `Executable document command not found: ${cmdId}`
+              : `未找到可执行的文档命令：${cmdId}`,
+          );
           return;
         }
         // Security boundary: untrusted Markdown `cmd:` actions may only trigger allowlisted commands
         if (!entry.descriptor.allowExternalDeepLink) {
           ctx.notifications.notify(
             'warning',
-            `已拦截未授权的文档内联命令 "${cmdId}"（仅允许声明 allowExternalDeepLink 的安全命令）`,
+            isEn
+              ? `Blocked unauthorized inline command "${cmdId}" (only commands with allowExternalDeepLink are allowed)`
+              : `已拦截未授权的文档内联命令 "${cmdId}"（仅允许声明 allowExternalDeepLink 的安全命令）`,
           );
           return;
         }
@@ -380,9 +520,15 @@ export const plugin: IPlugin = {
       }
 
       if (spec === 'insert:timestamp') {
+        const isEn = ctx.i18n.getLocale().startsWith('en');
         const stamp = `\n- 🕒 ${formatNow()}`;
         opts.commit([{ from: opts.blockTo, to: opts.blockTo, insert: stamp }]);
-        ctx.notifications.notify('success', '已通过统一文档事务插入时间戳（支持 Ctrl+Z 撤销）');
+        ctx.notifications.notify(
+          'success',
+          isEn
+            ? 'Inserted timestamp via document transaction (Ctrl+Z undoable)'
+            : '已通过统一文档事务插入时间戳（支持 Ctrl+Z 撤销）',
+        );
         return;
       }
 
@@ -453,14 +599,22 @@ export const plugin: IPlugin = {
           cursor = hitEnd;
         }
 
+        const isEn = ctx.i18n.getLocale().startsWith('en');
         if (changes.length > 0) {
           opts.commit(changes);
           ctx.notifications.notify(
             'success',
-            `已原子替换 ${changes.length} 处内容（支持 Ctrl+Z 一键撤销）`,
+            isEn
+              ? `Atomically replaced ${changes.length} occurrence(s) (Ctrl+Z undoable)`
+              : `已原子替换 ${changes.length} 处内容（支持 Ctrl+Z 一键撤销）`,
           );
         } else {
-          ctx.notifications.notify('info', `未在正文中找到可替换项「${fromStr}」`);
+          ctx.notifications.notify(
+            'info',
+            isEn
+              ? `No replaceable occurrences of "${fromStr}" found in body`
+              : `未在正文中找到可替换项「${fromStr}」`,
+          );
         }
         return;
       }
@@ -529,13 +683,32 @@ export const plugin: IPlugin = {
             const empty = document.createElement('span');
             empty.style.fontSize = '12px';
             empty.style.color = 'var(--looma-fg-muted)';
-            empty.textContent = '暂无动作条目，点击右上角「源码」添加 `- 按钮名 | cmd:命令ID`';
+            const emptyVal = ctx.i18n.t('actions.emptyHint');
+            empty.textContent =
+              emptyVal === 'actions.emptyHint'
+                ? '暂无动作条目，点击右上角「源码」添加 `- 按钮名 | cmd:命令ID`'
+                : emptyVal;
             row.appendChild(empty);
           }
 
           root.appendChild(row);
           return root;
         },
+      }),
+    );
+
+    // 1b. Read-only MarkdownPipeline hook so Split Preview & Reading Mode also render pills & action bars cleanly (P2-5)
+    ctx.subscriptions.add(
+      ctx.markdownPipeline.registerHook({
+        id: 'example.inline-actions.preview',
+        pluginId: manifest.id,
+        stage: 'widget-render',
+        priority: 50,
+        transform: (html) =>
+          renderLivingActionsInHtml(html, (key, fallback) => {
+            const val = ctx.i18n.t(key);
+            return val === key ? fallback : val;
+          }),
       }),
     );
 
@@ -555,14 +728,13 @@ export const plugin: IPlugin = {
             const meta = STATUS_META[data.status] ?? STATUS_META.TODO;
             const pill = document.createElement('button');
             pill.type = 'button';
-            pill.className = 'looma-inline-status-pill';
+            pill.className = `looma-inline-status-pill ${meta.cls}`;
             const pillKey = `status.pill.${data.status}`;
             const pillLabel = ctx.i18n.t(pillKey);
             pill.textContent = pillLabel === pillKey ? meta.text : pillLabel;
-            pill.title = '点击原地切换状态（支持 Ctrl+Z 撤销）';
-            pill.style.background = meta.bg;
-            pill.style.color = meta.fg;
-            pill.style.border = `1px solid ${meta.border}`;
+            const tipVal = ctx.i18n.t('actions.statusTooltip');
+            pill.title =
+              tipVal === 'actions.statusTooltip' ? '点击原地切换状态（支持 Ctrl+Z 撤销）' : tipVal;
             pill.setAttribute('data-looma-status-pill', data.status);
             pill.addEventListener('mousedown', (e) => {
               e.preventDefault();
@@ -583,7 +755,9 @@ export const plugin: IPlugin = {
           btn.type = 'button';
           btn.className = 'looma-inline-cmd-btn';
           btn.textContent = `⚡ ${data.label}`;
-          btn.title = `执行动作：${data.spec}`;
+          const btnPrefixVal = ctx.i18n.t('actions.runTooltip');
+          const btnPrefix = btnPrefixVal === 'actions.runTooltip' ? '执行动作：' : btnPrefixVal;
+          btn.title = `${btnPrefix}${data.spec}`;
           btn.setAttribute('data-looma-inline-btn', data.label);
           btn.addEventListener('mousedown', (e) => {
             e.preventDefault();

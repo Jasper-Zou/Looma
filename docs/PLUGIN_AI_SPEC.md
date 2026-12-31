@@ -339,7 +339,7 @@ export default {
 
 ---
 
-### 3.8 V1.1 新增：分屏滚动桥接、预览面板扩展点与插件双语叠加
+## 6. V1.1 扩展能力：分屏滚动桥接、预览面板扩展点与插件双语叠加
 
 - **分屏严格滚动与导航桥接（`ISplitScrollBridge`，令牌 `{ id: 'looma.editor.split-scroll' }`）**：
   - 任意外部插件可直接读取该服务（仅消费无需特权；覆盖注册受 `view.provider` 守护）：
@@ -356,7 +356,7 @@ export default {
 
 ---
 
-## 6. 本地调试、离线打包与上架 GitHub 插件市场（F8 + V1.1）
+## 7. 本地调试、离线打包与上架 GitHub 插件市场（F8 + V1.1）
 
 1. 在本地新建插件目录（如 `D:\my-looma-plugins\hello-plugin\`），放入 `manifest.json` + `index.js`（可选 `styles.css` 及任意相对导入子模块）。
 2. 打开 Looma，按 `Ctrl+Shift+X` 打开「插件管理中心」→ 点击 **「加载本地外部插件目录」** → 选择该目录。
@@ -369,7 +369,7 @@ export default {
 
 ---
 
-## 7. 安全边界与信任模型说明
+## 8. 安全边界与信任模型说明
 
 - **四层防御架构**：
   1. **运行时 `manifest.capabilities` 权限代理**：外部插件在 `ctx` 层面受能力代理约束，未声明权限无法读取/写入 VFS、接管整壳、替换预览/滚动桥接服务、跨插件修改设置或操作 `PluginManagerToken` / `DesktopBridgeToken`。

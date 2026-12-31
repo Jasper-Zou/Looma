@@ -12,6 +12,7 @@ import {
 import { createSketchBoardDOM } from './sketch-board.ts';
 import {
   createEmptySketch,
+  isExternalNonLoomaSvg,
   parseSketchFromSvg,
   serializeSketchToSvg,
   type SketchDocument,
@@ -201,9 +202,13 @@ export const plugin: IPlugin = {
   border: 1px solid transparent;
   transition: all 0.12s ease;
 }
-.looma-sketch-btn:hover {
+.looma-sketch-btn:hover:not(:disabled) {
   background: var(--looma-bg-hover);
   color: var(--looma-fg-primary);
+}
+.looma-sketch-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
 }
 .looma-sketch-btn.is-active {
   background: var(--looma-bg-elevated);
@@ -243,7 +248,14 @@ export const plugin: IPlugin = {
   border-radius: 10px;
   overflow: hidden;
   border: 1px solid var(--looma-border-subtle);
-  background: #FFFFFF;
+  background: var(--looma-bg-elevated);
+}
+.looma-sketch-external-img {
+  display: block;
+  max-width: 100%;
+  max-height: 360px;
+  margin: 0 auto;
+  object-fit: contain;
 }
 .looma-sketch-full .looma-sketch-stage {
   flex: 1;
@@ -272,8 +284,8 @@ export const plugin: IPlugin = {
   padding: 4px 8px;
   border-radius: 6px;
   font-size: 13px;
-  background: #FFFFFF;
-  color: #14151A;
+  background: var(--looma-bg-elevated);
+  color: var(--looma-fg-primary);
   border: 1.5px solid var(--looma-accent);
   box-shadow: 0 6px 18px rgba(0,0,0,0.16);
   outline: none;
@@ -319,7 +331,11 @@ export const plugin: IPlugin = {
         addToHistory: true,
       });
 
-      ctx.notifications.notify('success', '已插入原位矢量画板 (.draw.svg)');
+      const isEn = ctx.i18n.getLocale().startsWith('en');
+      ctx.notifications.notify(
+        'success',
+        isEn ? 'Inserted inline vector sketch (.draw.svg)' : '已插入原位矢量画板 (.draw.svg)',
+      );
       return mdPath;
     };
 
@@ -356,9 +372,12 @@ export const plugin: IPlugin = {
                   await ctx.events.emit('asset:saved', { path: resolvedPath });
                 }
               } else if (!resolvedPath) {
+                const isEn = ctx.i18n.getLocale().startsWith('en');
                 ctx.notifications.notify(
                   'warning',
-                  '已拦截工作区外的 .draw.svg 写入路径，请将画板文件保存在当前文档或工作区目录内',
+                  isEn
+                    ? 'Blocked writing .draw.svg outside the current document or workspace directory'
+                    : '已拦截工作区外的 .draw.svg 写入路径，请将画板文件保存在当前文档或工作区目录内',
                 );
               }
             },
@@ -370,6 +389,10 @@ export const plugin: IPlugin = {
               .readFile(resolvedPath)
               .then((payload) => {
                 if (board.hasLocalEdits()) return;
+                if (isExternalNonLoomaSvg(payload.content)) {
+                  board.showReadOnlyExternalSvg(payload.content);
+                  return;
+                }
                 const parsed = parseSketchFromSvg(payload.content);
                 memoryCache.set(resolvedPath, parsed);
                 board.loadSketch(parsed);
@@ -394,13 +417,15 @@ export const plugin: IPlugin = {
         priority: 120,
         mount({ container, doc }) {
           const host = container as HTMLElement;
-          const parsed = parseSketchFromSvg(doc.content);
+          const externalRaw = isExternalNonLoomaSvg(doc.content) ? doc.content : null;
+          const parsed = externalRaw ? createEmptySketch() : parseSketchFromSvg(doc.content);
           const vfs = ctx.services.tryGet(VfsServiceToken);
 
           let lastSyncedContent = doc.content;
           const board = createSketchBoardDOM({
             title: doc.name,
             initialSketch: parsed,
+            initialExternalSvg: externalRaw,
             fullHeight: true,
             locale: ctx.i18n.getLocale(),
             onSave: async (nextSketch, svgText) => {
@@ -428,7 +453,11 @@ export const plugin: IPlugin = {
             const cur = ctx.documents.getDocument(doc.id);
             if (!cur || cur.content === lastSyncedContent) return;
             lastSyncedContent = cur.content;
-            board.loadSketch(parseSketchFromSvg(cur.content));
+            if (isExternalNonLoomaSvg(cur.content)) {
+              board.showReadOnlyExternalSvg(cur.content);
+            } else {
+              board.loadSketch(parseSketchFromSvg(cur.content));
+            }
           });
 
           host.appendChild(board.element);

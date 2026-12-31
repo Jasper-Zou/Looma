@@ -6,7 +6,7 @@ import {
   type PluginContext,
   type PluginManifest,
 } from '@looma/plugin-sdk';
-import { useLoomaRevision } from '@looma/ui-kit';
+import { formatShortcutDisplay, useLoomaRevision } from '@looma/ui-kit';
 
 export const manifest: PluginManifest = {
   id: 'builtin.keybindings',
@@ -41,25 +41,67 @@ function KeybindingsModal({ ctx }: { readonly ctx: PluginContext }): React.React
     };
   }, [ctx, recordingId]);
 
+  const isEn = ctx.i18n.getLocale().startsWith('en');
   const entries = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    return ctx.keybindings
-      .list()
-      .map((entry) => {
-        const cmd = ctx.commands.get(entry.commandId);
-        return {
-          ...entry,
-          title: tr(`cmd.${entry.commandId}`, cmd?.descriptor.title ?? entry.commandId),
-          category: tr(
-            `cmdCat.${cmd?.descriptor.category ?? '其它'}`,
-            cmd?.descriptor.category ?? '其它',
-          ),
-        };
-      })
+    const kbMap = new Map(ctx.keybindings.list().map((e) => [e.commandId, e]));
+    const seen = new Set<string>();
+    const combined: Array<{
+      readonly commandId: string;
+      readonly defaultCombo: string;
+      readonly effectiveCombo: string;
+      readonly customized: boolean;
+      readonly title: string;
+      readonly category: string;
+    }> = [];
+
+    // P1-8: Include ALL user-facing commands (even those with no default keybinding)
+    for (const cmd of ctx.commands.list()) {
+      if (cmd.descriptor.hiddenInPalette) continue;
+      const id = cmd.descriptor.id;
+      seen.add(id);
+      const kb = kbMap.get(id);
+      const effectiveCombo = kb ? kb.effectiveCombo : ctx.keybindings.getEffectiveCombo(id);
+      const defaultCombo = kb ? kb.defaultCombo : '';
+      const customized = kb ? kb.customized : ctx.keybindings.isCustomized(id);
+      combined.push({
+        commandId: id,
+        defaultCombo,
+        effectiveCombo,
+        customized,
+        title: tr(`cmd.${id}`, cmd.descriptor.title),
+        category: tr(
+          `cmdCat.${cmd.descriptor.category ?? '其它'}`,
+          cmd.descriptor.category ?? '其它',
+        ),
+      });
+    }
+
+    // Also include any keybinding-only entries whose command was not hidden
+    for (const entry of kbMap.values()) {
+      if (seen.has(entry.commandId)) continue;
+      const cmd = ctx.commands.get(entry.commandId);
+      if (cmd?.descriptor.hiddenInPalette) continue;
+      combined.push({
+        commandId: entry.commandId,
+        defaultCombo: entry.defaultCombo,
+        effectiveCombo: entry.effectiveCombo,
+        customized: entry.customized,
+        title: tr(`cmd.${entry.commandId}`, cmd?.descriptor.title ?? entry.commandId),
+        category: tr(
+          `cmdCat.${cmd?.descriptor.category ?? '其它'}`,
+          cmd?.descriptor.category ?? '其它',
+        ),
+      });
+    }
+
+    return combined
       .filter(
         (e) =>
           !q ||
-          `${e.category} ${e.title} ${e.commandId} ${e.effectiveCombo}`.toLowerCase().includes(q),
+          `${e.category} ${e.title} ${e.commandId} ${e.effectiveCombo} ${formatShortcutDisplay(e.effectiveCombo)}`
+            .toLowerCase()
+            .includes(q),
       )
       .sort(
         (a, b) =>
@@ -82,18 +124,30 @@ function KeybindingsModal({ ctx }: { readonly ctx: PluginContext }): React.React
       return;
     }
     if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+    // Recover physical ASCII key when Alt produces accented chars on macOS (mirrors KernelRoot B-16)
+    let key = e.key;
+    if (e.altKey) {
+      if (/^Key[A-Z]$/.test(e.code)) key = e.code.slice(3).toLowerCase();
+      else if (/^Digit[0-9]$/.test(e.code)) key = e.code.slice(5);
+    }
+    const hasModifier = e.ctrlKey || e.metaKey || e.altKey;
+    const isFunctionKey = /^F([1-9]|1[0-2])$/i.test(key);
+    // P1-8: Reject bare single printable characters (with or without Shift) that would hijack typing!
+    if (!hasModifier && !isFunctionKey) {
+      ctx.notifications.notify(
+        'warning',
+        isEn
+          ? 'Please include a modifier (Ctrl / Alt) or use F1–F12 so normal typing is not hijacked.'
+          : '请使用 Ctrl / Alt 组合键或 F1–F12 功能键，避免拦截正常打字输入。',
+      );
+      return;
+    }
     const parts: string[] = [];
     if (e.ctrlKey || e.metaKey) parts.push('ctrl');
     if (e.altKey) parts.push('alt');
-    if (e.shiftKey && e.key !== '+') parts.push('shift');
+    if (e.shiftKey && key !== '+') parts.push('shift');
     const normKey =
-      e.key === ' '
-        ? 'space'
-        : e.key === '+'
-          ? '='
-          : e.key === 'Delete'
-            ? 'delete'
-            : e.key.toLowerCase();
+      key === ' ' ? 'space' : key === '+' ? '=' : key === 'Delete' ? 'delete' : key.toLowerCase();
     parts.push(normKey);
     ctx.keybindings.setOverride(commandId, parts.join('+'));
     setRecordingId(null);
@@ -140,8 +194,9 @@ function KeybindingsModal({ ctx }: { readonly ctx: PluginContext }): React.React
         >
           <AlertTriangle size={14} />
           <span>
-            检测到 {conflicts.length} 组快捷键冲突（
-            {conflicts.map((c) => c.combo).join('、')}），请重新录制或解除其中一项绑定。
+            {isEn
+              ? `Detected ${conflicts.length} shortcut conflict(s) (${conflicts.map((c) => formatShortcutDisplay(c.combo)).join(', ')}). Re-record or unbind one of them.`
+              : `检测到 ${conflicts.length} 组快捷键冲突（${conflicts.map((c) => formatShortcutDisplay(c.combo)).join('、')}），请重新录制或解除其中一项绑定。`}
           </span>
         </div>
       )}
@@ -210,7 +265,7 @@ function KeybindingsModal({ ctx }: { readonly ctx: PluginContext }): React.React
                             border: `1px solid ${hasConflict ? 'var(--looma-danger)' : 'var(--looma-border-subtle)'}`,
                           }}
                         >
-                          {entry.effectiveCombo}
+                          {formatShortcutDisplay(entry.effectiveCombo)}
                         </kbd>
                         {entry.customized && (
                           <span className="text-[10px]" style={{ color: 'var(--looma-accent)' }}>
@@ -223,7 +278,9 @@ function KeybindingsModal({ ctx }: { readonly ctx: PluginContext }): React.React
                         className="text-[11px] italic"
                         style={{ color: 'var(--looma-fg-muted)' }}
                       >
-                        {tr('kb.unbound', '已解除绑定')}
+                        {entry.customized
+                          ? tr('kb.unbound', '已解除绑定')
+                          : tr('kb.unassigned', '未设置')}
                       </span>
                     )}
                   </td>
@@ -239,7 +296,7 @@ function KeybindingsModal({ ctx }: { readonly ctx: PluginContext }): React.React
                       </button>
                       <button
                         type="button"
-                        title="解除绑定（设为空，不会恢复默认）"
+                        title={tr('kb.unbindHint', '解除绑定（设为空，不会恢复默认）')}
                         onClick={() => ctx.keybindings.setOverride(entry.commandId, '')}
                         className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] hover:bg-[var(--looma-bg-hover)]"
                         style={{ color: 'var(--looma-fg-secondary)' }}
@@ -249,7 +306,11 @@ function KeybindingsModal({ ctx }: { readonly ctx: PluginContext }): React.React
                       {entry.customized && (
                         <button
                           type="button"
-                          title={`恢复默认 (${entry.defaultCombo || '无'})`}
+                          title={
+                            isEn
+                              ? `Reset to default (${formatShortcutDisplay(entry.defaultCombo) || 'None'})`
+                              : `恢复默认 (${formatShortcutDisplay(entry.defaultCombo) || '无'})`
+                          }
                           onClick={() => ctx.keybindings.resetOverride(entry.commandId)}
                           className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] hover:bg-[var(--looma-bg-hover)]"
                           style={{ color: 'var(--looma-fg-muted)' }}

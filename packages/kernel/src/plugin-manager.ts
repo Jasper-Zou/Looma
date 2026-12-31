@@ -97,6 +97,7 @@ export interface PluginManagerDeps {
 export class PluginManager implements IPluginManager {
   private readonly entries = new Map<string, PluginEntry>();
   private readonly listeners = new Set<() => void>();
+  private readonly suspendedBySafeMode = new Set<string>();
   private safeMode = false;
 
   constructor(private readonly deps: PluginManagerDeps) {}
@@ -133,6 +134,7 @@ export class PluginManager implements IPluginManager {
     if (entry.status === 'active' || entry.status === 'activating') {
       await this.deactivate(pluginId);
     }
+    this.suspendedBySafeMode.delete(pluginId);
     this.entries.delete(pluginId);
     this.notify();
   }
@@ -313,7 +315,15 @@ export class PluginManager implements IPluginManager {
         ? Boolean(enabledMap[pluginId])
         : entry.manifest.defaultEnabled !== false;
 
-      if (!shouldEnable || (this.safeMode && !this.isAllowedInSafeMode(entry.manifest))) {
+      if (!shouldEnable) {
+        if (entry.status === 'registered') {
+          entry.status = 'disabled';
+        }
+        continue;
+      }
+
+      if (this.safeMode && !this.isAllowedInSafeMode(entry.manifest)) {
+        this.suspendedBySafeMode.add(pluginId);
         if (entry.status === 'registered') {
           entry.status = 'disabled';
         }
@@ -329,9 +339,30 @@ export class PluginManager implements IPluginManager {
     if (this.safeMode === enabled) return;
     this.safeMode = enabled;
     if (enabled) {
-      for (const entry of Array.from(this.entries.values())) {
-        if (entry.status === 'active' && !this.isAllowedInSafeMode(entry.manifest)) {
-          await this.deactivate(entry.manifest.id);
+      // RAII snapshot: record every active non-essential plugin BEFORE cascade deactivation
+      const toSuspend = Array.from(this.entries.values())
+        .filter((entry) => entry.status === 'active' && !this.isAllowedInSafeMode(entry.manifest))
+        .map((entry) => entry.manifest.id);
+      for (const id of toSuspend) {
+        this.suspendedBySafeMode.add(id);
+      }
+      for (const id of toSuspend) {
+        const entry = this.entries.get(id);
+        if (entry && (entry.status === 'active' || entry.status === 'activating')) {
+          await this.deactivate(id);
+        }
+      }
+    } else {
+      // RAII restore: re-activate all plugins suspended by Safe Mode in topological dependency order
+      const toRestore = new Set(this.suspendedBySafeMode);
+      this.suspendedBySafeMode.clear();
+      if (toRestore.size > 0) {
+        const orderedIds = this.computeTopologicalOrder();
+        for (const id of orderedIds) {
+          if (!toRestore.has(id)) continue;
+          const entry = this.entries.get(id);
+          if (!entry || entry.status === 'active' || entry.status === 'incompatible') continue;
+          await this.activate(id);
         }
       }
     }

@@ -31,7 +31,7 @@ export const EDITOR_CM6_CSS = `
 }
 .looma-cm-host.looma-cm-fullwidth .cm-content {
   max-width: 100%;
-  padding: 24px 28px 40vh 28px;
+  padding: 24px clamp(14px, 3.5%, 28px) 40vh clamp(14px, 3.5%, 28px);
 }
 .looma-cm-host .cm-gutters {
   background: transparent;
@@ -135,10 +135,29 @@ export const EDITOR_CM6_CSS = `
   font-family: var(--looma-font-mono);
   font-size: 0.9em;
 }
-.cm-lp-frontmatter {
+.cm-lp-frontmatter,
+.cm-lp-frontmatter * {
   font-family: var(--looma-font-mono);
   font-size: 0.88em;
-  color: var(--looma-fg-muted);
+  font-weight: 400 !important;
+  color: var(--looma-fg-muted) !important;
+}
+.cm-lp-codeblock-line {
+  background: var(--looma-bg-sidebar);
+  font-family: var(--looma-font-mono);
+  font-size: 0.9em;
+  padding-left: 14px !important;
+  padding-right: 14px !important;
+}
+.cm-lp-codeblock-start {
+  border-top-left-radius: var(--looma-radius-md, 10px);
+  border-top-right-radius: var(--looma-radius-md, 10px);
+  padding-top: 6px;
+}
+.cm-lp-codeblock-end {
+  border-bottom-left-radius: var(--looma-radius-md, 10px);
+  border-bottom-right-radius: var(--looma-radius-md, 10px);
+  padding-bottom: 6px;
 }
 .cm-lp-quote {
   border-left: 3px solid var(--looma-accent);
@@ -163,7 +182,7 @@ export const EDITOR_CM6_CSS = `
 .looma-markdown {
   max-width: var(--looma-editor-max-width, 800px);
   margin: 0 auto;
-  padding: 36px 40px 40vh 40px;
+  padding: 36px clamp(16px, 4%, 40px) 40vh clamp(16px, 4%, 40px);
   font-family: var(--looma-font-editor);
   font-size: var(--looma-font-size-editor, 16px);
   line-height: var(--looma-line-height, 1.75);
@@ -287,10 +306,10 @@ export const EDITOR_CM6_CSS = `
   font-weight: 500;
 }
 .looma-tok-string {
-  color: #10b981;
+  color: var(--looma-tok-string, #047857);
 }
 .looma-tok-number {
-  color: #f59e0b;
+  color: var(--looma-tok-number, #b45309);
 }
 .looma-tok-comment {
   color: var(--looma-fg-muted);

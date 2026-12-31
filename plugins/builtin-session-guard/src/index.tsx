@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
 import {
   DesktopBridgeToken,
@@ -24,9 +24,47 @@ export const manifest: PluginManifest = {
 };
 
 function ExternalChangeBanner({ ctx }: { readonly ctx: PluginContext }): React.ReactElement | null {
-  useLoomaRevision((cb) => ctx.documents.onDidChange(cb));
-  const active = ctx.documents.getActiveDocument();
-  if (!active || active.externalState === 'clean') return null;
+  useLoomaRevision((cb) => ctx.i18n.onDidChange(cb));
+  const readBannerState = (): {
+    readonly id: string;
+    readonly name: string;
+    readonly externalState: 'changed' | 'deleted';
+  } | null => {
+    const d = ctx.documents.getActiveDocument();
+    if (!d || d.externalState === 'clean') return null;
+    return { id: d.id, name: d.name, externalState: d.externalState };
+  };
+
+  // Isolate from keystroke storms: only re-render when active doc's externalState actually changes (P2-7)
+  const [banner, setBanner] = useState(readBannerState);
+  useEffect(() => {
+    const sync = (): void => {
+      const next = readBannerState();
+      setBanner((prev) => {
+        if (!prev && !next) return prev;
+        if (
+          prev &&
+          next &&
+          prev.id === next.id &&
+          prev.name === next.name &&
+          prev.externalState === next.externalState
+        ) {
+          return prev;
+        }
+        return next;
+      });
+    };
+    sync();
+    const sub = ctx.documents.onDidChange(sync);
+    return () => sub.dispose();
+  }, [ctx]);
+
+  if (!banner) return null;
+  const isEn = ctx.i18n.getLocale().startsWith('en');
+  const tr = (key: string, fallback: string): string => {
+    const val = ctx.i18n.t(key);
+    return val === key ? fallback : val;
+  };
 
   return (
     <div
@@ -41,25 +79,29 @@ function ExternalChangeBanner({ ctx }: { readonly ctx: PluginContext }): React.R
       <div className="flex items-center gap-2 font-medium">
         <AlertTriangle size={14} />
         <span>
-          {active.externalState === 'deleted'
-            ? `文件「${active.name}」已在外部被删除或移动，当前编辑内容仍保留在内存中。`
-            : `文件「${active.name}」已在磁盘上被其他程序修改。`}
+          {banner.externalState === 'deleted'
+            ? isEn
+              ? `"${banner.name}" was deleted or moved outside Looma. Your edits remain in memory.`
+              : `文件「${banner.name}」已在外部被删除或移动，当前编辑内容仍保留在内存中。`
+            : isEn
+              ? `"${banner.name}" was modified on disk by another program.`
+              : `文件「${banner.name}」已在磁盘上被其他程序修改。`}
         </span>
       </div>
       <div className="flex items-center gap-2">
-        {active.externalState === 'changed' && (
+        {banner.externalState === 'changed' && (
           <button
             type="button"
-            onClick={() => void ctx.commands.execute('file.reload', active.id)}
+            onClick={() => void ctx.commands.execute('file.reload', banner.id)}
             className="inline-flex items-center gap-1 rounded px-2.5 py-1 font-medium"
             style={{ background: 'var(--looma-accent)', color: 'var(--looma-accent-fg)' }}
           >
-            <RefreshCw size={12} /> 从磁盘重新加载
+            <RefreshCw size={12} /> {tr('session.reloadFromDisk', '从磁盘重新加载')}
           </button>
         )}
         <button
           type="button"
-          onClick={() => ctx.documents.setExternalState(active.id, 'clean')}
+          onClick={() => ctx.documents.setExternalState(banner.id, 'clean')}
           className="rounded px-2.5 py-1 font-medium"
           style={{
             background: 'var(--looma-bg-elevated)',
@@ -67,7 +109,7 @@ function ExternalChangeBanner({ ctx }: { readonly ctx: PluginContext }): React.R
             border: '1px solid var(--looma-border-subtle)',
           }}
         >
-          保留当前内容
+          {tr('session.keepMemory', '保留当前内容')}
         </button>
       </div>
     </div>
@@ -178,7 +220,7 @@ export const plugin: IPlugin = {
               autoSaveTimers.delete(docId);
               const cur = ctx.documents.getDocument(docId);
               if (cur && cur.dirty && cur.filePath) {
-                void ctx.commands.execute('file.save', docId);
+                void ctx.commands.execute('file.save', docId, { silent: true });
               }
             }, 1200),
           );
@@ -297,9 +339,12 @@ export const plugin: IPlugin = {
           recoveredCount++;
         }
         if (recoveredCount > 0) {
+          const isEn = ctx.i18n.getLocale().startsWith('en');
           ctx.notifications.notify(
             'info',
-            `已从上次异常退出自动恢复 ${recoveredCount} 份未保存草稿`,
+            isEn
+              ? `Recovered ${recoveredCount} unsaved draft(s) from the previous crash`
+              : `已从上次异常退出自动恢复 ${recoveredCount} 份未保存草稿`,
           );
         }
       }

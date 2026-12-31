@@ -1,19 +1,19 @@
 # Looma 当前热态交接快照（`CURRENT_STATE`）
 
 > **维护铁律**：本文件始终只保留「此时此刻」的最新状态（严格 ≤ 180 行）。每完成一个版本/里程碑覆写刷新，历史细节归档至 [archive/MILESTONES.md](archive/MILESTONES.md)。  
-> **最后更新**：2026-12-30（`v1.1.0` 正式发版后 + 长期记忆库上线）
+> **最后更新**：2026-12-31（`v1.1.1` 全面评审收口与三仓正式发版）
 
 ---
 
 ## 1. 三仓库线上版本与健康状态
 
-| 仓库                         | 本地路径                                          |       当前版本 / Tag       |            最新基线 Commit            |                GitHub Actions CI                 |
-| :--------------------------- | :------------------------------------------------ | :------------------------: | :-----------------------------------: | :----------------------------------------------: |
-| **`Looma`**（主程序）        | `D:\Tool\self-using_Tools\Looma`                  |        **`v1.1.0`**        | `fc0e216`（`v1.1.0`）+ 记忆库文档提交 | CI `#52750455015` ✅ · Release `#52750475520` ✅ |
-| **`looma-official-plugins`** | `D:\Tool\self-using_Tools\looma-official-plugins` | `split-scroll-sync-v1.0.1` |               `d065876`               |        Validate & Pack `#52712256422` ✅         |
-| **`looma-registry`**         | `D:\Tool\self-using_Tools\looma-registry`         |     `schemaVersion: 1`     |               `f985d4f`               |       Validate Registry `#52749146958` ✅        |
+| 仓库                         | 本地路径                                          |       当前版本 / Tag       |    最新基线 Commit    |             GitHub Actions CI             |
+| :--------------------------- | :------------------------------------------------ | :------------------------: | :-------------------: | :---------------------------------------: |
+| **`Looma`**（主程序）        | `D:\Tool\self-using_Tools\Looma`                  |        **`v1.1.1`**        | Tag `v1.1.1` 发布基线 | 待推送后自动触发 `ci.yml` & `release.yml` |
+| **`looma-official-plugins`** | `D:\Tool\self-using_Tools\looma-official-plugins` | `split-scroll-sync-v1.0.2` |       `0bde8a9`       |     Validate & Pack `#52941704752` ✅     |
+| **`looma-registry`**         | `D:\Tool\self-using_Tools\looma-registry`         |     `schemaVersion: 1`     |       `fea7080`       |    Validate Registry `#52941845901` ✅    |
 
-- **公开 Release 下载**：`https://github.com/Jasper-Zou/Looma/releases/tag/v1.1.0`（9 项三端产物含 `SHA256SUMS.txt`）
+- **公开 Release 下载**：`https://github.com/Jasper-Zou/Looma/releases/tag/v1.1.1`（9 项三端产物含 `SHA256SUMS.txt`）
 - **插件 SDK ABI 版本**：`LOOMA_SDK_API_VERSION = '1.0.0'`（`packages/plugin-sdk` 保持 `1.0.0` 向后兼容所有 `^1.0.0` 插件）
 
 ---
@@ -21,8 +21,8 @@
 ## 2. 当前已验证质量门禁基线
 
 - **主仓静态门禁**：`pnpm memory:check` / `pnpm format:check` / `pnpm typecheck`（`strict: true`）/ `pnpm lint` → **0 错误 0 警告**
-- **主仓单元测试（Vitest）**：14 个测试文件，**89 / 89** 全绿（含安全边界、VFS、ZIP 安装器、IPv6/SSRF、全块行号、Emoji 代理对）
-- **主仓真机 E2E（Playwright for Electron）**：**19 / 19** 全绿（覆盖冷启动 CLI/DeepLink、4 模式编辑、Zen 整壳、活文档按钮/画板、生产 VFS 边界、完整插件市场闭环、真实 `official.split-scroll-sync@1.0.1` 分屏对齐与大纲真实 DOM 点击）
+- **主仓单元测试（Vitest）**：15 个测试文件，**95 / 95** 全绿（含安全边界、VFS、ZIP 安装器、IPv6/SSRF、全块行号、Emoji 代理对、安全模式 RAII 与能力代理加固）
+- **主仓真机 E2E（Playwright for Electron）**：**20 / 20** 全绿（覆盖冷启动 CLI/DeepLink、4 模式编辑、Zen 整壳、活文档按钮/画板、生产 VFS 边界、完整插件市场闭环、真实 `official.split-scroll-sync@1.0.2` 分屏对齐与大纲真实 DOM 点击、V1.1.1 评审 P0/P1/P2 全项回归）
 - **官方插件单测**：`looma-official-plugins` `node --test` → **5 / 5** 全绿（含文末不对称高图双射与平台去重）
 - **跨层隔离红线**：`plugins/*` → `@looma/kernel` 静态扫描 **0 违规**
 
@@ -54,7 +54,7 @@
 
 ### 线上可一键安装的官方市场插件（1 个，位于 `looma-official-plugins`）
 
-17. `official.split-scroll-sync`（**`v1.0.1`**）— 左右分屏严格分段线性双射同步滚动、独立点击定位开关、大纲 3 态智能路由、敲字 0 次状态栏 DOM 变异、完整中英双语
+17. `official.split-scroll-sync`（**`v1.0.2`**）— 左右分屏严格分段线性双射同步滚动、独立点击定位开关、大纲 3 态智能路由、敲字 0 次状态栏 DOM 变异、状态栏按钮点击防失焦、完整中英双语
 
 ---
 

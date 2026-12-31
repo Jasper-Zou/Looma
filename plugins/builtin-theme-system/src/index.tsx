@@ -30,17 +30,53 @@ export const manifest: PluginManifest = {
   essentialInSafeMode: true,
 };
 
+function formatThemeDisplayName(
+  preset:
+    | {
+        readonly id: string;
+        readonly name: string;
+        readonly paletteId?: string;
+        readonly mode?: ThemeMode;
+      }
+    | undefined,
+  fallbackId: string,
+  isEn: boolean,
+): string {
+  if (!preset) return fallbackId;
+  const builtinPal = LOOMA_PALETTES.find((pal) => pal.id === preset.paletteId);
+  if (builtinPal && preset.mode && preset.id === `${builtinPal.id}.${preset.mode}`) {
+    const modeLabel = isEn
+      ? preset.mode === 'light'
+        ? 'Light'
+        : preset.mode === 'dark'
+          ? 'Dark'
+          : 'Eye-Care'
+      : preset.mode === 'light'
+        ? '浅色 Light'
+        : preset.mode === 'dark'
+          ? '深色 Dark'
+          : '护眼 Eye-Care';
+    return `${isEn ? builtinPal.name : builtinPal.nameZh} · ${modeLabel}`;
+  }
+  return preset.name;
+}
+
 function ThemeQuickToggle({ ctx }: { readonly ctx: PluginContext }): React.ReactElement {
   useLoomaRevision((cb) => ctx.styles.onDidChange(cb));
+  useLoomaRevision((cb) => ctx.i18n.onDidChange(cb));
   const activeId = ctx.styles.getActiveThemeId() ?? DEFAULT_THEME_ID;
   const preset = ctx.styles.getThemePresets().find((p) => p.id === activeId);
   const mode: ThemeMode = preset?.mode ?? 'light';
+  const isEn = ctx.i18n.getLocale().startsWith('en');
+  const displayName = formatThemeDisplayName(preset, activeId, isEn);
 
   return (
     <button
       type="button"
       onClick={() => void ctx.commands.execute('theme.cycleMode')}
-      title={`切换明暗主题（当前：${preset?.name ?? activeId}）`}
+      title={
+        isEn ? `Cycle theme mode (Current: ${displayName})` : `切换明暗主题（当前：${displayName}）`
+      }
       className="looma-no-drag flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--looma-bg-hover)]"
       style={{ color: 'var(--looma-fg-secondary)' }}
     >
@@ -121,9 +157,13 @@ export const plugin: IPlugin = {
     );
 
     const adjustEditorFontSize = (delta: number | 'reset'): void => {
+      const isEn = ctx.i18n.getLocale().startsWith('en');
       if (delta === 'reset') {
         ctx.styles.setUserOverride('--looma-font-size-editor', null);
-        ctx.notifications.notify('info', '正文字号已恢复默认 (16px)');
+        ctx.notifications.notify(
+          'info',
+          isEn ? 'Editor font size reset to default (16px)' : '正文字号已恢复默认 (16px)',
+        );
         return;
       }
       const cur = parsePx(ctx.styles.getToken('--looma-font-size-editor'), 16);
@@ -138,6 +178,7 @@ export const plugin: IPlugin = {
           title: '切换指定主题预设',
           category: '外观',
           allowExternalDeepLink: true,
+          hiddenInPalette: true,
         },
         (themeArg?: unknown) => {
           const targetId =
@@ -147,8 +188,13 @@ export const plugin: IPlugin = {
                 ? String((themeArg as { id: unknown }).id)
                 : DEFAULT_THEME_ID;
           if (ctx.styles.setActiveTheme(targetId)) {
+            const isEn = ctx.i18n.getLocale().startsWith('en');
             const p = ctx.styles.getThemePresets().find((item) => item.id === targetId);
-            ctx.notifications.notify('info', `已切换主题：${p?.name ?? targetId}`);
+            const label = formatThemeDisplayName(p, targetId, isEn);
+            ctx.notifications.notify(
+              'info',
+              isEn ? `Switched theme: ${label}` : `已切换主题：${label}`,
+            );
           }
         },
         manifest.id,
@@ -171,8 +217,10 @@ export const plugin: IPlugin = {
           const nextMode = order[(order.indexOf(cur?.mode ?? 'light') + 1) % order.length]!;
           const nextId = `${paletteId}.${nextMode}`;
           if (ctx.styles.setActiveTheme(nextId)) {
+            const isEn = ctx.i18n.getLocale().startsWith('en');
             const p = ctx.styles.getThemePresets().find((item) => item.id === nextId);
-            ctx.notifications.notify('info', `已切换至 ${p?.name ?? nextId}`);
+            const label = formatThemeDisplayName(p, nextId, isEn);
+            ctx.notifications.notify('info', isEn ? `Switched to ${label}` : `已切换至 ${label}`);
           }
         },
         manifest.id,
@@ -186,6 +234,7 @@ export const plugin: IPlugin = {
           title: '切换配色色系（6 套精选）',
           category: '外观',
           allowExternalDeepLink: true,
+          hiddenInPalette: true,
         },
         (paletteIdArg?: unknown) => {
           const paletteId = typeof paletteIdArg === 'string' ? paletteIdArg : 'obsidian-indigo';
@@ -255,7 +304,13 @@ export const plugin: IPlugin = {
           ctx.styles.resetUserOverrides();
           ctx.settings.setValue(manifest.id, 'customCss', '');
           applyCustomCss('');
-          ctx.notifications.notify('success', '已恢复主题默认外观与排版参数');
+          const isEn = ctx.i18n.getLocale().startsWith('en');
+          ctx.notifications.notify(
+            'success',
+            isEn
+              ? 'Restored default theme appearance and typography'
+              : '已恢复主题默认外观与排版参数',
+          );
         },
         manifest.id,
       ),
@@ -293,7 +348,7 @@ export const plugin: IPlugin = {
           },
           {
             key: 'token:--looma-font-size-editor',
-            label: '正文字号（支持 11px – 36px 超宽调节）',
+            label: '正文字号（11px – 36px）',
             description: '也可用 Ctrl+= / Ctrl+- / Ctrl+0 快捷缩放，或直接在右侧输入数字',
             kind: 'range',
             defaultValue: 16,
@@ -305,7 +360,7 @@ export const plugin: IPlugin = {
           },
           {
             key: 'token:--looma-font-size-ui',
-            label: '整体界面字号（支持 11px – 24px 全局缩放）',
+            label: '整体界面字号（11px – 24px）',
             description: '按比例实时缩放侧栏、标题栏、按钮、菜单与弹窗的全部文字与控件',
             kind: 'range',
             defaultValue: 14,

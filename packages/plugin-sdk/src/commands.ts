@@ -9,6 +9,8 @@ export interface CommandDescriptor {
   readonly icon?: string;
   /** F11: Explicit opt-in allowing `looma://cmd/<id>` external invocation. Defaults to false. */
   readonly allowExternalDeepLink?: boolean;
+  /** Hide internal / parameter-only commands from the user-facing Command Palette & Keybindings UI. */
+  readonly hiddenInPalette?: boolean;
 }
 
 export interface RegisteredCommand {

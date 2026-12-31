@@ -100,3 +100,21 @@
 
 - **`PIT-022` · `pnpm-lock.yaml` 同步与 Node 24 Actions**
   - **铁律**：增删 workspace 包或依赖后必须在提交前运行 `pnpm install --frozen-lockfile` 验证锁定文件；GitHub Actions 统一使用 Node 24 原生版本（`checkout@v7`、`setup-node@v7`、`pnpm/action-setup@v6`、`upload-artifact@v7`、`download-artifact@v8`）。
+
+- **`PIT-023` · 安全模式退出未回滚挂起插件 & 脏文档 `F5` 无确认覆盖**
+  - **根因**：`PluginManager.setSafeMode(false)` 仅翻回布尔位未恢复停用插件，关窗持久化或安全模式内误点开关会永久丢失 6 个非核心插件；`file.reload` 未检查 `doc.dirty` 直接重置内容与撤销栈。
+  - **铁律**：`PluginManager` 必须以 `suspendedBySafeMode` 实现 RAII 对称恢复，安全模式内禁写 `enabledMap`；`file.reload` 与侧栏移入回收站遇到 `dirty === true` 文档必须先弹二次确认框。
+  - **回归测试**：[tests/unit/v11-review-fixes.test.ts](../../tests/unit/v11-review-fixes.test.ts)、[tests/e2e/audit-regressions.spec.ts](../../tests/e2e/audit-regressions.spec.ts)
+
+- **`PIT-024` · `<input type="number">` 右键 `setSelectionRange` 异常 & 逐字钳制打断多位数输入**
+  - **根因**：浏览器规范禁止对 `type="number"` 调用 `setSelectionRange`；设置中心数字框在每次 `onChange` 立即强钳 `[min, max]` 导致输入 `2`→`20` 时第一步被改写成 `11`。
+  - **铁律**：`setNativeInputValue` 必须对不支持选区的输入类型跳过 `setSelectionRange`；数值输入框必须使用局部文本草稿态（`DraftNumberInput`），输入过程不改写草稿，在 `onBlur`/`Enter` 统一钳制提交。
+
+- **`PIT-025` · 弹窗打开时全局热键穿透 & 能力代理漏挡 `pin` / `shellHost` / `setActiveTheme`**
+  - **根因**：`KernelRoot` 全局捕获热键仅在弹窗态处理 `Escape` 后继续向下路由，导致 `Ctrl+F` / `Ctrl+P` 穿透弹窗；`capability-guard.ts` 未把 `services.pin`、`styles.setActiveTheme` 与 `shellHost` 纳入能力校验。
+  - **铁律**：`kernel.modals.getActiveModal()` 非空时屏蔽除 `Escape` 与开发者工具外的全局热键路由；`capability-guard.ts` 统一用 `guardServiceRegistration` 拦截 `pin` 并包装 `shellHost` 禁止外部插件熔断其他插件外壳。
+  - **回归测试**：[tests/unit/v11-review-fixes.test.ts](../../tests/unit/v11-review-fixes.test.ts)、[tests/e2e/audit-regressions.spec.ts](../../tests/e2e/audit-regressions.spec.ts)
+
+- **`PIT-026` · 外部非 Looma `.draw.svg` 被误判为空画板 & `SlotRegistry` 选区广播风暴**
+  - **根因**：`parseSketchFromSvg` 对无 `<metadata id="looma-sketch-data">` 的普通 `.draw.svg` 回退空画板，保存会覆盖用户原图；`SlotRegistry` 订阅 `contextKeys.onDidChange` 时无条件全槽广播。
+  - **铁律**：无元数据外部 `.draw.svg` 必须走安全只读 `<img>` 预览；`SlotRegistry` 仅对含 `when` 子句且可见签名实际变化的槽位发定向通知。

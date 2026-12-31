@@ -2,6 +2,43 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { Disposable, ISlotRegistry, LoomaMountHandle, SlotId } from '@looma/plugin-sdk';
 
 /**
+ * Format a normalized shortcut combo (e.g. `ctrl+shift+p` or `CmdOrCtrl+S`)
+ * into consistent Title-Case UI display (e.g. `Ctrl+Shift+P`, `Ctrl+S`, `F5`).
+ */
+export function formatShortcutDisplay(combo: string | undefined | null): string {
+  if (!combo) return '';
+  const trimmed = combo.trim();
+  if (!trimmed) return '';
+  return trimmed
+    .split('+')
+    .filter(Boolean)
+    .map((rawPart) => {
+      const lower = rawPart.trim().toLowerCase();
+      if (
+        lower === 'ctrl' ||
+        lower === 'control' ||
+        lower === 'cmdorctrl' ||
+        lower === 'commandorcontrol'
+      ) {
+        return 'Ctrl';
+      }
+      if (lower === 'cmd' || lower === 'command' || lower === 'meta') return 'Cmd';
+      if (lower === 'shift') return 'Shift';
+      if (lower === 'alt' || lower === 'option') return 'Alt';
+      if (lower === 'esc' || lower === 'escape') return 'Esc';
+      if (lower === 'space') return 'Space';
+      if (lower === 'delete' || lower === 'del') return 'Del';
+      if (lower === 'backspace') return 'Backspace';
+      if (lower === 'enter' || lower === 'return') return 'Enter';
+      if (lower === 'tab') return 'Tab';
+      if (/^f\d{1,2}$/.test(lower)) return lower.toUpperCase();
+      if (lower.length === 1) return lower.toUpperCase();
+      return lower.charAt(0).toUpperCase() + lower.slice(1);
+    })
+    .join('+');
+}
+
+/**
  * Lightweight React hook subscribing to any Looma SDK `onDidChange` source.
  * Keeps a stable subscription across re-renders unless `depKey` changes.
  */

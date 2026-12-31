@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   FolderPlus,
+  Lock,
   Pin,
   RefreshCw,
   ShieldAlert,
@@ -107,6 +108,12 @@ function PluginManagerModal({
   const [activeTab, setActiveTab] = useState<string>(initialTab || 'installed');
   const [filter, setFilter] = useState('');
   const [defaultPluginsDir, setDefaultPluginsDir] = useState<string>('');
+  const [pendingConfirm, setPendingConfirm] = useState<
+    | { readonly kind: 'uninstall'; readonly pluginId: string; readonly name: string }
+    | { readonly kind: 'remove-dir'; readonly dir: string }
+    | null
+  >(null);
+  const isEn = ctx.i18n.getLocale().startsWith('en');
 
   useEffect(() => {
     const desktop = ctx.services.tryGet(DesktopBridgeToken);
@@ -146,11 +153,24 @@ function PluginManagerModal({
         await pm.unregisterPlugin(info.manifest.id);
       }
     }
-    ctx.config.set('enabledMap', pm.getEnabledMap());
+    if (!pm.isSafeMode()) {
+      ctx.config.set('enabledMap', pm.getEnabledMap());
+    }
     ctx.notifications.notify(
       'info',
       `${tr('plugins.removedDir', '已移除外部插件目录：')}${dirToRemove}`,
     );
+  };
+
+  const executeUninstallPlugin = async (pluginId: string, name: string): Promise<void> => {
+    const desktop = ctx.services.tryGet(DesktopBridgeToken);
+    if (!desktop?.uninstallMarketplacePlugin) return;
+    await pm.unregisterPlugin(pluginId);
+    await desktop.uninstallMarketplacePlugin(pluginId);
+    if (!pm.isSafeMode()) {
+      ctx.config.set('enabledMap', pm.getEnabledMap());
+    }
+    ctx.notifications.notify('info', `${tr('plugins.uninstalled', '已卸载插件：')}${name}`);
   };
 
   const plugins = pm.listPlugins().filter((p) => {
@@ -346,6 +366,65 @@ function PluginManagerModal({
               );
             })()}
 
+          {/* Destructive Action In-Modal Confirmation Banner (P2-8) */}
+          {pendingConfirm && (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg px-3.5 py-2.5 text-xs"
+              style={{
+                background: 'rgba(220, 38, 38, 0.10)',
+                border: '1px solid rgba(220, 38, 38, 0.35)',
+                color: 'var(--looma-fg-primary)',
+              }}
+              data-looma-pm-confirm-dialog="true"
+            >
+              <span>
+                {pendingConfirm.kind === 'uninstall'
+                  ? isEn
+                    ? `Uninstall plugin "${pendingConfirm.name}" (${pendingConfirm.pluginId}) and remove its files from disk?`
+                    : `确定要卸载插件「${pendingConfirm.name}」（${pendingConfirm.pluginId}）并从磁盘移除其文件吗？`
+                  : isEn
+                    ? `Remove external plugin directory "${pendingConfirm.dir}" from Looma? (Disk files remain untouched)`
+                    : `确定要从 Looma 中移除外部插件目录「${pendingConfirm.dir}」吗？（不会删除磁盘原文件）`}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-looma-pm-confirm-cancel="true"
+                  onClick={() => setPendingConfirm(null)}
+                  className="rounded px-2.5 py-1 text-[11px] font-medium hover:bg-[var(--looma-bg-hover)]"
+                  style={{
+                    border: '1px solid var(--looma-border-strong)',
+                    color: 'var(--looma-fg-secondary)',
+                  }}
+                >
+                  {tr('dialog.cancel', '取消')}
+                </button>
+                <button
+                  type="button"
+                  data-looma-pm-confirm-yes="true"
+                  onClick={async () => {
+                    const target = pendingConfirm;
+                    setPendingConfirm(null);
+                    if (target.kind === 'uninstall') {
+                      await executeUninstallPlugin(target.pluginId, target.name);
+                    } else {
+                      await removeExternalDir(target.dir);
+                    }
+                  }}
+                  className="rounded px-2.5 py-1 text-[11px] font-medium"
+                  style={{
+                    background: 'var(--looma-danger, #DC2626)',
+                    color: '#FFFFFF',
+                  }}
+                >
+                  {pendingConfirm.kind === 'uninstall'
+                    ? tr('plugins.confirmUninstall', '确认卸载')
+                    : tr('plugins.confirmRemoveDir', '确认移除')}
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Saved Custom External Plugin Directories with One-Click Removal */}
           {savedExternalDirs.length > 0 && (
             <div
@@ -370,7 +449,7 @@ function PluginManagerModal({
                   </span>
                   <button
                     type="button"
-                    onClick={() => void removeExternalDir(dir)}
+                    onClick={() => setPendingConfirm({ kind: 'remove-dir', dir })}
                     className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[11px] hover:bg-[var(--looma-bg-hover)]"
                     style={{ color: 'var(--looma-danger, #DC2626)' }}
                   >
@@ -386,6 +465,9 @@ function PluginManagerModal({
             {plugins.map((info) => {
               const isActive = info.status === 'active';
               const isExternal = info.manifest.kind === 'external';
+              const isAllowedInSafeMode =
+                info.manifest.kind === 'builtin' && info.manifest.essentialInSafeMode !== false;
+              const blockedBySafeMode = safeMode && !isAllowedInSafeMode;
               // Pure UI default shell can now be disabled whenever another IWorkbenchShell is active!
               const isProtectedCore =
                 info.manifest.id === 'builtin.plugin-manager' ||
@@ -488,17 +570,29 @@ function PluginManagerModal({
                       {isExternal && (
                         <button
                           type="button"
-                          title="无需重启热重载外部插件 (F8)"
+                          disabled={blockedBySafeMode}
+                          title={
+                            blockedBySafeMode
+                              ? tr(
+                                  'plugins.safeModeBlockedHint',
+                                  '安全模式已开启，退出安全模式后恢复操作',
+                                )
+                              : tr('plugins.hotReloadTooltip', '无需重启热重载外部插件 (F8)')
+                          }
                           onClick={async () => {
                             const ok = await pm.reloadExternalPlugin(info.manifest.id);
                             ctx.notifications.notify(
                               ok ? 'success' : 'error',
                               ok
-                                ? `已热重载外部插件：${info.manifest.name}`
-                                : `热重载失败：${pm.getPluginInfo(info.manifest.id)?.error ?? '未知错误'}`,
+                                ? isEn
+                                  ? `Hot-reloaded external plugin: ${info.manifest.name}`
+                                  : `已热重载外部插件：${info.manifest.name}`
+                                : isEn
+                                  ? `Hot-reload failed: ${pm.getPluginInfo(info.manifest.id)?.error ?? 'Unknown error'}`
+                                  : `热重载失败：${pm.getPluginInfo(info.manifest.id)?.error ?? '未知错误'}`,
                             );
                           }}
-                          className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] hover:bg-[var(--looma-bg-hover)]"
+                          className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] hover:bg-[var(--looma-bg-hover)] disabled:cursor-not-allowed disabled:opacity-40"
                           style={{
                             color: 'var(--looma-accent)',
                             border: '1px solid var(--looma-border-subtle)',
@@ -515,17 +609,13 @@ function PluginManagerModal({
                           <button
                             type="button"
                             data-looma-pm-uninstall={info.manifest.id}
-                            onClick={async () => {
-                              const desktop = ctx.services.tryGet(DesktopBridgeToken);
-                              if (!desktop?.uninstallMarketplacePlugin) return;
-                              await pm.unregisterPlugin(info.manifest.id);
-                              await desktop.uninstallMarketplacePlugin(info.manifest.id);
-                              ctx.config.set('enabledMap', pm.getEnabledMap());
-                              ctx.notifications.notify(
-                                'info',
-                                `${tr('plugins.uninstalled', '已卸载插件：')}${info.manifest.name}`,
-                              );
-                            }}
+                            onClick={() =>
+                              setPendingConfirm({
+                                kind: 'uninstall',
+                                pluginId: info.manifest.id,
+                                name: info.manifest.name,
+                              })
+                            }
                             className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] hover:bg-[var(--looma-bg-hover)]"
                             style={{
                               color: 'var(--looma-danger, #DC2626)',
@@ -538,16 +628,32 @@ function PluginManagerModal({
 
                       <button
                         type="button"
-                        disabled={isProtectedCore && isActive}
+                        disabled={(isProtectedCore && isActive) || blockedBySafeMode}
+                        title={
+                          blockedBySafeMode
+                            ? tr(
+                                'plugins.safeModeBlockedHint',
+                                '安全模式仅保留核心内置插件，退出安全模式后将自动恢复',
+                              )
+                            : isProtectedCore && isActive
+                              ? tr(
+                                  'plugins.coreLockedHint',
+                                  '核心必需插件不可停用（默认外壳在启用其他整壳插件后可停用）',
+                                )
+                              : undefined
+                        }
                         onClick={async () => {
+                          if (blockedBySafeMode) return;
                           if (isActive) {
                             await pm.deactivate(info.manifest.id);
                           } else {
                             await pm.activate(info.manifest.id);
                           }
-                          ctx.config.set('enabledMap', pm.getEnabledMap());
+                          if (!pm.isSafeMode()) {
+                            ctx.config.set('enabledMap', pm.getEnabledMap());
+                          }
                         }}
-                        className="rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors disabled:opacity-45"
+                        className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45"
                         style={{
                           background: isActive
                             ? 'var(--looma-accent-soft)'
@@ -556,7 +662,12 @@ function PluginManagerModal({
                           border: '1px solid var(--looma-border-subtle)',
                         }}
                       >
-                        {isActive ? tr('plugins.enabled', '已启用') : tr('plugins.enable', '启用')}
+                        {isProtectedCore && isActive && <Lock size={10} />}
+                        {blockedBySafeMode
+                          ? tr('plugins.safeModeSuspended', '安全模式暂停')
+                          : isActive
+                            ? tr('plugins.enabled', '已启用')
+                            : tr('plugins.enable', '启用')}
                       </button>
                     </div>
                   </div>
@@ -672,9 +783,14 @@ export const plugin: IPlugin = {
             );
             pm.reportPluginFault(item.manifest.id, err);
           }
-          ctx.notifications.notify('error', `加载外部插件 "${item.manifest.id}" 失败`, {
-            detail: msg,
-          });
+          const isEnBoot = ctx.i18n.getLocale().startsWith('en');
+          ctx.notifications.notify(
+            'error',
+            isEnBoot
+              ? `Failed to load external plugin "${item.manifest.id}"`
+              : `加载外部插件 "${item.manifest.id}" 失败`,
+            { detail: msg },
+          );
         }
       }
 
@@ -771,12 +887,18 @@ export const plugin: IPlugin = {
             persistDir: opts.persistDir !== false,
           });
           if (!opts.silent) {
+            const isEnNow = ctx.i18n.getLocale().startsWith('en');
             if (count > 0) {
-              ctx.notifications.notify('success', `成功加载 ${count} 个外部插件`);
+              ctx.notifications.notify(
+                'success',
+                isEnNow ? `Loaded ${count} external plugin(s)` : `成功加载 ${count} 个外部插件`,
+              );
             } else {
               ctx.notifications.notify(
                 'warning',
-                '该目录下未发现包含 manifest.json 的有效 Looma 插件',
+                isEnNow
+                  ? 'No valid Looma plugin with manifest.json found in this folder'
+                  : '该目录下未发现包含 manifest.json 的有效 Looma 插件',
               );
             }
           }

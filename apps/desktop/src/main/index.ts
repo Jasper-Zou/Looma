@@ -275,7 +275,12 @@ interface WindowBoundsState {
   x?: number;
   y?: number;
   maximized?: boolean;
+  backgroundColor?: string;
+  themeMode?: 'light' | 'dark' | 'eyecare';
 }
+
+let lastThemeBackground = '#FAFAFB';
+let lastThemeMode: 'light' | 'dark' | 'eyecare' = 'light';
 
 function isRectVisibleOnAnyDisplay(rect: {
   x: number;
@@ -315,12 +320,22 @@ function loadWindowState(): WindowBoundsState {
       x = undefined;
       y = undefined;
     }
+    const backgroundColor =
+      typeof parsed.backgroundColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsed.backgroundColor)
+        ? parsed.backgroundColor
+        : undefined;
+    const themeMode =
+      parsed.themeMode === 'light' || parsed.themeMode === 'dark' || parsed.themeMode === 'eyecare'
+        ? parsed.themeMode
+        : undefined;
     return {
       width,
       height,
       x,
       y,
       maximized: Boolean(parsed.maximized),
+      backgroundColor,
+      themeMode,
     };
   } catch {
     return { width: 1320, height: 840 };
@@ -338,6 +353,8 @@ function saveWindowState(): void {
       x: bounds.x,
       y: bounds.y,
       maximized: mainWindow.isMaximized(),
+      backgroundColor: lastThemeBackground,
+      themeMode: lastThemeMode,
     };
     fs.writeFileSync(WINDOW_STATE_FILE, JSON.stringify(state, null, 2), 'utf8');
   } catch {
@@ -397,6 +414,9 @@ function createMainWindow(): void {
   const winState = loadWindowState();
   const isMac = process.platform === 'darwin';
   const windowIcon = resolveWindowIcon();
+  if (winState.backgroundColor) lastThemeBackground = winState.backgroundColor;
+  if (winState.themeMode) lastThemeMode = winState.themeMode;
+  nativeTheme.themeSource = lastThemeMode === 'dark' ? 'dark' : 'light';
 
   mainWindow = new BrowserWindow({
     width: winState.width,
@@ -407,7 +427,7 @@ function createMainWindow(): void {
     minHeight: 540,
     show: false,
     title: 'Looma',
-    backgroundColor: '#FAFAFB',
+    backgroundColor: lastThemeBackground,
     icon: windowIcon,
     titleBarStyle: isMac ? 'hiddenInset' : 'hidden',
     autoHideMenuBar: true,
@@ -566,10 +586,19 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     'win:sync-native-theme',
     (_e, mode: 'light' | 'dark' | 'eyecare', backgroundColor: string) => {
-      nativeTheme.themeSource = mode === 'dark' ? 'dark' : 'light';
-      if (mainWindow && !mainWindow.isDestroyed() && /^#[0-9a-fA-F]{6}$/.test(backgroundColor)) {
-        mainWindow.setBackgroundColor(backgroundColor);
+      const validMode = mode === 'light' || mode === 'dark' || mode === 'eyecare' ? mode : 'light';
+      const validBg = /^#[0-9a-fA-F]{6}$/.test(backgroundColor) ? backgroundColor : null;
+      const changed =
+        validMode !== lastThemeMode || (validBg !== null && validBg !== lastThemeBackground);
+      lastThemeMode = validMode;
+      nativeTheme.themeSource = validMode === 'dark' ? 'dark' : 'light';
+      if (validBg) {
+        lastThemeBackground = validBg;
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.setBackgroundColor(validBg);
+        }
       }
+      if (changed) saveWindowState();
     },
   );
 

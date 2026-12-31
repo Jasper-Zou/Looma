@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Replace, X } from 'lucide-react';
 import {
   assertSafeRegexPattern,
+  ContextMenuServiceToken,
+  ModalHostToken,
   type IPlugin,
   type PluginContext,
   type PluginManifest,
@@ -107,6 +109,7 @@ interface FindBarController {
   open: boolean;
   showReplace: boolean;
   focusSeq: number;
+  prefillQuery?: string;
   listeners: Set<() => void>;
   notify(): void;
 }
@@ -128,20 +131,21 @@ function FindReplaceBar({
     };
   }, [state]);
 
+  // P2-7: Only subscribe to document changes while the Find bar is actually open!
   useEffect(() => {
-    if (state.open && inputRef.current) {
-      inputRef.current.focus();
-      inputRef.current.select();
-    }
-  }, [state.open, state.focusSeq]);
+    if (!state.open) return;
+    const sub = ctx.documents.onDidChange(() => setTick((t) => t + 1));
+    return () => sub.dispose();
+  }, [ctx, state.open]);
 
-  useLoomaRevision((cb) => ctx.documents.onDidChange(cb));
   useLoomaRevision((cb) => ctx.i18n.onDidChange(cb));
+  const isEn = ctx.i18n.getLocale().startsWith('en');
   const tr = (key: string, fallback: string): string => {
     const val = ctx.i18n.t(key);
     return val === key ? fallback : val;
   };
   const doc = ctx.documents.getActiveDocument();
+  const isReading = doc?.viewMode === 'reading';
 
   const [query, setQuery] = useState('');
   const [replacement, setReplacement] = useState('');
@@ -150,6 +154,54 @@ function FindReplaceBar({
   const [regex, setRegex] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const hadHighlightsRef = useRef(false);
+
+  // P1-10: Prefill current single-line selection & focus/select input when Find opens
+  useEffect(() => {
+    if (!state.open) return;
+    if (typeof state.prefillQuery === 'string' && state.prefillQuery.length > 0) {
+      setQuery(state.prefillQuery);
+      setActiveIndex(0);
+      state.prefillQuery = undefined;
+    }
+    requestAnimationFrame(() => {
+      if (inputRef.current) {
+        inputRef.current.focus();
+        inputRef.current.select();
+      }
+    });
+  }, [state.open, state.focusSeq]);
+
+  const close = (): void => {
+    state.open = false;
+    state.notify();
+    if (ctx.commands.has('editor.setSearchHighlights')) {
+      void ctx.commands.execute('editor.setSearchHighlights', [], undefined);
+    }
+    // P1-10: Return keyboard focus straight back to the editor when closing Find bar
+    if (ctx.commands.has('editor.focus')) {
+      requestAnimationFrame(() => {
+        void ctx.commands.execute('editor.focus');
+      });
+    }
+  };
+
+  // P1-10: Allow pressing Escape even when focus has returned to the editor to dismiss Find bar,
+  // while yielding to higher-priority transient popups (Modal, ContextMenu, Slash menu).
+  useEffect(() => {
+    if (!state.open) return;
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      const modalOpen = Boolean(ctx.services.tryGet(ModalHostToken)?.getActiveModal());
+      const menuOpen = Boolean(ctx.services.tryGet(ContextMenuServiceToken)?.getActiveSession());
+      const slashOpen = Boolean(ctx.contextKeys.get('slashMenuOpen'));
+      if (modalOpen || menuOpen || slashOpen) return;
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [ctx, state.open]);
 
   const { matches, error } = useMemo(
     () =>
@@ -188,15 +240,8 @@ function FindReplaceBar({
 
   if (!state.open || !doc) return null;
 
-  const close = (): void => {
-    state.open = false;
-    state.notify();
-    if (ctx.commands.has('editor.setSearchHighlights')) {
-      void ctx.commands.execute('editor.setSearchHighlights', [], undefined);
-    }
-  };
-
   const replaceCurrent = (): void => {
+    if (isReading) return;
     const target = matches[safeIdx];
     if (!target) return;
     const opts = { caseSensitive, wholeWord, regex };
@@ -214,7 +259,7 @@ function FindReplaceBar({
   };
 
   const replaceAll = (): void => {
-    if (matches.length === 0) return;
+    if (isReading || matches.length === 0) return;
     ctx.docExtensions.dispatchTransaction({
       docId: doc.id,
       changes: matches.map((m) => ({
@@ -229,7 +274,10 @@ function FindReplaceBar({
       origin: 'plugin:builtin.find-replace',
       addToHistory: true,
     });
-    ctx.notifications.notify('success', `已替换 ${matches.length} 处匹配`);
+    ctx.notifications.notify(
+      'success',
+      isEn ? `Replaced ${matches.length} occurrence(s)` : `已替换 ${matches.length} 处匹配`,
+    );
   };
 
   return (
@@ -271,17 +319,22 @@ function FindReplaceBar({
         {[
           {
             label: 'Aa',
-            title: '区分大小写',
+            title: tr('find.caseSensitive', '区分大小写'),
             active: caseSensitive,
             toggle: () => setCaseSensitive((v) => !v),
           },
           {
             label: 'W',
-            title: '全词匹配',
+            title: tr('find.wholeWord', '全词匹配'),
             active: wholeWord,
             toggle: () => setWholeWord((v) => !v),
           },
-          { label: '.*', title: '正则表达式', active: regex, toggle: () => setRegex((v) => !v) },
+          {
+            label: '.*',
+            title: tr('find.regex', '正则表达式'),
+            active: regex,
+            toggle: () => setRegex((v) => !v),
+          },
         ].map((opt) => (
           <button
             key={opt.label}
@@ -311,7 +364,7 @@ function FindReplaceBar({
 
         <button
           type="button"
-          title="上一个 (Shift+Enter)"
+          title={tr('find.prev', '上一个 (Shift+Enter)')}
           onClick={() =>
             matches.length && setActiveIndex((i) => (i - 1 + matches.length) % matches.length)
           }
@@ -321,33 +374,39 @@ function FindReplaceBar({
         </button>
         <button
           type="button"
-          title="下一个 (Enter)"
+          title={tr('find.next', '下一个 (Enter)')}
           onClick={() => matches.length && setActiveIndex((i) => (i + 1) % matches.length)}
           className="rounded p-1 hover:bg-[var(--looma-bg-hover)]"
         >
           <ChevronDown size={13} />
         </button>
-        <button
-          type="button"
-          title="展开 / 收起替换"
-          onClick={() => {
-            state.showReplace = !state.showReplace;
-            state.notify();
-          }}
-          className="rounded p-1 hover:bg-[var(--looma-bg-hover)]"
-          style={{ color: state.showReplace ? 'var(--looma-accent)' : undefined }}
-        >
-          <Replace size={13} />
-        </button>
+        {!isReading && (
+          <button
+            type="button"
+            title={tr('find.toggleReplace', '展开 / 收起替换')}
+            onClick={() => {
+              state.showReplace = !state.showReplace;
+              state.notify();
+            }}
+            className="rounded p-1 hover:bg-[var(--looma-bg-hover)]"
+            style={{ color: state.showReplace ? 'var(--looma-accent)' : undefined }}
+          >
+            <Replace size={13} />
+          </button>
+        )}
       </div>
 
-      {state.showReplace && (
-        <div className="flex items-center gap-1">
+      {state.showReplace && !isReading && (
+        <div className="flex items-center gap-1" data-looma-replace-controls="true">
           <input
             value={replacement}
             onChange={(e) => setReplacement(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Escape') close();
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                close();
+              }
               if (e.key === 'Enter') replaceCurrent();
             }}
             placeholder={tr('replace.placeholder', '替换为…')}
@@ -386,7 +445,7 @@ function FindReplaceBar({
       <button
         type="button"
         onClick={close}
-        title="关闭查找 (Esc)"
+        title={tr('find.close', '关闭查找 (Esc)')}
         className="ml-auto rounded p-1 hover:bg-[var(--looma-bg-hover)]"
         style={{ color: 'var(--looma-fg-muted)' }}
       >
@@ -418,6 +477,22 @@ export const plugin: IPlugin = {
       }),
     );
 
+    const captureSelectedPrefill = (): string | undefined => {
+      const active = ctx.documents.getActiveDocument();
+      if (!active) return undefined;
+      if (active.viewMode === 'reading') {
+        const domSel = (window.getSelection()?.toString() ?? '').trim();
+        if (domSel.length > 0 && domSel.length <= 120 && !domSel.includes('\n')) return domSel;
+        return undefined;
+      }
+      const from = Math.min(active.selectionAnchor, active.selectionHead);
+      const to = Math.max(active.selectionAnchor, active.selectionHead);
+      if (to <= from || to - from > 120) return undefined;
+      const slice = active.content.slice(from, to);
+      if (!slice || slice.includes('\n') || slice.includes('\r')) return undefined;
+      return slice;
+    };
+
     ctx.subscriptions.add(
       ctx.commands.register(
         {
@@ -428,6 +503,7 @@ export const plugin: IPlugin = {
           defaultKeybinding: 'CmdOrCtrl+F',
         },
         () => {
+          state.prefillQuery = captureSelectedPrefill();
           state.open = true;
           state.showReplace = false;
           state.focusSeq++;
@@ -449,10 +525,13 @@ export const plugin: IPlugin = {
           id: 'edit.replace',
           title: '在当前文档中查找并替换',
           category: '编辑',
-          when: 'hasActiveDoc',
+          when: 'hasActiveDoc && viewMode != "reading"',
           defaultKeybinding: 'CmdOrCtrl+H',
         },
         () => {
+          const active = ctx.documents.getActiveDocument();
+          if (active?.viewMode === 'reading') return;
+          state.prefillQuery = captureSelectedPrefill();
           state.open = true;
           state.showReplace = true;
           state.focusSeq++;
@@ -463,7 +542,7 @@ export const plugin: IPlugin = {
     );
     ctx.subscriptions.add(
       ctx.keybindings.registerDefault('edit.replace', 'CmdOrCtrl+H', {
-        when: 'hasActiveDoc',
+        when: 'hasActiveDoc && viewMode != "reading"',
         pluginId: manifest.id,
       }),
     );

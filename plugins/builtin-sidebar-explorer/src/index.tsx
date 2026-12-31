@@ -19,6 +19,7 @@ import {
 import {
   DesktopBridgeToken,
   extractHeadings,
+  ModalHostToken,
   normalizePathKey,
   toDisposable,
   VfsServiceToken,
@@ -31,7 +32,7 @@ import {
   type VfsSearchHit,
   type VfsTreeNode,
 } from '@looma/plugin-sdk';
-import { useLoomaRevision } from '@looma/ui-kit';
+import { formatShortcutDisplay, useLoomaRevision } from '@looma/ui-kit';
 
 export const manifest: PluginManifest = {
   id: 'builtin.sidebar-explorer',
@@ -99,9 +100,10 @@ class WorkspaceServiceImpl implements IWorkspaceService {
       this.notify();
       void this.syncWorkspaceIndex(scan.children);
     } catch (err) {
+      const isEn = this.ctx.i18n.getLocale().startsWith('en');
       this.ctx.notifications.notify(
         'error',
-        `扫描文件夹失败：${err instanceof Error ? err.message : String(err)}`,
+        `${isEn ? 'Failed to scan folder: ' : '扫描文件夹失败：'}${err instanceof Error ? err.message : String(err)}`,
       );
     }
   }
@@ -237,10 +239,80 @@ function SidebarExplorerView({
   readonly workspace: WorkspaceServiceImpl;
   readonly controllerRef: React.MutableRefObject<SidebarController | null>;
 }): React.ReactElement {
-  useLoomaRevision((cb) => ctx.documents.onDidChange(cb));
+  // P2-7: Selective document subscription so normal typing NEVER re-renders the entire file tree!
+  const getMetaSig = (): string => {
+    const active = ctx.documents.getActiveDocument();
+    const list = ctx.documents
+      .listDocuments()
+      .map((d) => `${d.id}:${d.name}:${d.dirty ? 1 : 0}:${d.filePath ?? ''}`)
+      .join('|');
+    return `${active?.id ?? ''}#${list}`;
+  };
+  const [, setDocMetaSig] = useState(getMetaSig);
+  const [headings, setHeadings] = useState<ReturnType<typeof extractHeadings>>(() => {
+    const active = ctx.documents.getActiveDocument();
+    return active ? extractHeadings(active.content) : [];
+  });
+
+  useEffect(() => {
+    let prevMetaSig = getMetaSig();
+    let prevDocId = ctx.documents.getActiveDocument()?.id ?? null;
+    let prevHeadingsSig = headings.map((h) => `${h.level}:${h.line}:${h.text}`).join('\0');
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const refreshHeadings = (): void => {
+      const active = ctx.documents.getActiveDocument();
+      const next = active ? extractHeadings(active.content) : [];
+      const nextSig = next.map((h) => `${h.level}:${h.line}:${h.text}`).join('\0');
+      if (nextSig !== prevHeadingsSig) {
+        prevHeadingsSig = nextSig;
+        setHeadings(next);
+      }
+    };
+
+    const sub = ctx.documents.onDidChange(() => {
+      const nextMetaSig = getMetaSig();
+      if (nextMetaSig !== prevMetaSig) {
+        prevMetaSig = nextMetaSig;
+        setDocMetaSig(nextMetaSig);
+      }
+      const nextDocId = ctx.documents.getActiveDocument()?.id ?? null;
+      if (nextDocId !== prevDocId) {
+        prevDocId = nextDocId;
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        refreshHeadings();
+        return;
+      }
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        refreshHeadings();
+      }, 140);
+    });
+    return () => {
+      sub.dispose();
+      if (timer) clearTimeout(timer);
+    };
+  }, [ctx]);
+
   useLoomaRevision((cb) => workspace.onDidChange(cb));
   useLoomaRevision((cb) => ctx.layout.onDidChange(cb));
   useLoomaRevision((cb) => ctx.i18n.onDidChange(cb));
+  useLoomaRevision((cb) => ctx.keybindings.onDidChange(cb));
+
+  const isEn = ctx.i18n.getLocale().startsWith('en');
+  const tr = (key: string, fallback: string): string => {
+    const val = ctx.i18n.t(key);
+    return val === key ? fallback : val;
+  };
+  const tipWithKey = (cmdId: string, key: string, fallback: string): string => {
+    const label = tr(key, fallback);
+    const combo = formatShortcutDisplay(ctx.keybindings.getEffectiveCombo(cmdId));
+    return combo ? `${label} (${combo})` : label;
+  };
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const searchSeqRef = useRef(0);
@@ -273,34 +345,6 @@ function SidebarExplorerView({
   const displayedTree = useMemo(
     () => (showSearch && !fullTextMode ? filterTreeNodes(rawTree, searchQuery) : rawTree),
     [rawTree, showSearch, fullTextMode, searchQuery],
-  );
-
-  const [debouncedOutlineSource, setDebouncedOutlineSource] = useState<{
-    docId: string | null;
-    content: string;
-  }>(() => ({
-    docId: activeDoc?.id ?? null,
-    content: activeDoc?.content ?? '',
-  }));
-
-  useEffect(() => {
-    const nextId = activeDoc?.id ?? null;
-    const nextContent = activeDoc?.content ?? '';
-    // Switching documents updates outline immediately; typing in the same document debounces 140ms
-    if (debouncedOutlineSource.docId !== nextId) {
-      setDebouncedOutlineSource({ docId: nextId, content: nextContent });
-      return;
-    }
-    if (debouncedOutlineSource.content === nextContent) return;
-    const t = setTimeout(() => {
-      setDebouncedOutlineSource({ docId: nextId, content: nextContent });
-    }, 140);
-    return () => clearTimeout(t);
-  }, [activeDoc?.id, activeDoc?.content]);
-
-  const headings = useMemo(
-    () => (debouncedOutlineSource.docId ? extractHeadings(debouncedOutlineSource.content) : []),
-    [debouncedOutlineSource.docId, debouncedOutlineSource.content],
   );
 
   const visibleHeadings = useMemo(
@@ -394,7 +438,7 @@ function SidebarExplorerView({
     } catch (err) {
       ctx.notifications.notify(
         'error',
-        `新建文件失败：${err instanceof Error ? err.message : String(err)}`,
+        `${isEn ? 'Failed to create file: ' : '新建文件失败：'}${err instanceof Error ? err.message : String(err)}`,
       );
     }
   };
@@ -411,7 +455,7 @@ function SidebarExplorerView({
     } catch (err) {
       ctx.notifications.notify(
         'error',
-        `新建文件夹失败：${err instanceof Error ? err.message : String(err)}`,
+        `${isEn ? 'Failed to create folder: ' : '新建文件夹失败：'}${err instanceof Error ? err.message : String(err)}`,
       );
     }
   };
@@ -443,17 +487,101 @@ function SidebarExplorerView({
     } catch (err) {
       ctx.notifications.notify(
         'error',
-        `重命名失败：${err instanceof Error ? err.message : String(err)}`,
+        `${isEn ? 'Failed to rename: ' : '重命名失败：'}${err instanceof Error ? err.message : String(err)}`,
       );
     }
+  };
+
+  const confirmTrashWithDirtyDocs = (
+    label: string,
+    dirtyNames: ReadonlyArray<string>,
+  ): Promise<boolean> => {
+    const modalHost = ctx.services.tryGet(ModalHostToken);
+    if (!modalHost) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (ok: boolean): void => {
+        if (settled) return;
+        settled = true;
+        modalHost.close('modal.trash-dirty-confirm');
+        resolve(ok);
+      };
+      const sub = modalHost.onDidChange((active) => {
+        if (!active || active.id !== 'modal.trash-dirty-confirm') {
+          sub.dispose();
+          if (!settled) {
+            settled = true;
+            resolve(false);
+          }
+        }
+      });
+      const listStr = dirtyNames
+        .map((n) => (isEn ? `"${n}"` : `「${n}」`))
+        .join(isEn ? ', ' : '、');
+      modalHost.open({
+        id: 'modal.trash-dirty-confirm',
+        title: tr('dialog.trashDirtyTitle', '存在未保存修改，确认移入回收站？'),
+        width: 'sm',
+        render: () => (
+          <div className="flex flex-col gap-4 p-4 text-sm" data-looma-trash-dirty-dialog="true">
+            <p style={{ color: 'var(--looma-fg-secondary)' }}>
+              {isEn
+                ? `Moving "${label}" to Trash will close and discard unsaved changes in: ${listStr}.`
+                : `将「${label}」移入回收站会关闭并丢失以下文档尚未保存的修改：${listStr}。`}
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                data-looma-trash-dirty-cancel="true"
+                onClick={() => finish(false)}
+                className="rounded-lg px-3 py-1.5 text-xs font-medium hover:bg-[var(--looma-bg-hover)]"
+                style={{
+                  border: '1px solid var(--looma-border-strong)',
+                  color: 'var(--looma-fg-secondary)',
+                }}
+              >
+                {tr('dialog.cancel', '取消')}
+              </button>
+              <button
+                type="button"
+                data-looma-trash-dirty-confirm="true"
+                onClick={() => finish(true)}
+                className="rounded-lg px-3.5 py-1.5 text-xs font-medium"
+                style={{
+                  background: 'rgba(220, 38, 38, 0.14)',
+                  color: 'var(--looma-danger, #DC2626)',
+                  border: '1px solid rgba(220, 38, 38, 0.35)',
+                }}
+              >
+                {tr('dialog.trashDirtyConfirm', '放弃修改并移入回收站')}
+              </button>
+            </div>
+          </div>
+        ),
+      });
+    });
   };
 
   const trashItem = async (targetPath: string, label: string): Promise<void> => {
     const vfs = ctx.services.tryGet(VfsServiceToken);
     if (!vfs) return;
+    // P2-8: Guard unsaved dirty documents matching the target file or residing under a target folder
+    const targetNorm = normPath(targetPath);
+    const affectedDirty = ctx.documents.listDocuments().filter((d) => {
+      if (!d.dirty || !d.filePath) return false;
+      const dn = normPath(d.filePath);
+      return dn === targetNorm || dn.startsWith(targetNorm + '/');
+    });
+    if (affectedDirty.length > 0) {
+      const confirmed = await confirmTrashWithDirtyDocs(
+        label,
+        affectedDirty.map((d) => d.name),
+      );
+      if (!confirmed) return;
+    }
+
     try {
       const res = await vfs.trash(targetPath);
-      const targetNorm = normPath(targetPath);
       for (const d of ctx.documents.listDocuments()) {
         const dn = normPath(d.filePath);
         if (dn === targetNorm || (res.isDir && dn.startsWith(targetNorm + '/'))) {
@@ -462,11 +590,14 @@ function SidebarExplorerView({
       }
       pruneIndexUnder(targetPath, res.isDir);
       await workspace.refresh();
-      ctx.notifications.notify('info', `已移入回收站：${label}`);
+      ctx.notifications.notify(
+        'info',
+        isEn ? `Moved to Trash: ${label}` : `已移入回收站：${label}`,
+      );
     } catch (err) {
       ctx.notifications.notify(
         'error',
-        `删除失败：${err instanceof Error ? err.message : String(err)}`,
+        `${isEn ? 'Failed to delete: ' : '删除失败：'}${err instanceof Error ? err.message : String(err)}`,
       );
     }
   };
@@ -481,12 +612,13 @@ function SidebarExplorerView({
         ctx.documents.updatePathPrefix(res.oldPath, res.newPath, res.isDir);
         setExpandedDirs((prev) => new Set(prev).add(destDir));
         await workspace.refresh();
-        ctx.notifications.notify('success', `已移动至 ${destDir.split(/[\\/]/).pop()}`);
+        const destName = destDir.split(/[\\/]/).pop() ?? destDir;
+        ctx.notifications.notify('success', isEn ? `Moved to ${destName}` : `已移动至 ${destName}`);
       }
     } catch (err) {
       ctx.notifications.notify(
         'error',
-        `移动失败：${err instanceof Error ? err.message : String(err)}`,
+        `${isEn ? 'Failed to move: ' : '移动失败：'}${err instanceof Error ? err.message : String(err)}`,
       );
     }
   };
@@ -515,7 +647,7 @@ function SidebarExplorerView({
             setSearchHits([]);
             ctx.notifications.notify(
               'warning',
-              `全文搜索失败：${err instanceof Error ? err.message : String(err)}`,
+              `${isEn ? 'Full-text search failed: ' : '全文搜索失败：'}${err instanceof Error ? err.message : String(err)}`,
             );
           }
         }
@@ -676,7 +808,7 @@ function SidebarExplorerView({
                 {isDir && (
                   <button
                     type="button"
-                    title="在此文件夹下新建文档"
+                    title={tr('sidebar.newFileHere', '在此文件夹下新建文档')}
                     onClick={() => void createFileIn(node.path)}
                     className="rounded p-1 hover:bg-[var(--looma-bg-hover)]"
                     style={{ color: 'var(--looma-fg-muted)' }}
@@ -686,7 +818,7 @@ function SidebarExplorerView({
                 )}
                 <button
                   type="button"
-                  title="重命名 (F2)"
+                  title={tr('sidebar.renameHint', '重命名 (F2)')}
                   onClick={() => {
                     setRenamingPath(node.path);
                     setRenameDraft(node.name);
@@ -698,7 +830,7 @@ function SidebarExplorerView({
                 </button>
                 <button
                   type="button"
-                  title="移入回收站 (Del)"
+                  title={tr('sidebar.trashHint', '移入回收站 (Del)')}
                   onClick={() => void trashItem(node.path, node.name)}
                   className="rounded p-1 hover:bg-[var(--looma-bg-hover)]"
                   style={{ color: 'var(--looma-fg-muted)' }}
@@ -748,7 +880,7 @@ function SidebarExplorerView({
               <>
                 <button
                   type="button"
-                  title="新建文档 (Ctrl+N)"
+                  title={tipWithKey('file.new', 'file.new', '新建文档')}
                   onClick={() => void ctx.commands.execute('file.new')}
                   className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
                 >
@@ -756,7 +888,7 @@ function SidebarExplorerView({
                 </button>
                 <button
                   type="button"
-                  title="打开文件 (Ctrl+O)"
+                  title={tipWithKey('file.open', 'file.open', '打开文件')}
                   onClick={() => void ctx.commands.execute('file.open')}
                   className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
                 >
@@ -823,7 +955,7 @@ function SidebarExplorerView({
                       )}
                       <button
                         type="button"
-                        title="关闭"
+                        title={tr('shell.winClose', '关闭')}
                         onClick={(e) => {
                           e.stopPropagation();
                           void ctx.commands.execute('file.close', doc.id);
@@ -887,7 +1019,7 @@ function SidebarExplorerView({
                   <>
                     <button
                       type="button"
-                      title="在工作区新建文档"
+                      title={tr('sidebar.newFileInWorkspace', '在工作区新建文档')}
                       onClick={() => void createFileIn(rootDir)}
                       className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
                     >
@@ -895,7 +1027,7 @@ function SidebarExplorerView({
                     </button>
                     <button
                       type="button"
-                      title="新建子文件夹"
+                      title={tr('sidebar.newSubfolder', '新建子文件夹')}
                       onClick={() => void createSubfolderIn(rootDir)}
                       className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
                     >
@@ -903,7 +1035,7 @@ function SidebarExplorerView({
                     </button>
                     <button
                       type="button"
-                      title="展开 / 隐藏过滤与全文检索"
+                      title={tr('sidebar.toggleSearch', '展开 / 隐藏过滤与全文检索')}
                       onClick={() => setShowSearch((v) => !v)}
                       className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
                       style={{ color: showSearch ? 'var(--looma-accent)' : undefined }}
@@ -912,7 +1044,7 @@ function SidebarExplorerView({
                     </button>
                     <button
                       type="button"
-                      title="定位当前打开的文件"
+                      title={tr('sidebar.locateActive', '定位当前打开的文件')}
                       onClick={locateActiveFile}
                       className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
                     >
@@ -920,7 +1052,7 @@ function SidebarExplorerView({
                     </button>
                     <button
                       type="button"
-                      title="刷新目录"
+                      title={tr('sidebar.refreshFolder', '刷新目录')}
                       onClick={() => void workspace.refresh()}
                       className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
                     >
@@ -930,7 +1062,7 @@ function SidebarExplorerView({
                 )}
                 <button
                   type="button"
-                  title="打开其他文件夹"
+                  title={tr('sidebar.openAnotherFolder', '打开其他文件夹')}
                   onClick={() => void ctx.commands.execute('workspace.openFolder')}
                   className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
                 >
@@ -961,7 +1093,7 @@ function SidebarExplorerView({
                   />
                   <button
                     type="button"
-                    title="切换文件名过滤 / 全文检索"
+                    title={tr('sidebar.toggleFullText', '切换文件名过滤 / 全文检索')}
                     onClick={() => {
                       const next = !fullTextMode;
                       setFullTextMode(next);
@@ -975,7 +1107,7 @@ function SidebarExplorerView({
                       border: '1px solid var(--looma-border-subtle)',
                     }}
                   >
-                    全文
+                    {tr('sidebar.fullTextBtn', '全文')}
                   </button>
                 </div>
               )}
@@ -1001,7 +1133,9 @@ function SidebarExplorerView({
               ) : showSearch && fullTextMode ? (
                 searchHits.length === 0 ? (
                   <div className="px-3 py-2 text-xs" style={{ color: 'var(--looma-fg-muted)' }}>
-                    {searchQuery.trim() ? '未找到匹配内容' : '输入关键词进行全文检索'}
+                    {searchQuery.trim()
+                      ? tr('sidebar.noSearchMatches', '未找到匹配内容')
+                      : tr('sidebar.searchTypeHint', '输入关键词进行全文检索')}
                   </div>
                 ) : (
                   <div className="flex flex-col gap-1">
@@ -1040,7 +1174,7 @@ function SidebarExplorerView({
                 )
               ) : displayedTree.length === 0 ? (
                 <div className="px-3 py-2 text-xs" style={{ color: 'var(--looma-fg-muted)' }}>
-                  暂无 Markdown 文档
+                  {tr('sidebar.noMarkdownFiles', '暂无 Markdown 文档')}
                 </div>
               ) : (
                 renderTreeNodes(displayedTree, 0)
@@ -1056,7 +1190,7 @@ function SidebarExplorerView({
           role="separator"
           aria-orientation="horizontal"
           onMouseDown={startVerticalSplitDrag}
-          title="拖动调节文件区与大纲区比例"
+          title={tr('sidebar.dragSplitHint', '拖动调节文件区与大纲区比例')}
           className="group my-1 flex h-2 shrink-0 cursor-row-resize items-center justify-center px-2"
         >
           <div
@@ -1084,7 +1218,11 @@ function SidebarExplorerView({
             headings.length > 0 ? (
               <button
                 type="button"
-                title={outlineFolded ? '展开全部层级大纲' : '折叠至一级大纲'}
+                title={
+                  outlineFolded
+                    ? tr('sidebar.outlineExpandAll', '展开全部层级大纲')
+                    : tr('sidebar.outlineFoldTop', '折叠至一级大纲')
+                }
                 onClick={() => setOutlineFolded((v) => !v)}
                 className="rounded p-1 hover:bg-[var(--looma-bg-active)]"
               >
@@ -1290,7 +1428,8 @@ export const plugin: IPlugin = {
         action: async (t) => {
           if (typeof t.path === 'string') {
             await writeClipboard(t.path);
-            ctx.notifications.notify('info', '已复制路径');
+            const isEn = ctx.i18n.getLocale().startsWith('en');
+            ctx.notifications.notify('info', isEn ? 'Copied path' : '已复制路径');
           }
         },
       }),
@@ -1317,7 +1456,11 @@ export const plugin: IPlugin = {
                 .replace(/\\/g, '/')
             : full;
           await writeClipboard(rel);
-          ctx.notifications.notify('info', `已复制相对路径：${rel}`);
+          const isEn = ctx.i18n.getLocale().startsWith('en');
+          ctx.notifications.notify(
+            'info',
+            isEn ? `Copied relative path: ${rel}` : `已复制相对路径：${rel}`,
+          );
         },
       }),
     );
@@ -1411,7 +1554,8 @@ export const plugin: IPlugin = {
         action: async (t) => {
           if (typeof t.filePath === 'string') {
             await writeClipboard(t.filePath);
-            ctx.notifications.notify('info', '已复制文件路径');
+            const isEn = ctx.i18n.getLocale().startsWith('en');
+            ctx.notifications.notify('info', isEn ? 'Copied file path' : '已复制文件路径');
           }
         },
       }),

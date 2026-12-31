@@ -27,6 +27,7 @@ const STROKE_WIDTHS = [2, 3.5, 5.5] as const;
 export interface SketchBoardOptions {
   readonly title: string;
   readonly initialSketch: SketchDocument;
+  readonly initialExternalSvg?: string | null;
   readonly fullHeight?: boolean;
   readonly locale?: string;
   readonly onSave: (sketch: SketchDocument, svgText: string) => Promise<void> | void;
@@ -35,10 +36,25 @@ export interface SketchBoardOptions {
 export interface SketchBoardHandle {
   readonly element: HTMLElement;
   loadSketch(sketch: SketchDocument): void;
+  showReadOnlyExternalSvg(rawSvg: string): void;
   getSketch(): SketchDocument;
   /** True once user has drawn, cleared, or undone locally (B-11: prevents late async load clobbering edits). */
   hasLocalEdits(): boolean;
   dispose(): void;
+}
+
+function toSafeSvgDataUrl(svgText: string): string {
+  const bytes = new TextEncoder().encode(svgText);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return `data:image/svg+xml;base64,${btoa(binary)}`;
+}
+
+function resolveDisplayStroke(color: string): string {
+  // Keep default dark-ink strokes crisp on dark themes while preserving `#1E293B` in exported SVG
+  return color.toUpperCase() === '#1E293B' ? 'var(--looma-fg-primary, #1E293B)' : color;
 }
 
 function createSvgEl<K extends keyof SVGElementTagNameMap>(
@@ -54,6 +70,7 @@ function createSvgEl<K extends keyof SVGElementTagNameMap>(
 
 function appendElementNode(svg: SVGSVGElement, el: SketchElement): void {
   const sw = Math.max(1, el.strokeWidth || 2.5);
+  const strokeColor = resolveDisplayStroke(el.color);
   if (el.type === 'pen') {
     const pts = el.points ?? [];
     if (pts.length === 0) return;
@@ -65,7 +82,7 @@ function appendElementNode(svg: SVGSVGElement, el: SketchElement): void {
       createSvgEl('path', {
         d,
         fill: 'none',
-        stroke: el.color,
+        stroke: strokeColor,
         'stroke-width': sw,
         'stroke-linecap': 'round',
         'stroke-linejoin': 'round',
@@ -86,7 +103,7 @@ function appendElementNode(svg: SVGSVGElement, el: SketchElement): void {
         y1,
         x2,
         y2,
-        stroke: el.color,
+        stroke: strokeColor,
         'stroke-width': sw,
         'stroke-linecap': 'round',
       }),
@@ -110,7 +127,7 @@ function appendElementNode(svg: SVGSVGElement, el: SketchElement): void {
         y1,
         x2,
         y2,
-        stroke: el.color,
+        stroke: strokeColor,
         'stroke-width': sw,
         'stroke-linecap': 'round',
       }),
@@ -118,7 +135,7 @@ function appendElementNode(svg: SVGSVGElement, el: SketchElement): void {
     g.appendChild(
       createSvgEl('polygon', {
         points: `${x2},${y2} ${p1x},${p1y} ${p2x},${p2y}`,
-        fill: el.color,
+        fill: strokeColor,
       }),
     );
     svg.appendChild(g);
@@ -134,7 +151,7 @@ function appendElementNode(svg: SVGSVGElement, el: SketchElement): void {
         height: Math.abs(y2 - y1),
         rx: 6,
         fill: 'none',
-        stroke: el.color,
+        stroke: strokeColor,
         'stroke-width': sw,
       }),
     );
@@ -149,7 +166,7 @@ function appendElementNode(svg: SVGSVGElement, el: SketchElement): void {
         rx: Math.abs(x2 - x1) / 2,
         ry: Math.abs(y2 - y1) / 2,
         fill: 'none',
-        stroke: el.color,
+        stroke: strokeColor,
         'stroke-width': sw,
       }),
     );
@@ -160,7 +177,7 @@ function appendElementNode(svg: SVGSVGElement, el: SketchElement): void {
     const node = createSvgEl('text', {
       x: x1,
       y: y1,
-      fill: el.color,
+      fill: strokeColor,
       'font-size': Math.round(14 + sw * 1.5),
       'font-weight': 500,
       'font-family': 'Inter, Segoe UI, Microsoft YaHei UI, sans-serif',
@@ -179,6 +196,7 @@ export function createSketchBoardDOM(opts: SketchBoardOptions): SketchBoardHandl
   let activeWidth: number = STROKE_WIDTHS[1];
   let draftEl: SketchElement | null = null;
   let dirty = false;
+  let readOnlyExternalSvg: string | null = opts.initialExternalSvg ?? null;
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
   const root = document.createElement('div');
@@ -222,7 +240,7 @@ export function createSketchBoardDOM(opts: SketchBoardOptions): SketchBoardHandl
     const dot = document.createElement('button');
     dot.type = 'button';
     dot.className = 'looma-sketch-color';
-    dot.style.background = hex;
+    dot.style.background = resolveDisplayStroke(hex);
     dot.title = hex;
     dot.addEventListener('mousedown', (e) => {
       e.preventDefault();
@@ -270,12 +288,14 @@ export function createSketchBoardDOM(opts: SketchBoardOptions): SketchBoardHandl
     b.addEventListener('mousedown', (e) => {
       e.preventDefault();
       e.stopPropagation();
+      if (b.disabled) return;
       handler();
     });
     return b;
   };
 
   const persistNow = async (): Promise<void> => {
+    if (readOnlyExternalSvg !== null) return;
     if (saveTimer) {
       clearTimeout(saveTimer);
       saveTimer = null;
@@ -313,6 +333,7 @@ export function createSketchBoardDOM(opts: SketchBoardOptions): SketchBoardHandl
     if (undoStack.length > 60) undoStack.shift();
     redoStack = [];
     sketch = { ...sketch, elements: nextElements };
+    syncToolbar();
     renderSvg();
     scheduleAutoSave();
   };
@@ -322,6 +343,7 @@ export function createSketchBoardDOM(opts: SketchBoardOptions): SketchBoardHandl
     if (!prev) return;
     redoStack.push([...sketch.elements]);
     sketch = { ...sketch, elements: prev };
+    syncToolbar();
     renderSvg();
     scheduleAutoSave();
   });
@@ -331,6 +353,7 @@ export function createSketchBoardDOM(opts: SketchBoardOptions): SketchBoardHandl
     if (!next) return;
     undoStack.push([...sketch.elements]);
     sketch = { ...sketch, elements: next };
+    syncToolbar();
     renderSvg();
     scheduleAutoSave();
   });
@@ -360,6 +383,13 @@ export function createSketchBoardDOM(opts: SketchBoardOptions): SketchBoardHandl
   stage.appendChild(svg);
   root.appendChild(stage);
 
+  const externalPreviewImg = document.createElement('img');
+  externalPreviewImg.className = 'looma-sketch-external-img';
+  externalPreviewImg.alt = opts.title;
+  externalPreviewImg.style.display = 'none';
+  externalPreviewImg.setAttribute('data-looma-sketch-readonly', 'true');
+  stage.appendChild(externalPreviewImg);
+
   let inlineInput: HTMLInputElement | null = null;
   const removeInlineInput = (): void => {
     if (inlineInput) {
@@ -369,6 +399,20 @@ export function createSketchBoardDOM(opts: SketchBoardOptions): SketchBoardHandl
   };
 
   const syncToolbar = (): void => {
+    const isReadOnly = readOnlyExternalSvg !== null;
+    toolGroup.style.display = isReadOnly ? 'none' : '';
+    colorGroup.style.display = isReadOnly ? 'none' : '';
+    widthGroup.style.display = isReadOnly ? 'none' : '';
+    undoBtn.style.display = isReadOnly ? 'none' : '';
+    redoBtn.style.display = isReadOnly ? 'none' : '';
+    clearBtn.style.display = isReadOnly ? 'none' : '';
+    saveBtn.style.display = isReadOnly ? 'none' : '';
+
+    undoBtn.disabled = isReadOnly || undoStack.length === 0;
+    redoBtn.disabled = isReadOnly || redoStack.length === 0;
+    clearBtn.disabled = isReadOnly || sketch.elements.length === 0;
+    saveBtn.disabled = isReadOnly;
+
     for (const [id, btn] of toolButtons) {
       btn.classList.toggle('is-active', id === activeTool);
     }
@@ -381,17 +425,33 @@ export function createSketchBoardDOM(opts: SketchBoardOptions): SketchBoardHandl
   };
 
   const renderSvg = (): void => {
+    if (readOnlyExternalSvg !== null) {
+      svg.style.display = 'none';
+      externalPreviewImg.style.display = 'block';
+      externalPreviewImg.src = toSafeSvgDataUrl(readOnlyExternalSvg);
+      statusLabel.textContent = isEn
+        ? 'External SVG (read-only preview)'
+        : '外部 SVG（只读预览，不覆盖原图）';
+      return;
+    }
+
+    externalPreviewImg.style.display = 'none';
+    svg.style.display = 'block';
     svg.setAttribute('viewBox', `0 0 ${sketch.width} ${sketch.height}`);
     svg.innerHTML = '';
 
-    // Crisp subtle dot grid background
+    // Theme-adaptive surface fill when default white background is used (eliminates dark-mode glare — P2-6)
+    const isDefaultPaper =
+      !sketch.background ||
+      sketch.background.toUpperCase() === '#FFFFFF' ||
+      sketch.background === 'transparent';
     const bgRect = createSvgEl('rect', {
       x: 0,
       y: 0,
       width: sketch.width,
       height: sketch.height,
       rx: 10,
-      fill: sketch.background || '#FFFFFF',
+      fill: isDefaultPaper ? 'var(--looma-bg-elevated, #FFFFFF)' : sketch.background,
     });
     svg.appendChild(bgRect);
 
@@ -406,11 +466,13 @@ export function createSketchBoardDOM(opts: SketchBoardOptions): SketchBoardHandl
         x: sketch.width / 2,
         y: sketch.height / 2,
         'text-anchor': 'middle',
-        fill: '#94A3B8',
+        fill: 'var(--looma-fg-muted, #94A3B8)',
         'font-size': 13,
         'font-family': 'Inter, Segoe UI, Microsoft YaHei UI, sans-serif',
       });
-      hint.textContent = '直接在此拖拽绘制图形或线条，自动无损保存为标准 .draw.svg';
+      hint.textContent = isEn
+        ? 'Drag here to draw shapes or freehand strokes — auto-saved to .draw.svg'
+        : '直接在此拖拽绘制图形或线条，自动无损保存为标准 .draw.svg';
       svg.appendChild(hint);
     }
   };
@@ -425,7 +487,7 @@ export function createSketchBoardDOM(opts: SketchBoardOptions): SketchBoardHandl
   };
 
   const onPointerDown = (e: PointerEvent): void => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || readOnlyExternalSvg !== null) return;
     e.preventDefault();
     e.stopPropagation();
     removeInlineInput();
@@ -436,7 +498,7 @@ export function createSketchBoardDOM(opts: SketchBoardOptions): SketchBoardHandl
       const rect = stage.getBoundingClientRect();
       const input = document.createElement('input');
       input.type = 'text';
-      input.placeholder = '输入文字后按 Enter…';
+      input.placeholder = isEn ? 'Type text and press Enter…' : '输入文字后按 Enter…';
       input.className = 'looma-sketch-text-input';
       input.style.left = `${Math.max(8, Math.min(rect.width - 180, e.clientX - rect.left))}px`;
       input.style.top = `${Math.max(8, Math.min(rect.height - 36, e.clientY - rect.top - 14))}px`;
@@ -576,6 +638,7 @@ export function createSketchBoardDOM(opts: SketchBoardOptions): SketchBoardHandl
   return {
     element: root,
     loadSketch(next: SketchDocument) {
+      readOnlyExternalSvg = null;
       sketch = next;
       undoStack = [];
       redoStack = [];
@@ -584,6 +647,16 @@ export function createSketchBoardDOM(opts: SketchBoardOptions): SketchBoardHandl
       statusLabel.textContent = isEn
         ? `Loaded (${sketch.elements.length} items)`
         : `已加载 (${sketch.elements.length} 图元)`;
+      syncToolbar();
+      renderSvg();
+    },
+    showReadOnlyExternalSvg(rawSvg: string) {
+      readOnlyExternalSvg = rawSvg;
+      undoStack = [];
+      redoStack = [];
+      draftEl = null;
+      dirty = false;
+      syncToolbar();
       renderSvg();
     },
     getSketch: () => sketch,

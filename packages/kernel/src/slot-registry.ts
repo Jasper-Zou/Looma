@@ -21,11 +21,27 @@ export class SlotRegistry implements ISlotRegistry {
   private readonly items = new Map<string, StoredContribution>();
   private readonly hidden = new Map<string, Set<string>>();
   private readonly listeners = new Set<(slot?: SlotId) => void>();
+  private readonly lastVisibleSigBySlot = new Map<SlotId, string>();
   private readonly contextSub: Disposable;
 
   constructor(private readonly contextKeys: IContextKeyService) {
     this.contextSub = this.contextKeys.onDidChange(() => {
-      this.notify();
+      // Only re-evaluate & notify slots that actually contain `when`-gated contributions
+      // AND whose resolved visible item order genuinely changed (eliminates selection-change storms).
+      const candidateSlots = new Set<SlotId>();
+      for (const entry of this.items.values()) {
+        if (entry.contribution.when) {
+          candidateSlots.add(entry.contribution.slot);
+        }
+      }
+      for (const slot of candidateSlots) {
+        const nextSig = this.computeSlotSig(slot);
+        const prevSig = this.lastVisibleSigBySlot.get(slot);
+        if (nextSig !== prevSig) {
+          this.lastVisibleSigBySlot.set(slot, nextSig);
+          this.notify(slot);
+        }
+      }
     });
   }
 
@@ -36,11 +52,13 @@ export class SlotRegistry implements ISlotRegistry {
   register(contribution: SlotContribution): Disposable {
     const stored: StoredContribution = { seq: ++this.seq, contribution };
     this.items.set(contribution.id, stored);
+    this.lastVisibleSigBySlot.set(contribution.slot, this.computeSlotSig(contribution.slot));
     this.notify(contribution.slot);
 
     return toDisposable(() => {
       if (this.items.get(contribution.id) === stored) {
         this.items.delete(contribution.id);
+        this.lastVisibleSigBySlot.set(contribution.slot, this.computeSlotSig(contribution.slot));
         this.notify(contribution.slot);
       }
     });
@@ -50,15 +68,43 @@ export class SlotRegistry implements ISlotRegistry {
     const set = this.hidden.get(contributionId) ?? new Set<string>();
     set.add(pluginId);
     this.hidden.set(contributionId, set);
-    this.notify();
+    const affectedSlot = this.items.get(contributionId)?.contribution.slot;
+    if (affectedSlot) {
+      this.lastVisibleSigBySlot.set(affectedSlot, this.computeSlotSig(affectedSlot));
+      this.notify(affectedSlot);
+    } else {
+      this.refreshAllSigs();
+      this.notify();
+    }
 
     return toDisposable(() => {
       const current = this.hidden.get(contributionId);
       if (!current) return;
       current.delete(pluginId);
       if (current.size === 0) this.hidden.delete(contributionId);
-      this.notify();
+      const slotAfter = this.items.get(contributionId)?.contribution.slot;
+      if (slotAfter) {
+        this.lastVisibleSigBySlot.set(slotAfter, this.computeSlotSig(slotAfter));
+        this.notify(slotAfter);
+      } else {
+        this.refreshAllSigs();
+        this.notify();
+      }
     });
+  }
+
+  private computeSlotSig(slot: SlotId): string {
+    return this.getItems(slot)
+      .map((item) => item.id)
+      .join('\0');
+  }
+
+  private refreshAllSigs(): void {
+    const slots = new Set<SlotId>();
+    for (const entry of this.items.values()) slots.add(entry.contribution.slot);
+    for (const slot of slots) {
+      this.lastVisibleSigBySlot.set(slot, this.computeSlotSig(slot));
+    }
   }
 
   getItems(slot: SlotId): ReadonlyArray<SlotContribution> {

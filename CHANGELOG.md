@@ -4,6 +4,26 @@ All notable changes to **Looma** are documented in this file. This project adher
 
 ---
 
+## [1.1.1] - 2026-12-31
+
+Comprehensive quality, state-safety, security hardening, and UX polish release closing every P0/P1/P2 finding from the two-pass independent system & real-window UX audit (95 unit tests + 5 official plugin tests + 20 real Electron E2E tests).
+
+### Data Safety & Security Hardening (P0 + Capability Proxy)
+
+- **Safe Mode RAII Restoration (`P0-1`)**: `PluginManager` now tracks all plugins suspended by Safe Mode (`suspendedBySafeMode`) and automatically restores them in topological dependency order when exiting Safe Mode; Plugin Manager locks non-essential plugin toggles and suppresses `enabledMap` writes while Safe Mode is active.
+- **Dirty Reload Guard (`P0-2`)**: `file.reload` (`F5`) now prompts for explicit confirmation before discarding unsaved edits and clearing undo history on dirty documents (clean documents continue reloading silently).
+- **Destructive Action Guards (`P2-8`)**: Moving files/folders with unsaved open documents to Trash from the Sidebar now prompts for confirmation; uninstalling plugins or removing external directories in Plugin Manager / Marketplace now displays an in-modal confirmation banner.
+- **Capability Proxy Hardening (`P2-1`)**: Extended runtime `manifest.capabilities` enforcement to `services.pin()`, `styles.setActiveTheme()`, and `ctx.shellHost` (preventing external plugins from pinning restricted/view services or faulting other shells).
+
+### Core UX Flow, Bilingual i18n & Visual Polish (P1 + P2)
+
+- **Settings & Input Reliability (`P1-1`, `P1-2`, `P2-4`)**: Replaced live-clamping numeric boxes with transactional `DraftNumberInput` (smooth multi-digit entry, `Enter`/blur clamp commit, and working `Esc` rollback that preserves the Settings modal); fixed right-click Paste/Cut on `<input type="number">` without `setSelectionRange` errors; moved Appearance & Typography to the default Settings landing tab with quick Light / Dark / Eye-Care pills and tightened labels.
+- **Focus, Hotkey & Popup Layering (`P1-3`, `P1-5`, `P1-7`, `P1-8`, `P1-9`, `P1-10`)**: Shielded background global shortcuts while any modal is open; disabled Find/Replace mutations in Pure Reading mode; added `hiddenInPalette` to hide 6 internal/parameter-only commands from Command Palette and added an interactive `Ctrl+G` Go-to-Line modal; expanded Keybindings Manager to all user-facing commands while rejecting bare single-letter bindings and fixing macOS `Alt` keycode normalization; gated editor selection bubble on editor focus/modal/mode; prefilled Find bar from single-line selection, returned focus on close, and layered `Esc` so Slash menu closes before Find bar.
+- **Markdown, Preview & Living Docs (`P1-4`, `P2-2`, `P2-3`, `P2-5`, `P2-6`, `P2-9`, `P2-11`)**: Aligned preview relative link resolution with `workspaceRoot` for cross-subdirectory navigation; fixed bold YAML Frontmatter in Live, Split Left, and Source modes; introduced WCAG AA `--looma-tok-*` syntax tokens across all 18 themes plus Live Preview fenced code card styling; added read-only `markdownPipeline` preview rendering for `example.inline-actions`; adapted `.draw.svg` sketch boards to dark themes with disabled button states and safe read-only preview for external non-Looma SVGs; eliminated dark-mode cold-start white flash via persisted `window-state.json` background color; improved narrow-window split padding.
+- **Zero-Churn Hot Paths, Complete `en-US` i18n & Ecosystem Polish (`P1-11`, `P2-7`, `P2-10`, `P2-12`)**: Filtered `SlotRegistry` notifications by per-slot visibility signature; isolated `FindReplaceBar`, `ExternalChangeBanner`, `SidebarExplorerView`, and `example.shell-zen` from keystroke re-renders; unified Title-Case shortcut formatting (`Ctrl+Shift+P`), closable/hover-pausable Toasts, core-plugin lock hints, and Profile JSON copy; completed full `en-US` localization across tooltips, select options, banners, placeholders, and Toasts; upgraded `templates/plugin-starter` to `{ key, __loomaMount }` + `lastUiSig`; released **`official.split-scroll-sync` v1.0.2** with `mousedown.preventDefault()` on statusbar buttons and updated `looma-registry`.
+
+---
+
 ## [1.1.0] - 2026-12-30
 
 Official GitHub Plugin Marketplace, strict source-line split-screen scroll & preview-editor foundation, Windows taskbar icon & file-association fixes, and full two-round security/adversarial audit closure (89 unit tests + 5 official plugin tests + 19 real Electron E2E tests).

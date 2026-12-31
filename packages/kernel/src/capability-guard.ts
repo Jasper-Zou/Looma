@@ -13,6 +13,7 @@ import {
   type IMarkdownPipeline,
   type IServiceRegistry,
   type ISettingsRegistry,
+  type IShellHost,
   type ISlotRegistry,
   type IStyleTokenService,
   type IVfsService,
@@ -132,9 +133,7 @@ export function wrapContextWithCapabilities(base: PluginContext): PluginContext 
       return base.services.decorate(token, decorator, { ...options, pluginId });
     },
     pin(token, targetPluginId) {
-      if (token.id === WorkbenchShellToken.id) {
-        requireCap('ui.shell', 'pin IWorkbenchShell');
-      }
+      guardServiceRegistration(token);
       base.services.pin(token, targetPluginId);
     },
     getPinned: (token) => base.services.getPinned(token),
@@ -331,7 +330,10 @@ export function wrapContextWithCapabilities(base: PluginContext): PluginContext 
       return base.styles.registerThemePreset(preset, pluginId);
     },
     getThemePresets: () => base.styles.getThemePresets(),
-    setActiveTheme: (themeId) => base.styles.setActiveTheme(themeId),
+    setActiveTheme(themeId) {
+      requireCap('style.tokens', `switch active theme to "${themeId}"`);
+      return base.styles.setActiveTheme(themeId);
+    },
     getActiveThemeId: () => base.styles.getActiveThemeId(),
     setUserOverride(token, value) {
       requireCap('style.tokens', `override style token "${token}"`);
@@ -410,6 +412,30 @@ export function wrapContextWithCapabilities(base: PluginContext): PluginContext 
     },
   };
 
+  const shellHost: IShellHost = {
+    getActiveShell: () => base.shellHost.getActiveShell(),
+    getFaultHistory: () => base.shellHost.getFaultHistory(),
+    onDidChange: (listener) => base.shellHost.onDidChange(listener),
+    reportShellCrash(targetPluginId, error) {
+      requireCap('ui.shell', 'report workbench shell crash');
+      if (targetPluginId !== pluginId) {
+        throw new Error(
+          `External plugin "${pluginId}" is not allowed to report shell crashes for "${targetPluginId}"`,
+        );
+      }
+      return base.shellHost.reportShellCrash(targetPluginId, error);
+    },
+    clearShellFault(targetPluginId) {
+      requireCap('ui.shell', 'clear workbench shell fault');
+      if (targetPluginId !== pluginId) {
+        throw new Error(
+          `External plugin "${pluginId}" is not allowed to clear shell faults for "${targetPluginId}"`,
+        );
+      }
+      base.shellHost.clearShellFault(targetPluginId);
+    },
+  };
+
   return {
     ...base,
     services,
@@ -418,6 +444,7 @@ export function wrapContextWithCapabilities(base: PluginContext): PluginContext 
     commands,
     keybindings,
     events,
+    shellHost,
     docExtensions,
     markdownPipeline,
     views,
