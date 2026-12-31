@@ -7,11 +7,11 @@
 
 ## 1. 三仓库线上版本与健康状态
 
-| 仓库                         | 本地路径                                          |       当前版本 / Tag       |    最新基线 Commit    |             GitHub Actions CI             |
-| :--------------------------- | :------------------------------------------------ | :------------------------: | :-------------------: | :---------------------------------------: |
-| **`Looma`**（主程序）        | `D:\Tool\self-using_Tools\Looma`                  |        **`v1.1.1`**        | Tag `v1.1.1` 发布基线 | 待推送后自动触发 `ci.yml` & `release.yml` |
-| **`looma-official-plugins`** | `D:\Tool\self-using_Tools\looma-official-plugins` | `split-scroll-sync-v1.0.2` |       `0bde8a9`       |     Validate & Pack `#52941704752` ✅     |
-| **`looma-registry`**         | `D:\Tool\self-using_Tools\looma-registry`         |     `schemaVersion: 1`     |       `fea7080`       |    Validate Registry `#52941845901` ✅    |
+| 仓库                         | 本地路径                                          |       当前版本 / Tag       |     最新基线 Commit      |                GitHub Actions CI                 |
+| :--------------------------- | :------------------------------------------------ | :------------------------: | :----------------------: | :----------------------------------------------: |
+| **`Looma`**（主程序）        | `D:\Tool\self-using_Tools\Looma`                  |        **`v1.1.1`**        | `2b55b17` / Tag `v1.1.1` | CI `#52942285792` ✅ · Release `#52942297899` ✅ |
+| **`looma-official-plugins`** | `D:\Tool\self-using_Tools\looma-official-plugins` | `split-scroll-sync-v1.0.2` |        `0bde8a9`         |        Validate & Pack `#52941704752` ✅         |
+| **`looma-registry`**         | `D:\Tool\self-using_Tools\looma-registry`         |     `schemaVersion: 1`     |        `fea7080`         |       Validate Registry `#52941845901` ✅        |
 
 - **公开 Release 下载**：`https://github.com/Jasper-Zou/Looma/releases/tag/v1.1.1`（9 项三端产物含 `SHA256SUMS.txt`）
 - **插件 SDK ABI 版本**：`LOOMA_SDK_API_VERSION = '1.0.0'`（`packages/plugin-sdk` 保持 `1.0.0` 向后兼容所有 `^1.0.0` 插件）
